@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+v22.0 融合版冒烟测试（纯标准库，零依赖）
+----------------------------------------------------------
+用法：
+    python tests/test_v22.py
+
+做的事：
+  1. 静态检查：版本号、路由、主题令牌、离线二维码、导航入口、脚本加载顺序；
+  2. 起一个临时数据目录的服务实例（不影响 data/workbench.db）；
+  3. 用管理口令注册测试管理员 / 教师 / 访客，逐项验证：
+       班级评比 · 流动红旗 / 学生展评 / 食堂菜谱 / 问卷调研（多题）/
+       版权登记 / AI 摘要与自动分类 / 权限与越权拦截。
+退出码 0 表示全部通过。
+"""
+import io
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PASSED = []
+FAILED = []
+
+
+def check(name, cond, detail=""):
+    if cond:
+        PASSED.append(name)
+        print("  [PASS] %s" % name)
+    else:
+        FAILED.append((name, detail))
+        print("  [FAIL] %s  %s" % (name, detail))
+
+
+def read(rel):
+    with io.open(os.path.join(BASE_DIR, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def call(base, method, path, body=None, token=None):
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Token"] = token
+    req = urllib.request.Request(base + "/api" + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "ignore")
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, {"raw": raw}
+
+
+def start_server():
+    tmp = tempfile.mkdtemp(prefix="v22test_")
+    data = os.path.join(tmp, "data")
+    shutil.copytree(os.path.join(BASE_DIR, "data"), data)
+    port = free_port()
+    env = dict(os.environ)
+    env.update({
+        "PORT": str(port),
+        "DATA_DIR": data,
+        "BACKUP_DIR": os.path.join(tmp, "backups"),
+        "UPLOAD_DIR": os.path.join(tmp, "files"),
+    })
+    proc = subprocess.Popen([sys.executable, os.path.join(BASE_DIR, "server.py")],
+                            cwd=BASE_DIR, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    base = "http://127.0.0.1:%d" % port
+    for _ in range(80):
+        try:
+            with urllib.request.urlopen(base + "/api/ping", timeout=1) as r:
+                if json.loads(r.read().decode("utf-8")).get("ok"):
+                    return proc, base, tmp, data
+        except Exception:
+            if proc.poll() is not None:
+                break
+            time.sleep(0.25)
+    out = ""
+    try:
+        if proc.poll() is not None:
+            out = proc.stdout.read(4000).decode("utf-8", "ignore")
+    except Exception:
+        pass
+    raise RuntimeError("服务未能启动：\n" + out)
+
+
+def main():
+    print("== 1. 静态检查 ==")
+    srv = read("server.py")
+    idx = read("index.html")
+    tb = read("js/views-toolbox.js")
+    qr = read("js/qr.js")
+    appjs = read("js/app.js")
+    v22css = read("css/v22.css")
+
+    check("server.py 版本号为 22.0", 'VERSION = "22.0"' in srv)
+    check("server.py 注册 /v22 与 /v22/act", 'p == "/v22"' in srv and 'p == "/v22/act"' in srv)
+    check("server.py 注册 /ai/summarize 与 /ai/classify",
+          'p == "/ai/summarize"' in srv and 'p == "/ai/classify"' in srv)
+    check("server.py KV 命名空间包含 v22", '"social", "office", "v22"' in srv)
+    check("index.html 加载 css/v22.css 且在 blush.css 之后",
+          idx.find("css/blush.css") < idx.find("css/v22.css") > 0)
+    check("index.html 加载 js/qr.js / views-v22.js / v22-tools.js",
+          all(x in idx for x in ("js/qr.js", "js/views-v22.js", "js/v22-tools.js")))
+    check("index.html 在 views-toolbox.js 之前加载 qr.js",
+          0 < idx.find("js/qr.js") < idx.find("js/views-toolbox.js"))
+    check("views-toolbox.js 已移除外网二维码接口", "api.qrserver.com" not in tb)
+    check("views-toolbox.js 改用本地 QR 编码器", "QR.toDataURL" in tb and "QR.toSvg" in tb)
+    check("js/qr.js 提供 toSvg 与 toDataURL", "function toSvg" in qr and "QR.toDataURL" in qr)
+    check("百宝箱新增 4 件工具入口",
+          all(("k: '%s'" % k) in tb for k in ("feihua", "ai", "text", "watermark")))
+    check("导航新增「校园生活」组与 5 个入口",
+          "'校园生活'" in appjs and all(("r: '%s'" % r) in appjs
+                                       for r in ("classrank", "stuexpo", "canteen", "survey", "copyright")))
+    check("v22.css 对齐 v21 令牌（--primary:#B84570 / --btn-a:#FFD9E6）",
+          "--primary:#B84570" in v22css and "--btn-a:#FFD9E6" in v22css and "--btn-b:#FFC2D8" in v22css)
+    check("v22.css 含深色模式与移动端适配",
+          'html[data-theme="dark"]' in v22css and "@media (max-width:600px)" in v22css)
+
+    print("== 2. 启动临时服务 ==")
+    proc, base, tmp, data = start_server()
+    try:
+        st, ping = call(base, "GET", "/ping")
+        check("GET /api/ping 返回 22.0", st == 200 and ping.get("version") == "22.0", str(ping))
+
+        print("== 3. 账号与权限 ==")
+        code = ""
+        with io.open(os.path.join(data, "admin_code.txt"), encoding="utf-8") as f:
+            code = f.read().strip()
+        st, r = call(base, "POST", "/auth/register",
+                     {"name": "测试管理员", "pwd": "test123456", "role": "admin", "code": code})
+        check("管理口令注册管理员", st == 200 and r.get("ok"), str(r))
+        admin = r.get("token")
+        st, r = call(base, "POST", "/auth/register",
+                     {"name": "测试教师", "pwd": "test123456", "role": "teacher", "subject": "数学"})
+        check("注册教师账号", st == 200 and r.get("ok"), str(r))
+        teacher = r.get("token")
+        st, r = call(base, "POST", "/auth/register",
+                     {"name": "测试访客", "pwd": "test123456", "role": "guest"})
+        check("注册访客账号", st == 200 and r.get("ok"), str(r))
+        guest = r.get("token")
+
+        st, _ = call(base, "GET", "/v22")
+        check("未登录可读 /api/v22（只读，不暴露敏感写权限）", st == 200)
+        st, _ = call(base, "POST", "/v22/act", {"act": "classrank-add", "cls": "五(1)班", "delta": 1})
+        check("未登录写入被拒 403", st == 403)
+        st, r = call(base, "POST", "/v22/act", {"act": "classrank-add", "cls": "五(1)班", "delta": 1}, guest)
+        check("访客写入被拒 403", st == 403, str(r))
+        st, r = call(base, "GET", "/v22", token=teacher)
+        check("教师读 /api/v22：canRecord=True, canManage=False",
+              st == 200 and r.get("canRecord") is True and r.get("canManage") is False, str(r.get("canManage")))
+        st, r = call(base, "GET", "/v22", token=admin)
+        check("管理员读 /api/v22：canManage=True", st == 200 and r.get("canManage") is True)
+
+        print("== 4. 班级评比 · 流动红旗 ==")
+        # 先取基线：演示库里可能已有五(1)班的历史记录，按增量断言更稳
+        st, r0 = call(base, "GET", "/v22", token=teacher)
+        base_cls = next((c for c in ((r0.get("data") or {}).get("rank") or {}).get("classes", [])
+                         if c["cls"] == "五(1)班"), None)
+        base_total = base_cls["total"] if base_cls else 0
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "classrank-add", "cls": "五(1)班", "item": "卫生", "delta": 3, "note": "地面整洁"}, teacher)
+        check("教师登记班级评比", st == 200 and r.get("ok"), str(r))
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "classrank-add", "cls": "五(1)班", "item": "两操", "delta": 2, "note": "队列整齐"}, teacher)
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "classrank-add", "cls": "五(1)班", "item": "卫生", "delta": 0}, teacher)
+        check("加减分为 0 被拒 400", st == 400, str(r))
+        st, r = call(base, "GET", "/v22", token=teacher)
+        rank = (r.get("data") or {}).get("rank") or {}
+        cls = next((c for c in (rank.get("classes") or []) if c["cls"] == "五(1)班"), None)
+        want_total = base_total + 5
+        check("排名由明细派生：五(1)班 本周 +5 分（折算 %d 分）" % min(100, 90 + want_total),
+              bool(cls) and cls["total"] == want_total and cls["score"] == min(100, 90 + want_total), str(cls))
+        check("规则派生流动红旗包含五(1)班",
+              any(f["cls"] == "五(1)班" for f in (rank.get("flags") or [])), str(rank.get("flags")))
+        rid = next((x["id"] for x in (r["data"]["classrank"]["records"]) if x.get("by") == "测试教师"), "")
+        st, r = call(base, "POST", "/v22/act", {"act": "classrank-del", "id": rid}, teacher)
+        check("教师删除评比记录被拒 403", st == 403, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "classrank-flag", "cls": "五(2)班", "reason": "综合优秀"}, teacher)
+        check("教师授予流动红旗被拒 403", st == 403, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "classrank-flag", "cls": "五(2)班", "reason": "综合优秀"}, admin)
+        check("管理员授予流动红旗", st == 200 and r.get("ok"), str(r))
+        st, r = call(base, "GET", "/v22", token=admin)
+        flags = r["data"]["classrank"].get("flags") or []
+        fid = flags[0]["id"] if flags else ""
+        check("手动流动红旗入库", any(f["cls"] == "五(2)班" for f in flags), str(flags))
+        st, r = call(base, "POST", "/v22/act", {"act": "classrank-flag-del", "id": fid}, admin)
+        check("管理员撤销流动红旗", st == 200, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "classrank-del", "id": rid}, admin)
+        check("管理员删除评比记录", st == 200, str(r))
+
+        print("== 5. 学生展评 ==")
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "showcase-add", "title": "会转的纸风车", "student": "李小明", "cls": "三(1)班",
+                      "kind": "科学实验", "desc": "用纸杯和吸管做的风力装置"}, teacher)
+        check("发布学生展评作品", st == 200 and r.get("ok"), str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "showcase-add", "title": "", "student": "李小明"}, teacher)
+        check("缺少标题被拒 400", st == 400, str(r))
+        st, r = call(base, "GET", "/v22", token=admin)
+        ex = (r["data"]["showcase"] or [{}])[0]
+        exid = ex.get("id")
+        check("展评作品入库且作者/类型正确", ex.get("student") == "李小明" and ex.get("kind") == "科学实验", str(ex))
+        st, r = call(base, "POST", "/v22/act", {"act": "showcase-like", "id": exid}, admin)
+        check("管理员点赞", st == 200, str(r))
+        st, r = call(base, "GET", "/v22", token=admin)
+        ex = next(x for x in r["data"]["showcase"] if x["id"] == exid)
+        check("点赞计数为 1", len(ex.get("likes") or []) == 1, str(ex.get("likes")))
+        st, r = call(base, "POST", "/v22/act", {"act": "showcase-like", "id": exid}, admin)
+        st, r = call(base, "GET", "/v22", token=admin)
+        ex = next(x for x in r["data"]["showcase"] if x["id"] == exid)
+        check("再次点赞取消（计数回到 0）", len(ex.get("likes") or []) == 0, str(ex.get("likes")))
+        st, r = call(base, "POST", "/v22/act", {"act": "showcase-del", "id": exid}, admin)
+        check("管理员删除展评作品", st == 200, str(r))
+
+        print("== 6. 食堂菜谱 ==")
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "menu-set", "date": "2026-12-18", "meal": "午餐",
+                      "dishes": "宫保鸡丁、清炒西兰花、番茄炒蛋", "staple": "米饭", "soup": "紫菜蛋花汤",
+                      "note": "含花生，过敏学生请留意"}, teacher)
+        check("教师公示菜谱", st == 200 and r.get("ok"), str(r))
+        st, r = call(base, "GET", "/v22", token=teacher)
+        mn = next((x for x in r["data"]["menu"] if x["date"] == "2026-12-18"), None)
+        check("菜谱按顿号拆成 3 道菜", bool(mn) and len(mn.get("dishes") or []) == 3, str(mn))
+        st, r = call(base, "POST", "/v22/act", {"act": "menu-set", "date": "2026-12-18", "dishes": ""}, teacher)
+        check("空菜品被拒 400", st == 400, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "menu-del", "id": mn["id"]}, teacher)
+        check("教师删除菜谱被拒 403", st == 403, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "menu-del", "id": mn["id"]}, admin)
+        check("管理员删除菜谱", st == 200, str(r))
+
+        print("== 7. 问卷调研（多题） ==")
+        qs = [
+            {"q": "你最喜欢哪门拓展课？", "type": "single", "options": ["合唱", "书法", "编程"]},
+            {"q": "你希望增加哪些课后服务？", "type": "multi", "options": ["足球", "绘画", "科学实验", "阅读"]},
+        ]
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "survey-new", "title": "课后服务满意度调查", "desc": "匿名填写", "anonymous": True, "questions": qs}, teacher)
+        check("发布多题问卷", st == 200 and r.get("ok"), str(r))
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "survey-new", "title": "坏问卷", "questions": [{"q": "只有一个选项", "type": "single", "options": ["A"]}]}, teacher)
+        check("选项不足 2 个被拒 400", st == 400, str(r))
+        st, r = call(base, "GET", "/v22", token=admin)
+        sv = (r["data"]["survey"] or [{}])[0]
+        svid = sv.get("id")
+        check("问卷含 2 道题且初始 0 票", len(sv.get("questions") or []) == 2 and sv.get("total") == 0, str(sv.get("title")))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-cast", "id": svid, "answers": [[0], [0, 2]], "text": "希望多开科学实验"}, teacher)
+        check("教师提交问卷（单选 + 多选）", st == 200 and r.get("ok"), str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-cast", "id": svid, "answers": [[0], [1]]}, teacher)
+        check("重复提交被拒 409", st == 409, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-cast", "id": svid, "answers": [[0], []]}, admin)
+        check("漏答被拒 400", st == 400, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-cast", "id": svid, "answers": [[0, 1], [1]]}, admin)
+        check("单选题多选被拒 400", st == 400, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-cast", "id": svid, "answers": [[1], [1, 3]]}, admin)
+        check("管理员提交问卷", st == 200, str(r))
+        st, r = call(base, "GET", "/v22", token=teacher)
+        sv = next(x for x in r["data"]["survey"] if x["id"] == svid)
+        c0 = sv["stats"][0]["counts"]
+        c1 = sv["stats"][1]["counts"]
+        check("逐题统计正确：第1题 [1,1,0]", c0 == [1, 1, 0], str(c0))
+        check("逐题统计正确：第2题 [1,1,1,1]", c1 == [1, 1, 1, 1], str(c1))
+        check("已提交用户 voted=True 且文字建议保留", sv.get("voted") is True and "希望多开科学实验" in (sv.get("texts") or []), str(sv.get("texts")))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-close", "id": svid}, teacher)
+        check("发布人可截止问卷", st == 200, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-cast", "id": svid, "answers": [[0], [0]]}, guest)
+        check("已截止问卷不可提交（访客 403 / 教师 400）", st in (400, 403), str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-del", "id": svid}, teacher)
+        check("教师删除问卷被拒 403", st == 403, str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "survey-del", "id": svid}, admin)
+        check("管理员删除问卷", st == 200, str(r))
+
+        print("== 8. 版权登记 ==")
+        st, r = call(base, "POST", "/v22/act",
+                     {"act": "copyright-add", "title": "《会转的纸风车》科学微课", "author": "测试教师",
+                      "kind": "微课视频", "license": "CC BY 4.0（署名）", "scope": "仅限本校课堂教学使用"}, teacher)
+        check("新增版权登记", st == 200 and r.get("ok"), str(r))
+        st, r = call(base, "POST", "/v22/act", {"act": "copyright-add", "title": ""}, teacher)
+        check("缺少作品名被拒 400", st == 400, str(r))
+        st, r = call(base, "GET", "/v22", token=teacher)
+        cp = (r["data"]["copyright"] or [{}])[0]
+        check("版权登记入库字段完整", cp.get("license") == "CC BY 4.0（署名）" and cp.get("author") == "测试教师", str(cp))
+        st, r = call(base, "POST", "/v22/act", {"act": "copyright-del", "id": cp.get("id")}, admin)
+        check("管理员删除版权登记", st == 200, str(r))
+
+        print("== 9. 本地规则 AI 摘要 / 分类 ==")
+        st, r = call(base, "POST", "/ai/summarize", {"text": "测试", "maxLen": 60})
+        check("未登录 AI 摘要被拒 401", st == 401, str(r))
+        text = ("今天下午学校召开全体教师会议，部署期末复习与考试安排。会议决定下周三进行数学单元测试，"
+                "请各位老师提前准备好试卷与答题卡。安全提醒：放学时段请值班老师到岗，护送学生有序离校。")
+        st, r = call(base, "POST", "/ai/summarize", {"text": text, "maxLen": 60}, teacher)
+        check("AI 摘要返回摘要与关键词",
+              st == 200 and r.get("ok") and r.get("summary") and len(r.get("keywords") or []) >= 1 and r.get("method") == "local-extractive", str(r))
+        st, r = call(base, "POST", "/ai/summarize", {"text": "   "}, teacher)
+        check("空文本摘要被拒 400", st == 400, str(r))
+        st, r = call(base, "POST", "/ai/classify", {"text": "食堂下周午餐菜谱公示：宫保鸡丁、番茄炒蛋，注意花生过敏。"}, teacher)
+        check("AI 自动分类命中「食堂与健康」", st == 200 and r.get("kind") == "canteen" and r.get("label") == "食堂与健康", str(r))
+        st, r = call(base, "POST", "/ai/classify", {"text": "网络交换机端口故障，机房打印机无法共享，请排查驱动。", "candidates": ["电脑技术专区", "食堂与健康", "学生展评"]}, teacher)
+        check("AI 候选分类选中「电脑技术专区」", st == 200 and r.get("label") == "电脑技术专区", str(r))
+        st, r = call(base, "POST", "/ai/classify", {"text": "a"}, teacher)
+        check("过短文本分类被拒 400", st == 400, str(r))
+
+        print("== 10. 既有能力回归 ==")
+        st, r = call(base, "GET", "/campus", token=teacher)
+        check("v19 校园日常接口仍可用", st == 200 and r.get("ok"), str(r)[:120])
+        st, r = call(base, "GET", "/posts?limit=3")
+        check("v19 帖子列表接口仍可用", st == 200 and r.get("ok"), str(r)[:120])
+        st, r = call(base, "GET", "/healthz")
+        check("健康检查 /api/healthz 正常", st == 200 and r.get("ok"), str(r)[:120])
+    finally:
+        try:
+            proc.terminate()
+            proc.wait(timeout=5)
+        except Exception:
+            proc.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    total = len(PASSED) + len(FAILED)
+    print("\n================ v22.0 冒烟测试结果：%d / %d 通过 ================" % (len(PASSED), total))
+    if FAILED:
+        for n, d in FAILED:
+            print("  失败：%s  %s" % (n, d))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

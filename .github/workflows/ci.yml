@@ -1,0 +1,16 @@
+name: v22 smoke test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: 运行 v22.0 冒烟测试（零依赖）
+        run: python tests/test_v22.py

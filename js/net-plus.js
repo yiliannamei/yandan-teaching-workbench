@@ -1,0 +1,773 @@
+/* ==============================================================
+   net-plus.js · v2.1 会员能力
+   --------------------------------------------------------------
+   1. 站内搜索中心（会员专享）：全文检索帖子/回复/协作稿/资源/会员
+   2. 我的主页：我的帖子、我的回复、我的收藏、站内通知
+   3. 站内提醒铃铛：@提及、被回复、举报处理结果
+   4. 会员资料：改姓名、改学科、改密码
+   全部通过包装方式接入，服务器模式用远端接口；
+   单机模式回落到本机数据搜索，界面不白屏。
+   ============================================================== */
+
+/* ---------------- 状态 ---------------- */
+const SP = {
+  q: '', scope: 'all', res: null, loading: false, hist: [],
+  hot: null, _hotOnce: false,
+  _t: null, _seq: 0,
+  /* v2.2 专业检索：相关度排序 / 版块 / 标签 / 作者 / 时间 / 帖内搜索 */
+  sort: 'relevance', board: 'all', tag: '', author: '', since: '', inpost: '',
+  boards: [], tags: [], engine: '',
+  leaders: null, levels: [], _leadOnce: false
+};
+
+const ME = {
+  tab: 'posts', data: null, loading: false, noti: null
+};
+
+const NOTI = { unread: 0, list: [], _timer: null, open: false };
+
+const SCOPES = [
+  { k: 'all', t: '全部' },
+  { k: 'post', t: '帖子' },
+  { k: 'reply', t: '回复' },
+  { k: 'doc', t: '协作稿' },
+  { k: 'file', t: '资源' },
+  { k: 'user', t: '会员' }
+];
+
+const SCOPE_ICON = { post: 'msg', reply: 'msg', doc: 'doc', file: 'cloud', user: 'users' };
+
+/* v17.1 检索增强：引擎标签（FTS5 / 短词匹配 + 同义词 + 拼音首字母） */
+function spEngineLabel(e) {
+  e = String(e || '');
+  const base = e.indexOf('fts5') === 0 ? 'FTS5 全文索引 · BM25 相关度' : '短词逐字匹配';
+  const ext = [];
+  if (e.indexOf('+py') >= 0) ext.push('拼音首字母');
+  if (e.indexOf('+syn') >= 0) ext.push('同义词扩展');
+  return ext.length ? base + ' + ' + ext.join(' + ') : base;
+}
+function spExpHint(res) {
+  const ex = (res && res.expansions) || {};
+  const syns = ex.synonyms || {};
+  const keys = Object.keys(syns).filter(k => (syns[k] || []).length);
+  const parts = [];
+  if (ex.pinyin) parts.push(`<span class="sp-exp-i"><b>拼音首字母</b> ${esc(ex.pinyin)}</span>`);
+  keys.forEach(k => {
+    parts.push(`<span class="sp-exp-i"><b>${esc(k)}</b> 同义词：${syns[k].slice(0, 6).map(s => `<em>${esc(s)}</em>`).join('、')}</span>`);
+  });
+  if (!parts.length) return '';
+  return `<div class="sp-exp"><span class="sp-exp-l">已自动扩展</span>${parts.join('')}</div>`;
+}
+
+/* 搜索历史存本机，最多 8 条 */
+function spHist() {
+  try { return JSON.parse(localStorage.getItem('twb_search_hist') || '[]').slice(0, 8); }
+  catch (e) { return []; }
+}
+function spHistPush(q) {
+  q = String(q || '').trim();
+  if (!q) return;
+  const arr = spHist().filter(x => x !== q);
+  arr.unshift(q);
+  try { localStorage.setItem('twb_search_hist', JSON.stringify(arr.slice(0, 8))); } catch (e) {}
+}
+
+/* 关键词高亮：先转义再标 <mark>，避免把 HTML 当内容 */
+function spHl(text, terms) {
+  let s = esc(String(text == null ? '' : text));
+  (terms || []).forEach(t => {
+    if (!t) return;
+    const re = new RegExp('(' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'ig');
+    s = s.replace(re, '<mark>$1</mark>');
+  });
+  return s;
+}
+
+/* 服务端已用 snippet()/hl() 标好 <mark>：按标签切开逐段转义再拼回。
+   直接 spHl 会把 <mark> 转义成字面文本；直接 innerHTML 又有注入风险。 */
+function spSnip(text, terms) {
+  const s = String(text == null ? '' : text);
+  if (/<\/?mark>/i.test(s)) {
+    return s.split(/(<mark>|<\/mark>)/i).map(part =>
+      /^<\/?mark>$/i.test(part) ? part.toLowerCase() : esc(part)).join('');
+  }
+  return spHl(s, terms);
+}
+
+function spFilterQS() {
+  const p = [];
+  if (SP.sort && SP.sort !== 'relevance') p.push('sort=' + encodeURIComponent(SP.sort));
+  if (SP.board && SP.board !== 'all') p.push('board=' + encodeURIComponent(SP.board));
+  if (SP.tag) p.push('tag=' + encodeURIComponent(SP.tag));
+  if (SP.author) p.push('author=' + encodeURIComponent(SP.author));
+  if (SP.since) p.push('since=' + encodeURIComponent(SP.since));
+  if (SP.inpost) p.push('in=' + encodeURIComponent(SP.inpost));
+  return p.length ? '&' + p.join('&') : '';
+}
+
+function spHasFilter() {
+  return !!(SP.sort !== 'relevance' || SP.board !== 'all' || SP.tag || SP.author || SP.since || SP.inpost);
+}
+
+/* 教研贡献榜：信任等级 TL0–TL4 / 积分 / 徽章，全部由后端实时统计 */
+async function spLeaders() {
+  if (Net.mode !== 'server') return;
+  const d = await Net.req('leaderboard') || {};
+  if (d.ok) { SP.leaders = d.list || []; SP.levels = d.levels || []; App.render(); }
+}
+function leadCard() {
+  if (!SP.leaders) return `<div class="card" style="margin-top:12px"><div class="empty">正在读取教研贡献榜…</div></div>`;
+  if (!SP.leaders.length) return '';
+  return `<div class="card" style="margin-top:12px">
+    <div class="card-h"><div class="card-t">教研贡献榜 <small>发帖 / 回复 / 协作 / 获赞 / 被采纳实时统计</small></div></div>
+    <div class="sp-leaders">
+      ${SP.leaders.slice(0, 6).map((u, i) => `
+        <div class="sp-lead">
+          <span class="sp-lead-n">${i + 1}</span>
+          <div class="sp-lead-m">
+            <b>${esc(u.name)}</b> <span class="sp-lv lv${u.level}">${esc(u.levelName)}</span>
+            <div class="sp-lead-s">${esc(u.subject || '')} · ${u.points} 积分 · 帖 ${u.posts} / 回 ${u.replies} / 采纳 ${u.accepted}</div>
+            ${(u.badges || []).length ? `<div class="sp-lead-b">${u.badges.map(b => `<i>${esc(b)}</i>`).join('')}</div>` : ''}
+          </div>
+        </div>`).join('')}
+    </div>
+  </div>`;
+}
+
+/* 本地模式：直接扫本机数据（学生/作业/资源/帖子/视频…） */
+function spLocal(q) {
+  if (typeof searchAll !== 'function') return { total: 0, groups: [], terms: _spTerms(q), took: 0 };
+  const terms = _spTerms(q);
+  const rows = searchAll(q) || [];
+  const items = rows.slice(0, 40).map(r => ({
+    type: r.kind.route === 'forum' ? 'post' : 'file',
+    id: r.x.id, title: r.kind.title(r.x),
+    sub: r.kind.sub(r.x) || '', snippet: '',
+    local: r.kind.route, at: r.x.at || r.x.date || ''
+  }));
+  return {
+    q: q, total: rows.length, terms: terms, took: 0, hot: [],
+    groups: items.length ? [{ key: 'local', label: '本机数据', n: rows.length, items: items }] : []
+  };
+}
+
+function _spTerms(q) {
+  return String(q || '').split(/[\s,，、;；/]+/).map(s => s.trim()).filter(Boolean).slice(0, 5);
+}
+
+/* ---------------- 搜索页 ---------------- */
+Views.search = () => {
+  const server = (typeof Net !== 'undefined' && Net.mode === 'server');
+  /* 结果和输入框对不上就丢掉 —— 免得出现「上次搜的词、这次的结果」 */
+  if(SP.res && String(SP.res.q || '').trim() !== String(SP.q || '').trim()) SP.res = null;
+  const can = server ? Net.can('search') : true;
+  const res = SP.res;
+  const q = SP.q;
+
+  const head = `
+  <div class="page-head">
+    <div>
+      <h1>站内搜索 <span class="srv-chip">${server ? '全校检索' : '本机检索'}</span></h1>
+      <div class="page-sub">${server
+        ? '一次搜完帖子、回复、协作稿、共享资源、会员 —— 会员专享'
+        : '当前是单机模式，只搜这台电脑上的数据；连上校内服务器后能搜全校内容'}</div>
+    </div>
+    <div class="page-act">
+      ${server && Net.me ? `<span class="role-badge r-${esc(Net.me.role)}">${esc(Net.roleLabel())}</span>` : ''}
+    </div>
+  </div>`;
+
+  if (server && !can) {
+    return `<div class="page">${head}
+      <div class="card"><div class="empty">
+        <div style="font-size:15px;font-weight:600;margin-bottom:8px">登录后解锁全站检索</div>
+        <div style="line-height:1.9">
+          注册会员可以：<b>全文搜帖子与回复</b> · <b>搜协作稿</b> · <b>搜共享资源</b> · <b>按人找内容</b><br>
+          访客只能在论坛里翻页看，搜索是会员能力（管理员可放开）。
+        </div>
+        <div style="margin-top:14px">
+          <button class="btn primary" data-act="net-login">注册 / 登录</button>
+          <button class="btn ghost" data-act="route" data-route="community">先去论坛看看</button>
+        </div>
+      </div></div>
+    </div>`;
+  }
+
+  if (server && can && SP.hot === null && !SP._hotOnce) { SP._hotOnce = true; spHot(); }
+  if (server && can && !SP._leadOnce) { SP._leadOnce = true; spLeaders(); }
+  const hot = (SP.hot && SP.hot.length) ? SP.hot : ((res && res.hot) || []);
+  const tags = (SP.tags && SP.tags.length) ? SP.tags : ((res && res.tags) || []);
+  const boards = (SP.boards && SP.boards.length) ? SP.boards : ((res && res.boards) || []);
+  const hist = spHist();
+
+  let body = '';
+  if (SP.loading) {
+    body = `<div class="card"><div class="empty">正在检索…</div></div>`;
+  } else if (!q.trim()) {
+    body = `
+    <div class="card">
+      <div class="card-h"><div class="card-t">搜什么 <small>支持多个关键词，空格分开表示“都要有”</small></div></div>
+      <div class="sp-tips">
+        <div class="sp-tip"><b>找人</b>搜姓名、学科，能找到他发过的所有内容</div>
+        <div class="sp-tip"><b>找课</b>搜「水」「单元」「观察」，帖子标题正文一起命中</div>
+        <div class="sp-tip"><b>找稿</b>搜协作稿里的原话，能定位到具体哪一份</div>
+        <div class="sp-tip"><b>找文件</b>搜资源标题和说明，直接跳到下载</div>
+        ${server ? `<div class="sp-tip"><b>更精准</b>用下方「排序 / 版块 / 标签 / 作者 / 时间」缩小范围，全文索引按相关度排</div>` : ''}
+      </div>
+      ${hist.length ? `<div class="sp-sec"><span class="sp-lab">最近搜过</span>
+        ${hist.map(h => `<button class="sp-chip" data-act="sp-word" data-w="${esc(h)}">${esc(h)}</button>`).join('')}
+      </div>` : ''}
+      ${hot.length ? `<div class="sp-sec"><span class="sp-lab">大家在搜</span>
+        ${hot.map(h => `<button class="sp-chip" data-act="sp-word" data-w="${esc(h)}">${esc(h)}</button>`).join('')}
+      </div>` : ''}
+      ${tags.length ? `<div class="sp-sec"><span class="sp-lab">热门标签</span>
+        ${tags.slice(0, 14).map(t => `<button class="sp-chip tag" data-act="sp-tag" data-t="${esc(t.name || t)}">#${esc(t.name || t)}${t.n ? ` <i>${t.n}</i>` : ''}</button>`).join('')}
+      </div>` : ''}
+    </div>${server && can ? leadCard() : ''}`;
+  } else if (res && res.total === 0) {
+    body = `<div class="card"><div class="empty">
+      <b>没有找到「${esc(q)}」</b>
+      <div style="margin-top:8px;line-height:1.8">试试更短的关键词，或者只留一个词<br>
+      也可以只搜某一类：<button class="btn xs ghost" data-act="sp-scope" data-s="post">帖子</button>
+      <button class="btn xs ghost" data-act="sp-scope" data-s="doc">协作稿</button>
+      ${spHasFilter() ? `<br><span class="sp-dim">当前有筛选条件</span> <button class="btn xs ghost" data-act="sp-clear">清除筛选再搜</button>` : ''}
+      </div>
+    </div></div>`;
+  } else if (res) {
+    const termHint = (res.terms || []).length > 1
+      ? `<span class="sp-term">同时包含：${(res.terms || []).map(t => `<b>${esc(t)}</b>`).join(' + ')}</span>` : '';
+    body = `
+    <div class="sp-sum">
+      <span>共 <b>${res.total}</b> 条结果</span>
+      <span class="sp-dim">${res.took ? '用时 ' + res.took + ' 毫秒' : '本机检索'}</span>
+      ${res.engine ? `<span class="sp-engine ${res.engine.indexOf('fts5') === 0 ? 'fts' : 'like'}">${esc(spEngineLabel(res.engine))}</span>` : ''}
+      ${SP.inpost ? `<span class="sp-engine in">仅本帖内</span>` : ''}
+      ${termHint}
+      ${spExpHint(res)}
+    </div>
+    ${res.groups.map(g => `
+      <div class="card" style="margin-bottom:12px">
+        <div class="card-h">
+          <div class="card-t">${esc(g.label)} <small>${g.n} 条</small></div>
+          ${g.n > g.items.length ? `<button class="btn xs ghost" data-act="sp-scope" data-s="${esc(g.key)}">看全部 ${g.n} 条</button>` : ''}
+        </div>
+        <div class="sp-res">
+          ${g.items.map((it, i) => `
+            <button class="sp-item" data-act="sp-go" data-i="${esc(g.key)}:${i}">
+              <div class="sp-ico">${icon(SCOPE_ICON[it.type] || 'search')}</div>
+              <div class="sp-main">
+                <div class="sp-t">${spHl(it.title, res.terms)}</div>
+                ${it.snippet ? `<div class="sp-s">${spSnip(it.snippet, res.terms)}</div>` : ''}
+                <div class="sp-m">${esc(it.sub || '')}${it.rank != null ? `<span class="sp-rank">相关度 ${esc(it.rank)}</span>` : ''}</div>
+              </div>
+              <span class="sp-go">打开 ›</span>
+            </button>`).join('')}
+        </div>
+      </div>`).join('')}`;
+  } else {
+    body = `<div class="card"><div class="empty">输入关键词后按回车开始搜索</div></div>`;
+  }
+
+  return `<div class="page">${head}
+    <div class="card sp-hero">
+      <div class="sp-bar">
+        <span class="sp-bar-ico">${icon('search')}</span>
+        <input id="sp-q" class="sp-input" placeholder="搜帖子、回复、协作稿、资源、会员…"
+          value="${esc(q)}" autocomplete="off" spellcheck="false">
+        <button class="btn primary" data-act="sp-do">搜索</button>
+      </div>
+      <div class="sp-scopes">
+        ${SCOPES.map(s => `<button class="sp-scope-btn ${SP.scope === s.k ? 'on' : ''}"
+          data-act="sp-scope" data-s="${s.k}">${s.t}</button>`).join('')}
+        ${SP.loading ? '<span class="sp-dim" style="margin-left:auto">检索中…</span>' : ''}
+      </div>
+      ${server && can ? `<div class="sp-filters">
+        <span class="sp-fl">排序</span>
+        <select id="spf-sort" data-f="sort">
+          <option value="relevance" ${SP.sort === 'relevance' ? 'selected' : ''}>相关度</option>
+          <option value="new" ${SP.sort === 'new' ? 'selected' : ''}>最新</option>
+          <option value="hot" ${SP.sort === 'hot' ? 'selected' : ''}>最热</option>
+        </select>
+        <span class="sp-fl">版块</span>
+        <select id="spf-board" data-f="board">
+          <option value="all">全部版块</option>
+          ${boards.map(b => `<option value="${esc(b)}" ${SP.board === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}
+        </select>
+        <span class="sp-fl">标签</span>
+        <select id="spf-tag" data-f="tag">
+          <option value="">全部标签</option>
+          ${tags.map(t => `<option value="${esc(t.name || t)}" ${SP.tag === (t.name || t) ? 'selected' : ''}>#${esc(t.name || t)}${t.n ? ' (' + t.n + ')' : ''}</option>`).join('')}
+        </select>
+        <input id="spf-author" class="sp-fi" placeholder="按作者" value="${esc(SP.author)}" autocomplete="off">
+        <select id="spf-since" data-f="since">
+          <option value="">不限时间</option>
+          <option value="7" ${SP.since === '7' ? 'selected' : ''}>近 7 天</option>
+          <option value="30" ${SP.since === '30' ? 'selected' : ''}>近 30 天</option>
+          <option value="365" ${SP.since === '365' ? 'selected' : ''}>近一年</option>
+        </select>
+        ${SP.inpost ? `<span class="sp-inpost">仅搜本帖内 <button class="btn xs ghost" data-act="sp-clear-in">×</button></span>` : ''}
+        ${spHasFilter() ? `<button class="btn xs ghost" data-act="sp-clear">清除筛选</button>` : ''}
+      </div>` : ''}
+    </div>
+    ${body}
+  </div>`;
+};
+
+/* 输入防抖 */
+document.addEventListener('input', e => {
+  if (!e.target || e.target.id !== 'sp-q') return;
+  SP.q = e.target.value;
+  if (SP._t) clearTimeout(SP._t);
+  SP._t = setTimeout(() => {
+    if (String(SP.q).trim().length >= 1) spRun();
+    else { SP.res = null; App.render(); setTimeout(() => { const el = $('#sp-q'); if (el) { el.focus(); el.selectionStart = el.value.length; } }, 0); }
+  }, 360);
+});
+document.addEventListener('keydown', e => {
+  if (e.target && e.target.id === 'sp-q' && e.key === 'Enter') {
+    e.preventDefault();
+    if (SP._t) clearTimeout(SP._t);
+    spRun();
+  }
+});
+
+async function spHot() {
+  if (Net.mode !== 'server') { SP.hot = []; return; }
+  const d = await Net.req('search/pro?q=') || {};
+  if (d.ok) {
+    SP.hot = d.hot || [];
+    SP.boards = d.boards || SP.boards;
+    SP.tags = d.tags || SP.tags;
+    SP.engine = d.engine || SP.engine;
+    App.render();       // 筛选条要用到版块/标签，拿到就得重画一次
+  }
+}
+
+async function spRun() {
+  const q = String(SP.q || '').trim();
+  if (!q) return;
+  SP.loading = true;
+  spHistPush(q);
+  const seq = ++SP._seq;
+  if (Net.mode === 'server') {
+    /* v2.2：优先走 FTS5 专业检索；索引不可用/接口异常时自动回退旧扫描，
+       保证「搜索永不失效」，用户不会看到一个死掉的搜索框。 */
+    let d = await Net.req('search/pro?q=' + encodeURIComponent(q) + '&scope=' + SP.scope + spFilterQS());
+    if (!d || (!d.ok && !d.needLogin)) {
+      d = await Net.req('search?q=' + encodeURIComponent(q) + '&scope=' + SP.scope);
+    }
+    d = d || {};
+    if (seq !== SP._seq) return;
+    SP.loading = false;
+    if (!d.ok) {
+      SP.res = { q: q, total: 0, groups: [], terms: _spTerms(q), took: 0, hot: [] };
+      if (d.needLogin) { toast('登录后可以全站检索'); Actions['net-login'](); }
+      else toast(d.error || '搜索失败');
+    } else {
+      SP.res = d;
+      SP.engine = d.engine || '';
+      if (d.boards && d.boards.length) SP.boards = d.boards;
+      if (d.tags && d.tags.length) SP.tags = d.tags;
+      if (d.hot && d.hot.length) SP.hot = d.hot;
+    }
+  } else {
+    SP.res = spLocal(q);
+    SP.loading = false;
+  }
+  App.render();
+  const el = $('#sp-q');
+  if (el) { el.focus(); el.selectionStart = el.value.length; }
+}
+
+Actions['sp-do'] = () => {
+  const el = $('#sp-q');
+  if (el) SP.q = el.value;
+  spRun();
+};
+Actions['sp-word'] = ds => {
+  SP.q = ds.w || '';
+  SP.res = null;
+  spRun();
+};
+Actions['sp-scope'] = ds => {
+  SP.scope = ds.s || 'all';
+  if (String(SP.q || '').trim()) spRun();
+  else App.render();
+};
+Actions['sp-go'] = ds => {
+  const key = String(ds.i || '');
+  const [gk, idx] = key.split(':');
+  const g = (SP.res && SP.res.groups || []).find(x => x.key === gk);
+  const it = g && g.items[Number(idx)];
+  if (!it) return;
+  if (it.local) { App.go(it.local); return; }
+  if (it.type === 'post' || it.type === 'reply') {
+    location.hash = '#/forum';
+    setTimeout(() => { if (typeof SF !== 'undefined') SF.open(it.id); }, 60);
+    return;
+  }
+  if (it.type === 'doc') {
+    location.hash = '#/collab';
+    setTimeout(() => { if (typeof SC !== 'undefined') SC.open(it.id); }, 60);
+    return;
+  }
+  if (it.type === 'file') {
+    if (it.url) { window.open(it.url, '_blank'); return; }
+    App.go('share');
+    return;
+  }
+  App.go('overview');
+};
+
+/* ---- v2.2 高级筛选动作 ---- */
+function spReRun() {
+  if (String(SP.q || '').trim()) spRun();
+  else App.render();
+}
+Actions['sp-clear'] = () => {
+  SP.sort = 'relevance'; SP.board = 'all'; SP.tag = '';
+  SP.author = ''; SP.since = ''; SP.inpost = '';
+  spReRun();
+};
+Actions['sp-clear-in'] = () => { SP.inpost = ''; spReRun(); };
+Actions['sp-tag'] = ds => { SP.tag = ds.t || ''; SP.scope = 'all'; spReRun(); };
+/* 从帖子详情点「在本帖内搜索」进来：锁定 in=帖子ID，只搜该帖的回复 */
+Actions['sp-inpost'] = ds => {
+  SP.inpost = ds.id || '';
+  SP.scope = 'reply';
+  SP.res = null;
+  App.go('search');
+  if (String(SP.q || '').trim()) spRun();
+  else setTimeout(() => { const el = $('#sp-q'); if (el) el.focus(); }, 60);
+};
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (!t || !t.id || String(t.id).indexOf('spf-') !== 0) return;
+  const f = t.dataset.f;
+  if (f) SP[f] = t.value;
+  else if (t.id === 'spf-author') SP.author = String(t.value || '').trim();
+  spReRun();
+});
+
+/* 侧栏/页头入口统一走这一页，并保留 Ctrl+K 也能用 */
+Actions['search-page'] = () => { SP.res = null; SP.inpost = ''; App.go('search'); };
+
+/* ==============================================================
+   站内提醒
+   ============================================================== */
+async function notiLoad(silent) {
+  if (Net.mode !== 'server' || !Net.me) { NOTI.unread = 0; notiBadge(); return; }
+  const d = await Net.req('notices');
+  if (d.ok) {
+    NOTI.unread = d.unread || 0;
+    NOTI.list = d.list || [];
+    notiBadge();
+  } else if (!silent) {
+    toast(d.error || '提醒加载失败');
+  }
+}
+
+function notiBadge() {
+  const b = $('#noti-badge');
+  if (!b) return;
+  const n = NOTI.unread || 0;
+  b.textContent = n > 99 ? '99+' : String(n);
+  b.style.display = n ? '' : 'none';
+}
+
+function notiStart() {
+  if (NOTI._timer) clearInterval(NOTI._timer);
+  if (Net.mode !== 'server' || !Net.me) return;
+  NOTI._timer = setInterval(() => notiLoad(true), 30000);
+}
+
+Actions['noti-open'] = async () => {
+  if (!Net.me) { LoginPanel.open('login'); return; }
+  await notiLoad();
+  const list = NOTI.list || [];
+  const iconOf = k => k === 'mention' ? '@' : k === 'reply' ? '↩' : k === 'report' ? '⚑' : '·';
+  openModal(`
+    <div class="modal-head"><h3>站内提醒${NOTI.unread ? '（' + NOTI.unread + ' 条未读）' : ''}</h3>
+      <button class="x" data-act="close-modal">×</button></div>
+    <div class="noti-list">
+      ${list.length ? list.map(n => `
+        <div class="noti-item ${n.read ? '' : 'un'}">
+          <span class="noti-ico">${iconOf(n.kind)}</span>
+          <div class="noti-main">
+            <div class="noti-t">${esc(n.text)}</div>
+            <div class="noti-s">${esc((n.at || '').replace('T', ' ').slice(0, 16))}</div>
+          </div>
+          ${n.read ? '' : '<span class="noti-dot"></span>'}
+        </div>`).join('') : '<div class="empty">还没有提醒。有人回复你、或在帖子里 @ 你，会出现在这里。</div>'}
+    </div>
+    <div class="modal-foot">
+      ${list.length ? '<button class="btn ghost" data-act="noti-allread">全部标为已读</button>' : ''}
+      <button class="btn" data-act="close-modal">关闭</button>
+    </div>`, true);
+};
+
+Actions['noti-allread'] = async () => {
+  const d = await Net.req('notices/read', { method: 'POST', body: { all: true } });
+  if (!d.ok) return toast(d.error || '操作失败');
+  closeModal();
+  await notiLoad();
+  toast('已全部标为已读');
+};
+
+/* ==============================================================
+   我的主页
+   ============================================================== */
+Views.me = () => {
+  if (Net.mode !== 'server') {
+    return `<div class="page">
+      <div class="page-head"><div><h1>我的主页</h1>
+        <div class="page-sub">会员中心需要连接校内服务器</div></div></div>
+      <div class="card"><div class="empty">
+        <div style="font-size:15px;font-weight:600;margin-bottom:8px">这是服务器模式的功能</div>
+        <div style="line-height:1.9">双开 <code>start.bat</code>、连上校内服务器并注册会员后，<br>
+        这里会有你的帖子、回复、收藏和站内提醒。</div>
+        <div style="margin-top:14px"><button class="btn primary" data-act="net-help">怎么变多人共享</button></div>
+      </div></div>
+    </div>`;
+  }
+  if (!Net.me) {
+    return `<div class="page">
+      <div class="page-head"><div><h1>我的主页</h1><div class="page-sub">登录后查看</div></div></div>
+      <div class="card"><div class="empty">
+        <div style="font-size:15px;font-weight:600;margin-bottom:8px">还没登录</div>
+        <div style="line-height:1.9">注册会员后可以：发帖、参与协作编辑、全站检索、收藏与管理自己的内容。</div>
+        <div style="margin-top:14px"><button class="btn primary" data-act="net-login">注册 / 登录</button></div>
+      </div></div></div>`;
+  }
+  if (!ME.data && !ME.loading) meLoad();
+  const u = Net.me;
+  const d = ME.data || { posts: [], replies: [], bookmarks: [], unread: 0, likes: 0 };
+  const tab = ME.tab;
+  const tabs = [
+    ['posts', '我的帖子', d.posts.length],
+    ['replies', '我的回复', d.replies.length],
+    ['marks', '我的收藏', d.bookmarks.length],
+    ['noti', '站内提醒', d.unread || 0]
+  ];
+
+  let body = '';
+  if (ME.loading && !ME.data) {
+    body = '<div class="card"><div class="empty">加载中…</div></div>';
+  } else if (tab === 'posts') {
+    body = d.posts.length ? `<div class="rows">${d.posts.map(p => `
+      <div class="row" data-act="me-post" data-id="${esc(p.id)}" style="cursor:pointer">
+        <div class="row-main">
+          <div class="row-t">${p.pinned ? tag('置顶', 'g') : ''}${p.essence ? tag('精华', 'g') : ''}${esc(p.title)}</div>
+          <div class="row-s">${esc(p.board)} · ${p.replies || 0} 回复 · ${p.likes || 0} 赞 · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))}</div>
+        </div>
+        <div class="row-act"><button class="btn sm" data-act="me-post" data-id="${esc(p.id)}">打开</button></div>
+      </div>`).join('')}</div>` : emptyBox('还没有发过帖子', '去互动教研提一个问题，或分享一个做法');
+  } else if (tab === 'replies') {
+    body = d.replies.length ? `<div class="rows">${d.replies.map(r => `
+      <div class="row" data-act="me-post" data-id="${esc(r.pid)}" style="cursor:pointer">
+        <div class="row-main">
+          <div class="row-t">${esc(r.ptitle || '（原帖已删）')}</div>
+          <div class="row-s">${esc((r.body || '').slice(0, 60))}${(r.body || '').length > 60 ? '…' : ''}</div>
+          <div class="row-s">${esc((r.at || '').replace('T', ' ').slice(0, 16))}</div>
+        </div>
+        <div class="row-act"><button class="btn sm" data-act="me-post" data-id="${esc(r.pid)}">看原帖</button></div>
+      </div>`).join('')}</div>` : emptyBox('还没有回复过', '别人的帖子下面说两句，也算教研');
+  } else if (tab === 'marks') {
+    body = d.bookmarks.length ? `<div class="rows">${d.bookmarks.map(p => `
+      <div class="row" data-act="me-post" data-id="${esc(p.id)}" style="cursor:pointer">
+        <div class="row-main">
+          <div class="row-t">${esc(p.title)}</div>
+          <div class="row-s">${esc(p.author)} · ${esc(p.board)} · ${p.replies || 0} 回复</div>
+        </div>
+        <div class="row-act">
+          <button class="btn sm ghost" data-act="me-unmark" data-id="${esc(p.id)}">取消收藏</button>
+        </div>
+      </div>`).join('')}</div>` : emptyBox('还没有收藏', '在帖子详情页点「收藏」，以后好找');
+  } else {
+    body = (NOTI.list || []).length ? `<div class="rows">${NOTI.list.map(n => `
+      <div class="row ${n.read ? '' : 'unread'}">
+        <div class="row-main">
+          <div class="row-t">${esc(n.text)}</div>
+          <div class="row-s">${esc((n.at || '').replace('T', ' ').slice(0, 16))}</div>
+        </div>
+        <div class="row-act">${n.read ? '<span class="row-s">已读</span>'
+          : `<button class="btn sm ghost" data-act="nt-read" data-id="${esc(n.id)}">标为已读</button>`}</div>
+      </div>`).join('')}</div>` : emptyBox('没有提醒', '有人回复你、或 @ 你时会出现');
+    if (!NOTI.list.length) notiLoad();
+  }
+
+  return `
+  <div class="page">
+    <div class="page-head">
+      <div>
+        <h1>我的主页</h1>
+        <div class="page-sub">${esc(u.name)} · ${esc(Net.roleLabel())}${u.subject ? ' · ' + esc(u.subject) : ''}</div>
+      </div>
+      <div class="page-act">
+        <button class="btn ghost" data-act="me-edit">改资料</button>
+        <button class="btn ghost" data-act="me-pwd">改密码</button>
+      </div>
+    </div>
+
+    <div class="me-stats">
+      <div class="me-stat"><b>${d.posts.length}</b><span>我的帖子</span></div>
+      <div class="me-stat"><b>${d.replies.length}</b><span>我的回复</span></div>
+      <div class="me-stat"><b>${d.bookmarks.length}</b><span>我的收藏</span></div>
+      <div class="me-stat ${d.unread ? 'warn' : ''}"><b>${d.unread || 0}</b><span>未读提醒</span></div>
+    </div>
+
+    <div class="card">
+      <div class="card-h" style="flex-wrap:wrap;gap:8px">
+        <div class="sp-scopes" style="margin:0">
+          ${tabs.map(([k, t, n]) => `<button class="sp-scope-btn ${tab === k ? 'on' : ''}"
+            data-act="me-tab" data-t="${k}">${t}${n ? ' ' + n : ''}</button>`).join('')}
+        </div>
+        <button class="btn sm ghost" data-act="me-refresh">刷新</button>
+      </div>
+      ${body}
+    </div>
+  </div>`;
+};
+
+async function meLoad() {
+  ME.loading = true;
+  App.render();
+  const d = await Net.req('me/home');
+  ME.loading = false;
+  if (!d.ok) { toast(d.error || '加载失败'); App.render(); return; }
+  ME.data = d;
+  await notiLoad(true);
+  if (ME.tab === 'noti') ME.data.unread = NOTI.unread;
+  App.render();
+}
+
+Actions['me-tab'] = ds => {
+  ME.tab = ds.t;
+  if (ds.t === 'noti') notiLoad();
+  App.render();
+};
+Actions['me-refresh'] = () => { ME.data = null; meLoad(); toast('已刷新'); };
+Actions['me-post'] = ds => {
+  location.hash = '#/forum';
+  setTimeout(() => { if (typeof SF !== 'undefined') SF.open(ds.id); }, 60);
+};
+Actions['me-unmark'] = async ds => {
+  const d = await Net.req('posts/' + ds.id + '/bookmark', { method: 'POST', body: {} });
+  if (!d.ok) return toast(d.error || '操作失败');
+  ME.data = null;
+  await meLoad();
+  toast('已取消收藏');
+};
+Actions['nt-read'] = async ds => {
+  const d = await Net.req('notices/read', { method: 'POST', body: { ids: [ds.id] } });
+  if (!d.ok) return toast(d.error || '操作失败');
+  await notiLoad();
+  ME.data = null;
+  App.render();
+};
+
+Actions['me-edit'] = () => {
+  const u = Net.me || {};
+  formModal({
+    title: '改资料',
+    fields: [
+      { k: 'name', label: '姓名', req: true, span: true, hint: '改名后，以前发的帖子上仍是旧名字' },
+      { k: 'subject', label: '任教学科', ph: '例如：科学' }
+    ],
+    values: { name: u.name || '', subject: u.subject || '' },
+    submitText: '保存',
+    onSave: async v => {
+      const d = await Net.req('me/profile', { method: 'POST', body: v });
+      if (!d.ok) return toast(d.error || '保存失败');
+      Net.me = Object.assign({}, Net.me, d.user);
+      Net.applyBadge();
+      toast('已保存');
+      App.render();
+    }
+  });
+};
+
+Actions['me-pwd'] = () => {
+  formModal({
+    title: '改密码',
+    fields: [
+      { k: 'oldPwd', label: '原密码', type: 'password', req: true, span: true },
+      { k: 'newPwd', label: '新密码', type: 'password', req: true, span: true, hint: '至少 6 位，改了要记牢' }
+    ],
+    submitText: '改密码',
+    onSave: async v => {
+      const d = await Net.req('me/profile', { method: 'POST', body: v });
+      if (!d.ok) return toast(d.error || '修改失败');
+      toast('密码已改，下次用新密码登录');
+    }
+  });
+};
+
+/* ==============================================================
+   把入口挂进侧栏（不改原文件结构）
+   ============================================================== */
+function netPlusMount() {
+  const server = (typeof Net !== 'undefined' && Net.mode === 'server');
+  const old = $('#np-entry');
+  if(old) old.remove();
+  const bar = document.getElementById('net-bar');
+  if(!bar) return;
+  bar.querySelectorAll('.np-inj').forEach(el => el.remove());
+  if(!server) return;
+  const anchor = bar.querySelector('[data-act="net-logout"], [data-act="net-login"]');
+  if(!anchor) return;
+  /* 名字做成可点：点一下进「我的主页」，省一行按钮 */
+  const nameEl = bar.querySelector('b');
+  if(nameEl && Net.me){
+    nameEl.classList.add('np-name');
+    nameEl.title = '点一下进入我的主页';
+    nameEl.onclick = () => App.go('me');
+  }
+  anchor.insertAdjacentHTML('beforebegin',
+    '<button class="np-mini np-inj np-bell" data-act="noti-open" title="站内提醒">'
+    + '<span class="np-bell-i">&#128276;</span>'
+    + '<i id="noti-badge2" class="np-badge2" style="display:none">0</i></button>');
+  notiSyncBadges();
+}
+
+/* 侧栏重绘后（每次 App.render）补挂一次 */
+const _origRender = App.render.bind(App);
+App.render = function () {
+  _origRender();
+  try { netPlusMount(); notiSyncBadges(); } catch (e) { console.error(e); }
+};
+
+function notiSyncBadges() {
+  const n = NOTI.unread || 0;
+  ['#noti-badge', '#noti-badge2'].forEach(sel => {
+    const b = $(sel);
+    if (!b) return;
+    b.textContent = n > 99 ? '99+' : String(n);
+    b.style.display = n ? '' : 'none';
+  });
+}
+
+/* 登录状态变化后刷新会员信息 */
+const _origBadge = Net.applyBadge.bind(Net);
+Net.applyBadge = function () {
+  _origBadge();
+  try {
+    if (Net.mode === 'server' && Net.me) { notiLoad(true); notiStart(); }
+    else { NOTI.unread = 0; notiSyncBadges(); }
+    netPlusMount();
+  } catch (e) {}
+};
+
+/* 退出登录：先把轮询停掉，别让旧令牌继续打接口 */
+const _origLogout = Actions['net-logout'];
+if (typeof _origLogout === 'function') {
+  Actions['net-logout'] = async function () {
+    if (NOTI._timer) clearInterval(NOTI._timer);
+    NOTI._timer = null;
+    NOTI.unread = 0;
+    NOTI.list = [];
+    ME.data = null;
+    notiSyncBadges();
+    await _origLogout.apply(this, arguments);
+  };
+}

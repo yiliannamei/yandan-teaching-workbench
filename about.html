@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>平台功能与部署说明 · 燕丹学校全学科教学工作台</title>
+<meta name="description" content="燕丹学校全学科教学工作台 v19.0 功能清单：nhj（发帖、楼中楼、投票、最佳答案、私信、实时推送）、光影社区、在线办公、教学百宝箱、家校日常；六档岗位权限、附件额度、数据备份、安全加固与部署方式。">
+<meta name="keywords" content="燕丹学校,教学工作台,nhj,功能说明,部署说明,岗位权限,附件额度,数据备份,论坛安全">
+<link rel="canonical" href="https://yandan-teaching.app.workbuddy.host/about.html">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23FFD3E2'/%3E%3Ctext x='16' y='23' font-size='19' text-anchor='middle' fill='%238A2E56' font-family='sans-serif'%3E%E5%B8%88%3C/text%3E%3C/svg%3E">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Article","headline":"燕丹学校全学科教学工作台：平台功能与部署说明","inLanguage":"zh-CN","author":{"@type":"Organization","name":"北京市昌平区燕丹学校"},"publisher":{"@type":"Organization","name":"北京市昌平区燕丹学校"},"mainEntityOfPage":"https://yandan-teaching.app.workbuddy.host/about.html","description":"介绍教学工作台 v19.0 的功能、nhj 能力、权限、数据存放、安全策略与部署方式。"}
+</script>
+<style>
+:root{--bg:#FFF7FA;--card:#fff;--ink:#4A3340;--ink2:#7A6272;--line:#F4DFE8;--primary:#B84570;--soft:#FFE4EE;--accent:#C6B2F2}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.8 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:34px 22px 80px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:26px 30px;margin:18px 0;box-shadow:0 10px 28px -22px rgba(43,58,53,.3)}
+h1{font-size:26px;line-height:1.45;margin:0 0 10px;color:var(--ink)}
+h2{font-size:17px;color:var(--primary);margin:24px 0 8px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+h3{font-size:15px;margin:14px 0 4px}
+p,li{color:#6B5563}
+ul,ol{padding-left:22px}
+li{margin:5px 0}
+a{color:var(--primary)}
+.lead{background:var(--soft);border-left:3px solid var(--primary);padding:12px 15px;border-radius:0 9px 9px 0;margin:14px 0}
+table{width:100%;border-collapse:collapse;font-size:13.5px;margin:10px 0}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left}
+th{background:#FCEFF5;color:var(--ink)}
+.meta{color:#7C6674;font-size:12.5px}
+nav.bc{font-size:13px;color:var(--muted);margin-bottom:14px}
+.btn{display:inline-block;padding:8px 15px;border-radius:10px;background:var(--primary);color:#fff;font-size:13px;margin:12px 8px 0 0;text-decoration:none}
+@media(max-width:720px){.wrap{padding:0 12px}table{display:block;overflow-x:auto}}
+</style>
+</head>
+<body>
+<main class="wrap">
+  <nav class="bc"><a href="index.html">返回工作台</a> / 平台说明</nav>
+  <article>
+    <h1>燕丹学校全学科教学工作台：功能与部署说明</h1>
+    <p class="lead">本页说明 v22.0 融合版（v19.0 完整包 + v21.0 能力，配色按 v21.0「樱雾花漾」重做，离线可用）的功能清单、nhj 能力、六档岗位权限、附件额度、数据存放与备份、安全策略，以及如何从单机演示迁移到校内服务器。适用于小学科学、电脑技术与各学科教研组复用。</p>
+
+    <p class="note"><strong>v22.0 新增：</strong>导航新增「校园生活」组 5 个模块 —— 班级评比 · 流动红旗（<code>#/classrank</code>）、学生展评（<code>#/stuexpo</code>）、食堂菜谱（<code>#/canteen</code>）、问卷调研 · 多题问卷（<code>#/survey</code>）、版权登记（<code>#/copyright</code>）；教学百宝箱新增古诗词飞花令、AI 摘要分类（本地规则，离线）、文本处理、图片加水印 4 件工具（共 20 件）；二维码生成改为纯前端离线真码，不再访问外网接口。新模块数据存于同一个 SQLite 库（<code>kv</code> 表 <code>ns='v22'</code>），旧库零迁移。</p>
+
+    <h2>一、平台定位</h2>
+    <p>平台把教师每天要做的备课、实验记录、课堂观察、教研交流、通知提醒、家校沟通与资料归档集中到一个浏览器页面。论坛是教研交流的核心入口，内部还包含工作台、nhj、光影社区、协作文档、资源管理、消息中心、家校日常与校务管理。设计目标是「让任课教师明明白白一天的教学工作」，同时让管理者在汇报时看到真实、可追溯的过程数据。</p>
+
+    <h2>二、功能模块</h2>
+    <ul>
+      <li><strong>今日校园与简洁导航</strong>：当天安排、待办、通知与安全提醒一屏呈现；侧栏由 36 项精简为「首页 / 社区分享 / 教学工作 / 校园管理」4 组 12 项：首页为今日校园，社区分享包含 nhj、WorkBuddy 社区、光影社区、家校共育与消息，教学工作包含教学工作、教学百宝箱与资源库，校园管理包含成长学院、协同办公与校务管理。课表、作业、成绩、科学、素养收进「教学工作」子标签，资源共享、微课、模板收进「资源库」，家校、班级、校园、晨检收进「家校共育」，不再把同一件事拆成很多独立页面。</li>
+      <li><strong>小学科学与实验台账</strong>：实验准备、课堂观察、探究活动、器材使用记录，形成过程档案。</li>
+      <li><strong>nhj（<code>#/community</code>）</strong>：教育教学（含学习互助）、影音分享、电脑技术、WorkBuddy 四个板块。支持发帖（草稿自动保存、编辑历史保留最近 5 版）、Markdown 与图片上传、标签筛选、全站搜索与排序、分页；<strong>楼中楼</strong>任意层嵌套评论、点赞与 6 种表情回应；投票（单选 / 多选 / 匿名 / 截止时间 / 可改票）；收藏、关注话题、屏蔽用户；<strong>最佳答案（已解决 / 待解决筛选）</strong>；一对一私信；互动提醒；每日签到与 12 枚成长徽章；管理员置顶 / 精华 / 锁定、举报审核中心、回收站恢复、数据体检、导出备份；SSE / WebSocket 实时推送；<strong>Atom 订阅源</strong> <code>/feed.xml</code>。</li>
+      <li><strong>光影社区</strong>：音乐、电影、纪录片、微课与短视频分享，自绘播放器支持倍速、画中画、波形进度与迷你播放器，支持 HTTP Range 断点播放；附件单文件最高 2GB（受岗位额度约束）。</li>
+      <li><strong>协同办公</strong>：浏览器内编辑 Word / Excel / PPT 并导出，支持多人协同编辑与 WorkBuddy 专区。</li>
+      <li><strong>教学百宝箱（16 个在线小工具）</strong>：课堂互动 7 个（随机点名、课堂计时、随机分组、小组积分、幸运转盘、课堂应答 A/B/C/D、电子白板可保存图片）；学科工具 4 个（口算练习、单词闪卡、朗读训练、古诗背诵）；教师助手 1 个（五育评语：勾选德智体美劳标签 → 生成 → 教师终审入库）；在线软件工具 4 个（软件导航 24 款免费软件与在线工具、图片压缩、文本对比、二维码生成）。全部在本机运行，名单与词表不上传服务器。</li>
+      <li><strong>消息中心与家校共育</strong>：新回复、提及、举报与公告进入消息中心；通知公告、作业公示、沟通记录、回执统计与班级事务、校园日常、健康晨检、便签墙统一在家校共育工作区；家长公开页只展示作息、通知、作业公示与脱敏投票结果，<strong>教师发布后通过实时通道自动同步到家长端</strong>。</li>
+      <li><strong>数据导出与归档</strong>：按岗位权限导出 CSV 或 A4 打印视图，支持管理员整库备份与论坛 JSON 备份。</li>
+    </ul>
+
+    <h2>三、AI 助教「小丹」（v19.0 新增）</h2>
+    <p>AI 助教面向家长、学生和老师，回答学校日常生活类问题。它<strong>只查校内公开资料</strong>（学校通知、常见问题、作业安排、教研话题、作息表），默认<strong>数据不出校</strong>：未配置外部模型时走本地检索增强，断网也能演示；只有管理员在「治理设置」显式开启且服务器配置了模型环境变量时，才会把检索到的公开资料片段与问题发给外部模型。</p>
+    <ul>
+      <li><strong>带出处与标识</strong>：每条回答标注「AI 生成」，并列出所引用的通知 / 常见问题 / 话题 / 作息条目；知识库未命中时不编造，直接转人工。</li>
+      <li><strong>教师审核后公开</strong>：AI 回答先进入「教师审核台」，教师可修改后发布（标记「老师修订」）、驳回或转人工；审核动作写入治理日志，只增不改。</li>
+      <li><strong>敏感问题转人工</strong>：涉及学生安全、隐私、健康与心理危机的问题不自动回答，立即转交老师并提醒；家长也可以点「转人工」请老师确认。</li>
+      <li><strong>效果统计</strong>：记录真实提问量、自动解决率、转人工率、平均响应耗时、满意度与回答依据来源分布；示例数据单独标注、不与真实数据混算。</li>
+      <li><strong>提示词可解释</strong>：系统提示词（角色、约束、few-shot、拒答规则）在 AI 助教页对老师公开；接口为 <code>/api/ai/*</code>，与全站同一套登录与权限校验。</li>
+    </ul>
+
+    <h2>四、AI 备课与讲评 · 五育评语 · 真实使用证据（v19.0 新增）</h2>
+    <p>v19.0 把 AI 落到教师每天最花时间的两件事上：<strong>备讲评课</strong>与<strong>写评语</strong>，并把「到底省了多少时间、教师采纳了多少」做成一张可打印的四本账对比表。三项功能共用一套底座：提示词公开可查、模型不可用时离线降级、内容过滤、教师人工终审、AI 生成标识、调用耗时与 token 成本记录，以及管理员可开关的「数据是否出校」总开关。</p>
+    <ul>
+      <li><strong>AI 备课与讲评（<code>#/lessonai</code>）</strong>：上传作业或试卷照片（前端压缩到 3MB 内）→ 确认高频错题表（错误率 ≥ 30% 自动列为高频；6 类错因：概念不清 / 计算错误 / 审题不清 / 表达不规范 / 方法不熟 / 粗心大意）→ 生成<strong>讲评提纲</strong>（导入—典型错例—归因—变式—当堂检测，含分钟分配）与<strong>基础 / 提高 / 拓展三层练习</strong>→ 教师逐字段修改 →「审核入库」。入库记录审核人、时间、是否修订、修改说明与终审内容哈希，并保留「AI 生成」标识；入库后同时出现在「资源库 → 教学资源」。未开启视觉模型时照片只在校内留档、由教师手动填错题表（数据不出校）。</li>
+      <li><strong>五育评语（教学百宝箱 · 评语）</strong>：把原「评语助手」升级为五育评语 —— 德、智、体、美、劳 5 个维度共 30 个可勾选标签 + 学生代号/化名 + 1—2 条具体观察 + 风格（温暖鼓励 / 简洁规范）→ 生成个性化评语草稿 → 教师修改后终审入库；终审时填写「使用前 / 使用后耗时」自动记入时间账。提示词明确拒答规则：只出现代号不写真实姓名、不排名次、不评价外貌与家庭、勾选不足 2 个且无补充观察时不生成。</li>
+      <li><strong>真实使用证据（<code>#/evidence</code>）</strong>：一张四本账对比表 —— <strong>时间账</strong>（通知发布 25→3 分钟、备课与讲评 40→15 分钟等，按场景取平均值）、<strong>参与账</strong>（参与人数、话题数、回复数、家长阅读量、通知触达率）、<strong>AI 账</strong>（五育评语 / AI 讲评 / 小丹问答的采纳率、修改率、平均响应时间与 token 用量）、<strong>反馈账</strong>（教师、家长、学生原话，征得同意后匿名署名为「某数学教师」等）。页面支持打印为 A4 对比表。</li>
+      <li><strong>数据是否出校</strong>：默认本地检索 / 本地模板（成本≈0，断网可用）；管理员在「治理设置 → AI 助教设置」打开外部模型且服务器配置 <code>AI_BASE_URL</code> / <code>AI_API_KEY</code> / <code>AI_MODEL</code> 后才会调用外部模型；照片识别另需 <code>AI_VISION_MODEL</code>。评语只发送代号与标签，讲评只发送错题统计，均不含学生姓名。</li>
+    </ul>
+
+    <h2>五、岗位权限与附件额度</h2>
+    <p>权限由「角色布尔矩阵 × 岗位上限」双重校验，服务端强制执行，前端提示只是辅助。单附件与总量额度如下：</p>
+    <table>
+      <tr><th>岗位组</th><th>单附件上限</th><th>岗位总空间</th><th>主要能力</th></tr>
+      <tr><td>主理人</td><td>2048 MB</td><td>不限</td><td>全站治理、版块与用户、审核、回收站、整库备份</td></tr>
+      <tr><td>领航教师</td><td>1024 MB</td><td>50 GB</td><td>置顶加精、签到投票、作息公示</td></tr>
+      <tr><td>学科导师</td><td>512 MB</td><td>20 GB</td><td>发帖、回帖、协作备课、全站检索</td></tr>
+      <tr><td>班级导师</td><td>512 MB</td><td>15 GB</td><td>考勤、表现、互评等班级日常</td></tr>
+      <tr><td>新芽教师</td><td>256 MB</td><td>10 GB</td><td>回帖与协作，暂不能发起新话题</td></tr>
+      <tr><td>家长朋友</td><td>64 MB</td><td>1 GB</td><td>只读与回帖，不开放全站检索</td></tr>
+    </table>
+    <p>超出单文件上限返回 413，超出岗位总量返回 507，并明确提示当前身份与额度；磁盘剩余低于 2 GB 时暂停接收附件，避免写满导致服务异常。上传记录写入附件台账，便于追查谁在何时传了多大的文件。</p>
+
+    <h2>六、数据存放与备份</h2>
+    <p>服务器模式下，帖子、评论、投票、个人资料、私信、协作文档、附件、消息与家校数据统一写入服务端 SQLite 数据库（<code>data/workbench.db</code>），附件位于 <code>share_files/</code>；单机演示模式下教学数据保存在浏览器本地存储。平台每 6 小时自动备份到 <code>backups/auto/</code> 并保留最近 14 份；管理员可在「后台 → 维护备份」下载整库备份，也可在 nhj 侧栏「数据体检」「导出备份」查看社区数据健康度并导出 JSON（自动排除私信与私信已读状态）。</p>
+
+    <h2>七、安全策略（v19.0 持续加固）</h2>
+    <ul>
+      <li><strong>账号</strong>：密码使用 PBKDF2-SHA256（12 万次迭代 + 随机盐）存储；登录失败按「IP + 账号」滑动窗口限速；会话令牌 24 字节随机、30 天过期，退出即失效。</li>
+      <li><strong>写入校验</strong>：nhj 全部写入在服务端逐键校验类型、长度、取值范围、权限与引用关系；越权修改他人帖子、评论、投票、举报、私信一律返回 403；评论禁止物理删除，只允许软删。</li>
+      <li><strong>限流与防灌水</strong>：发帖 60 次/分、评论 60 次/分、投票 30 次/分、举报 12 次/分、个人资料 60 次/分、社区总量 200 次/分；同账号 5 分钟内重复标题发帖会被拦截。</li>
+      <li><strong>内容与隐私</strong>：敏感词在服务端拦截；私信仅会话参与者可读；私信已读状态仅本人可读；举报记录仅管理员与举报人可见；Markdown 先转义再渲染。</li>
+      <li><strong>浏览器侧</strong>：页面启用 Content-Security-Policy（限制脚本/样式/媒体/框架来源，禁止 object 与 base 注入）、<code>X-Content-Type-Options: nosniff</code>、<code>Referrer-Policy</code>、<code>X-Frame-Options: SAMEORIGIN</code>；接口 CORS 收紧为同源。</li>
+      <li><strong>家校公开接口</strong>：<code>/api/campus/public</code> 只返回作息、通知公告、作业公示与投票结果（不含学生个人考勤、表现与互评），并修复了整包数据解析，教师发布的内容家长端即时可见。</li>
+      <li><strong>附件</strong>：上传按岗位限制大小与总量；<code>.html/.htm/.svg/.js/.exe/.bat</code> 等可执行与脚本类扩展名直接拒绝；仅图片、PDF、音视频、纯文本可内联预览并附带严格 CSP，其余一律以附件下载。</li>
+    </ul>
+
+    <h2>八、部署方式</h2>
+    <h3>1. 单机演示</h3>
+    <p>解压后双击 <code>start.bat</code>（Windows）或执行 <code>python server.py</code>，浏览器访问 <code>http://127.0.0.1:5173</code>。适合备课演示与功能熟悉。</p>
+    <h3>2. 校内服务器共享</h3>
+    <p>在校内常开的电脑或服务器上运行 <code>python server.py</code>，通过内网地址或内网穿透把端口开放给同事；数据留在校内，不经过第三方。公开访问前请修改管理员口令、关闭演示账号，并设置防火墙只放行业务端口。</p>
+    <h3>3. 公网发布</h3>
+    <p>公网沙箱没有持久卷，每次重新发布会以发布副本覆盖线上数据库，正式同步前请先从后台下载整库备份；长期运行建议部署到校内服务器。</p>
+
+    <h2>九、边界说明</h2>
+    <p>平台不替代学籍系统或区级教育平台，但支持 CSV 导入导出与异常数据外发队列；不提供在线表格多人协同（提供导出 CSV 与打印视图）；Markdown 暂不支持表格语法；家长公开页只返回作息、通知、作业与脱敏投票结果，不含学生考勤、表现与互评明细；AI 助教只根据校内公开资料作答并由教师审核；AI 讲评与五育评语只生成草稿，必须由教师修改、终审后才入资源库或评语库，不替代老师做判断，也不读取学生个人记录。更多疑问见<a href="faq.html">常见问题解答</a>。</p>
+
+    <a class="btn" href="index.html">进入工作台</a>
+    <a class="btn" href="faq.html">查看常见问题</a>
+    <p class="meta">北京市昌平区燕丹学校 · 全学科教学工作台 v19.0「樱雾花漾」· nhj</p>
+  </article>
+</main>
+</body>
+</html>

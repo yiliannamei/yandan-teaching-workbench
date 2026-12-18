@@ -1,0 +1,300 @@
+/* ==========================================================
+   discuss.js · v16.6 补丁 · 全站讨论区（每个页面都能发帖 / 回帖）
+   ----------------------------------------------------------
+   背景：v16.1 精简导航后，只有 nhj / WorkBuddy 社区 / 光影社区
+   三处具备完整的发帖回帖；资源库、教学工作等工作区只有
+   业务表单（添加资源、添加日程…），看起来「不像论坛」。
+   v16.6：配色坊纳入讨论区，44 个可访问页面全部具备发帖与回帖入口。
+   本模块给这些页面追加一块「本页讨论区」：
+     · 顶部一条讨论区入口条，直接有「发起话题」按钮
+     · 页尾一块话题列表，点开即复用 community.js 的话题详情弹窗
+       （回帖、楼中楼、点赞、表情回应、最佳答案全套能力）
+     · 数据复用 Social（social 命名空间的 post_/cmt_ 键），
+       帖子带 zone 字段标记所属页面，board 用合法板块，
+       因此讨论区话题也会同步出现在 nhj 主论坛，不会形成孤岛
+     · 服务端 _social_check / 权限 / 频率限制全部沿用，无新接口
+   ========================================================== */
+(function(){
+  'use strict';
+  if(typeof window === 'undefined' || typeof Views === 'undefined') return;
+
+  /* 需要讨论区的顶层页面（community / wbcommunity / mediahub 本身
+     就是完整论坛，不重复挂） */
+  var ZONES = {
+    overview:    { t: '今日校园',   board: 'edu'  },
+    teaching:    { t: '教学工作',   board: 'edu'  },
+    toolbox:     { t: '教学百宝箱', board: 'tech' },
+    resourcehub: { t: '资源库',     board: 'tech' },
+    colorlab:    { t: '配色坊',     board: 'tech'  },
+    familyhub:   { t: '家校共育',   board: 'edu'  },
+    growth:      { t: '成长学院',   board: 'edu'  },
+    officehub:   { t: '协同办公',   board: 'tech' },
+    adminhub:    { t: '校务管理',   board: 'tech' },
+    inbox:       { t: '消息中心',   board: 'edu'  }
+  };
+  var BOARD_NAME = { edu: '教育教学', media: '影音分享', tech: '电脑技术', study: '教育教学', wb: 'WorkBuddy' };
+  var D = { active: '', _loading: false };
+  D.ZONES = ZONES;   // 供帮助中心「数据服务自检」统计讨论区覆盖
+  window.Discuss = D;
+
+  /* 局部转义：不要与 ui.js 的 const esc 同名判断，否则会自递归 */
+  function esc(s){
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+  function ico(n){ return (typeof icon === 'function') ? icon(n) : ''; }
+  function toast(m){ if(typeof window.toast === 'function') window.toast(m); }
+  function isServer(){ return !!(window.Net && Net.mode === 'server'); }
+  function meName(){
+    if(isServer()) return (Net.me && Net.me.name) || '';
+    return (window.Store && Store.db && Store.db.settings && Store.db.settings.teacher) || '本机教师';
+  }
+  function loggedIn(){ return !isServer() || !!Net.me; }
+  function requireLogin(action){
+    if(loggedIn()) return true;
+    /* 记住刚才想做的操作，登录成功后自动续接，不必再点一次 */
+    if(action){ try{ sessionStorage.setItem('twb_pending', JSON.stringify(action)); }catch(e){} }
+    toast('请先登录，登录后会自动继续刚才的操作');
+    if(window.Actions && Actions['net-login']) Actions['net-login']();
+    return false;
+  }
+  /* 登录成功后由 net.js 调用：恢复到先前想发起的话题 */
+  D.resume = function(){
+    var raw = null;
+    try{ raw = sessionStorage.getItem('twb_pending'); sessionStorage.removeItem('twb_pending'); }catch(e){}
+    if(!raw) return;
+    var a; try{ a = JSON.parse(raw); }catch(e){ return; }
+    if(a && a.act === 'dz-new') setTimeout(function(){ Actions['dz-new']({ zone: a.zone }); }, 320);
+  };
+  function nowIso(){ return new Date().toISOString(); }
+
+  /* 当前叶子路由归属哪个讨论区：#/resources → resourcehub */
+  function zoneOf(route){
+    if(window.HUB_OF && window.HUB_OF[route]) return window.HUB_OF[route];
+    return route;
+  }
+
+  function postsOf(zone){
+    var S = window.Social;
+    if(!S || !S.posts) return [];
+    return Object.keys(S.posts).map(function(k){ return S.posts[k]; })
+      .filter(function(p){ return p && !p.deleted && p.zone === zone; })
+      .sort(function(a, b){
+        if(!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+        return String(b.at || '').localeCompare(String(a.at || ''));
+      });
+  }
+
+  /* 加载时序很关键：Net.probe() 完成前 Net.mode 还是 'local'，
+     此时调用 Social.load() 会误走 localStorage 分支，只加载 4 个
+     种子帖，反而把服务器上的 29 个话题「藏」起来。
+     因此统一等 Net.afterBoot() 探测结束后再加载社区数据。 */
+  function kickLoad(){
+    var S = window.Social;
+    if(!S || !S.load || D._loading) return;
+    /* 首页 views-home.js 会在 Net.probe() 之前先调一次 Social.load()，
+       那时 Net.mode 还是 local，只从 localStorage 读出 4 条本地种子并置
+       loaded=true / _seeded=true。probe 结束后必须强制重载服务器数据，
+       否则游客永远看不到服务器上的话题（登录后 net.js 会重置，游客不会）。*/
+    var needReload = window.Net && Net.mode === 'server' && S._seeded && !D._reloaded;
+    if(S.loaded && !needReload) return;
+    if(needReload){
+      D._reloaded = true;    // 只强制重载一次，避免兜底定时器反复触发
+      S.loaded = false;      // 强制从 /api/kv 重新拉服务器数据
+      S._loading = null;
+    }
+    D._loading = true;
+    S.load().then(function(){
+      D._loading = false;
+      if(window.App) try{ App.render(); }catch(e){}
+    }, function(){ D._loading = false; });
+  }
+  function ensureLoad(){ if(D._bootReady) kickLoad(); }
+  if(window.Net && typeof Net.afterBoot === 'function'){
+    var origBoot = Net.afterBoot.bind(Net);
+    Net.afterBoot = function(){
+      return Promise.resolve(origBoot()).then(function(){
+        D._bootReady = true;
+        kickLoad();
+      });
+    };
+  }else{
+    D._bootReady = true;
+  }
+  /* 兜底：极端情况下 afterBoot 未执行也不让讨论区一直空着 */
+  setTimeout(function(){ D._bootReady = true; kickLoad(); }, 3200);
+
+  function countHtml(p, zone){
+    var cmts = (window.Social && Social.cmts && Social.cmts[p.id]) || [];
+    return '<span class="dz-num">' + ico('msg') + ' ' + cmts.length + '</span>'
+      + '<span class="dz-num">' + ico('heart') + ' ' + ((p.likes || []).length) + '</span>';
+  }
+
+  function itemHtml(p, zone){
+    var date = String(p.at || '').slice(0, 10) || '刚刚';
+    var name = String(p.author || '匿名');
+    var badge = p.pinned ? '<em class="dz-tag pin">置顶</em>' : (p.essence ? '<em class="dz-tag ess">精华</em>' : '');
+    return '<button type="button" class="dz-item" data-act="dz-open" data-id="' + esc(p.id) + '">'
+      + '<span class="dz-ava">' + esc(name.slice(0, 1)) + '</span>'
+      + '<span class="dz-main">'
+      +   '<span class="dz-t">' + badge + esc(p.title) + '</span>'
+      +   '<span class="dz-m">' + esc(name) + ' · ' + esc(date) + ' · ' + esc(BOARD_NAME[p.board] || '教育教学') + '</span>'
+      + '</span>'
+      + '<span class="dz-nums">' + countHtml(p, zone) + '</span>'
+      + '</button>';
+  }
+
+  D.bar = function(zone){
+    var cfg = ZONES[zone];
+    if(!cfg) return '';
+    var S = window.Social;
+    var n = (S && S.loaded) ? postsOf(zone).length : 0;
+    return '<div class="dz-bar" data-dz-zone="' + esc(zone) + '">'
+      + '<span class="dz-bar-ico">' + ico('msg') + '</span>'
+      + '<span class="dz-bar-t">' + esc(cfg.t) + ' · 讨论区</span>'
+      + '<span class="dz-bar-n">' + n + ' 个话题</span>'
+      + '<span class="dz-bar-s">能发帖 · 能回帖</span>'
+      + '<span class="dz-bar-acts">'
+      +   '<button type="button" class="btn sm" data-act="dz-jump">查看 / 回帖</button>'
+      +   '<button type="button" class="btn primary sm" data-act="dz-new" data-zone="' + esc(zone) + '">' + ico('plus') + ' 发起话题</button>'
+      + '</span></div>';
+  };
+
+  D.box = function(zone){
+    var cfg = ZONES[zone];
+    if(!cfg) return '';
+    var S = window.Social;
+    var list, foot;
+    if(!S || !S.loaded){
+      ensureLoad();
+      list = '<div class="dz-empty">正在加载讨论内容…</div>';
+      foot = '';
+    }else{
+      var arr = postsOf(zone);
+      list = arr.length
+        ? arr.slice(0, 30).map(function(p){ return itemHtml(p, zone); }).join('')
+        : '<div class="dz-empty"><b>这里还没有话题</b>点右上角「发起话题」，第一帖由你来开。</div>';
+      foot = '<div class="dz-foot">共 ' + arr.length + ' 个话题 · 点击话题可查看详情、回帖、点赞；话题同时出现在 nhj</div>';
+    }
+    return '<section class="dz-box" id="dz-box" data-dz-zone="' + esc(zone) + '">'
+      + '<div class="dz-head">'
+      +   '<div class="dz-head-l"><span class="dz-head-ico">' + ico('msg') + '</span>'
+      +     '<div><h2>' + esc(cfg.t) + ' · 讨论区</h2><p>本页的话题与回帖，和 nhj 使用同一套社区数据</p></div></div>'
+      +   '<button type="button" class="btn primary" data-act="dz-new" data-zone="' + esc(zone) + '">' + ico('plus') + ' 发起话题</button>'
+      + '</div>'
+      + '<div class="dz-list">' + list + '</div>'
+      + foot
+      + '</section>';
+  };
+
+  D.html = function(zone){
+    D.active = zone;
+    /* 工作区视图：讨论区入口条插到子标签行之前；其它视图放在最前面 */
+    var bar = D.bar(zone);
+    var out = '';
+    return { bar: bar, box: D.box(zone) };
+  };
+
+  /* ---------- 动作 ---------- */
+  Actions['dz-jump'] = function(){
+    var box = document.getElementById('dz-box');
+    if(box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  Actions['dz-new'] = function(ds){
+    var zone = (ds && ds.zone) || D.active || zoneOf(window.App ? App.route : 'overview');
+    if(!requireLogin({ act: 'dz-new', zone: zone })) return;
+    var cfg = ZONES[zone];
+    if(!cfg){ toast('当前页面暂不支持发起话题'); return; }
+    if(isServer() && Net.can && !Net.can('post')){
+      toast('当前账号暂时没有发帖权限，请联系管理员'); return;
+    }
+    D.formZone = zone;
+    var h = '<div class="modal-head"><h3 class="dz-title">' + ico('plus') + ' 在「' + esc(cfg.t) + '」发起话题</h3>'
+      + '<button class="x" data-act="close-modal">×</button></div>'
+      + '<div class="dz-form">'
+      +   '<label for="dz-f-title">话题标题</label>'
+      +   '<input id="dz-f-title" maxlength="120" placeholder="用一句话说清楚想讨论什么">'
+      +   '<label for="dz-f-body">正文</label>'
+      +   '<textarea id="dz-f-body" rows="7" maxlength="20000" placeholder="补充背景、做法或疑问，支持 Markdown 与 ![](图片链接)"></textarea>'
+      +   '<p class="dz-tip">发布后话题会同时出现在「' + esc(cfg.t) + ' · 讨论区」与 nhj（' + esc(BOARD_NAME[cfg.board]) + '板块），可在详情里回帖、点赞。</p>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      + '<button class="btn primary" data-act="dz-submit">发布话题</button></div>';
+    if(typeof openModal === 'function') openModal(h, true);
+  };
+
+  Actions['dz-submit'] = function(){
+    if(!requireLogin()) return;
+    var zone = D.formZone || D.active || zoneOf(window.App ? App.route : 'overview');
+    var cfg = ZONES[zone];
+    if(!cfg) return;
+    var title = String((document.getElementById('dz-f-title') || {}).value || '').trim();
+    var body = String((document.getElementById('dz-f-body') || {}).value || '').trim();
+    if(title.length < 4){ toast('标题至少写 4 个字，说清楚要讨论什么'); return; }
+    if(body.length < 4){ toast('正文再补充一点背景吧'); return; }
+    var now = nowIso();
+    var pid = 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+    var p = {
+      id: pid, board: cfg.board, zone: zone, title: title, body: body, tags: [],
+      author: meName(), at: now, updatedAt: now, likes: [], reacts: {}, views: 0,
+      attach: null, pollId: ''
+    };
+    if(!window.Social || !Social.putPost){ toast('社区数据尚未就绪，请稍后再试'); return; }
+    Social.putPost(p).then(function(){
+      toast('话题已发布，感谢你的分享');
+      if(typeof closeModal === 'function') closeModal();
+      if(window.App) App.render();
+      setTimeout(function(){
+        if(Actions['cm-open'] && Social.posts[p.id]) Actions['cm-open']({ id: p.id });
+      }, 120);
+    }, function(e){ toast((e && e.message) || '发布失败，请稍后再试'); });
+  };
+
+  /* 打开话题详情：完全复用 nhj 的详情弹窗（含回帖、楼中楼、点赞、最佳答案） */
+  Actions['dz-open'] = function(ds){
+    if(Actions['cm-open']) Actions['cm-open']({ id: ds.id });
+  };
+
+  /* 详情关闭 / 回帖后刷新讨论区计数（原逻辑只刷新论坛页） */
+  function onDiscussPage(){ return !!(window.App && ZONES[zoneOf(App.route)]); }
+  var origClose = Actions['cm-close'];
+  Actions['cm-close'] = function(ds){
+    if(origClose) origClose(ds);
+    if(onDiscussPage()) setTimeout(function(){ try{ App.render(); }catch(e){} }, 0);
+  };
+  var origCSend = Actions['cm-csend'];
+  if(origCSend){
+    Actions['cm-csend'] = function(ds){
+      var before = window.Social ? ((Social.cmts && Social.cmts[ds.pid]) || []).length : 0;
+      origCSend(ds);
+      /* 评论是异步写入的，稍后补一次页面级刷新，保证讨论区回复数同步 */
+      if(D.active) setTimeout(function(){
+        var after = window.Social ? ((Social.cmts && Social.cmts[ds.pid]) || []).length : 0;
+        if(after !== before && window.App) try{ App.render(); }catch(e){}
+      }, 500);
+    };
+  }
+
+  /* ---------- 把讨论区挂到各顶层视图 ---------- */
+  Object.keys(ZONES).forEach(function(zone){
+    var orig = Views[zone];
+    if(typeof orig !== 'function') return;
+    Views[zone] = function(){
+      var out = orig.apply(this, arguments);
+      if(typeof out !== 'string') return out;
+      D.active = zone;
+      var parts = D.html(zone);
+      if(out.indexOf('class="hub-tabs"') > -1){
+        out = out.replace('<div class="hub-tabs"', parts.bar + '<div class="hub-tabs"');
+      }else{
+        out = parts.bar + out;
+      }
+      return out + parts.box;
+    };
+  });
+
+  /* app.js 的 boot 已同步跑过一次，这里补渲染，让讨论区立刻出现 */
+  setTimeout(function(){ if(window.App) try{ App.render(); }catch(e){} }, 0);
+})();

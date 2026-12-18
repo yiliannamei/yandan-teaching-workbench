@@ -1,0 +1,37 @@
+{
+  "applicationId": "yandan-workbench-y70d",
+  "name": "yandan-workbench",
+  "containerPort": 5173,
+  "healthcheckPath": "/api/health",
+  "healthTimeoutSeconds": 120,
+  "dockerfile": "Dockerfile",
+  "buildContext": ".",
+  "resources": {
+    "memory": "128m",
+    "cpus": 0.25
+  },
+  "maxBodySize": "50m",
+  "database": {
+    "type": "sqlite",
+    "path": "/app/data/workbench.db",
+    "localPath": "data/workbench.db"
+  },
+  "storage": [
+    {
+      "name": "database",
+      "mountPath": "/app/data",
+      "persistence": "persistent"
+    },
+    {
+      "name": "uploads",
+      "mountPath": "/app/uploads",
+      "persistence": "persistent"
+    },
+    {
+      "name": "backups",
+      "mountPath": "/app/backups",
+      "persistence": "persistent"
+    }
+  ],
+  "backupBeforeDeploy": true
+}
