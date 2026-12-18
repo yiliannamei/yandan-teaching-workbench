@@ -1,11 +1,11 @@
 /* ==========================================================
-   views-subject.js · v17.0 学科专属工具（美术 / 英语 / 科学 / 信息科技）
+   views-subject.js · v22.5 中小学全学科工具（15 学科 · 每科在线 AI）
    ----------------------------------------------------------
-     Views.subjecttools  学科工作台：不同学科老师打开就能用的专属小工具
-       · 美术：配色卡生成器 / 构图辅助线 / 课堂点评话术
-       · 英语：单词闪卡（可朗读）/ 英语朗读器（语速可调）
-       · 科学：实验安全自查清单（本地保存）/ ℃↔℉ 换算 / 随机实验分组
-       · 信息科技：十进制·二进制·十六进制互转
+     Views.subjecttools  学科工作台：不同学科老师打开就能用的专属小工具 + 本学科在线 AI
+       · 原 4 个学科（美术 / 英语 / 科学 / 信息科技）工具保留
+       · v22.5 扩展 11 个学科（语文 / 数学 / 道德与法治 / 体育与健康 / 音乐 / 劳动 /
+         物理 / 化学 / 生物学 / 历史 / 地理），由 js/subject-ai.js 提供 AI 规则与小工具
+       · 每个学科都有「本学科在线 AI」（本地规则引擎，离线可用）与随堂速查 / 练习工具
    ========================================================== */
 (function(){
   'use strict';
@@ -19,15 +19,16 @@
   function savePref(o){
     try{ localStorage.setItem(LS, JSON.stringify(o)); }catch(e){}
   }
-  var SJ = window.SJ || (window.SJ = { tab: 'art', palette: null, grid: 'thirds', artTip: '', cardIdx: 0, flipped: false });
+  var SJ = window.SJ || (window.SJ = { tab: 'art', palette: null, grid: 'thirds', artTip: '', cardIdx: 0, flipped: false, stage: '' });
   if(!SJ.safe) SJ.safe = loadPref().safe || {};
+  if(typeof SJ.stage === 'undefined') SJ.stage = '';
 
   var SUBJECTS = [
-    { k: 'art', name: '美术', ico: 'palette', tone: 'coral', desc: '配色、构图、点评话术，美术老师的课堂小助手' },
-    { k: 'eng', name: '英语', ico: 'msg', tone: 'indigo', desc: '单词闪卡与英语朗读，随时开口练听说' },
-    { k: 'sci', name: '科学', ico: 'flask', tone: 'violet', desc: '实验安全自查、温度换算与随机实验分组' },
-    { k: 'it',  name: '信息科技', ico: 'doc', tone: 'teal', desc: '进制互转，讲二进制与编码时随手演示' }
-  ];
+    { k: 'art', name: '美术', stage: '九年', ico: 'palette', tone: 'coral', desc: '配色、构图、点评话术，美术老师的课堂小助手' },
+    { k: 'eng', name: '英语', stage: '九年', ico: 'msg', tone: 'indigo', desc: '单词闪卡与英语朗读，随时开口练听说' },
+    { k: 'sci', name: '科学', stage: '小学', ico: 'flask', tone: 'violet', desc: '实验安全自查、温度换算与随机实验分组' },
+    { k: 'it',  name: '信息科技', stage: '九年', ico: 'doc', tone: 'teal', desc: '进制互转，讲二进制与编码时随手演示' }
+  ].concat((window.SJX && window.SJX.subjects) || []);
   var WORDS = [
     { w: 'scaffold', p: '/ˈskæfəʊld/', z: 'n. 支架；脚手架；v. 支持', s: 'The teacher built a scaffold for the writing task.' },
     { w: 'experiment', p: '/ɪkˈsperɪmənt/', z: 'n. 实验；试验', s: 'We did an experiment on water evaporation.' },
@@ -207,26 +208,50 @@
 
   Views.subjecttools = function(){
     var tab = SJ.tab || 'art';
-    var cur = SUBJECTS.filter(function(s){ return s.k === tab; })[0] || SUBJECTS[0];
-    var tabs = '<div class="sj-tabs" role="tablist" aria-label="学科工具">' + SUBJECTS.map(function(s){
-      return '<button type="button" role="tab" aria-selected="' + (s.k === cur.k) + '" class="sj-tab tone-' + s.tone + (s.k === cur.k ? ' on' : '') + '" data-act="sj-tab" data-k="' + s.k + '">'
-        + '<span class="sj-tab-ic">' + ICO(s.ico) + '</span><span class="sj-tab-t"><b>' + s.name + '</b><small>' + s.desc + '</small></span></button>';
+    var stage = SJ.stage || '';
+    var list = SUBJECTS.filter(function(s){ return !stage || s.stage === stage; });
+    if(!list.length) list = SUBJECTS;
+    var cur = list.filter(function(s){ return s.k === tab; })[0] || list[0] || SUBJECTS[0];
+    var stageChips = '<div class="sj-stages" role="tablist" aria-label="学段筛选">' + [['', '全部 ' + SUBJECTS.length], ['小学', '小学'], ['初中', '初中'], ['九年', '九年一贯']].map(function(x){
+      return '<button type="button" role="tab" aria-selected="' + (stage === x[0]) + '" class="sj-stage' + (stage === x[0] ? ' on' : '') + '" data-act="sj-stage" data-k="' + x[0] + '">' + x[1] + '</button>';
     }).join('') + '</div>';
-    var body = cur.k === 'art' ? artHtml() : cur.k === 'eng' ? engHtml() : cur.k === 'sci' ? sciHtml() : itHtml();
+    var tabs = '<div class="sj-tabs" role="tablist" aria-label="学科工具">' + list.map(function(s){
+      return '<button type="button" role="tab" aria-selected="' + (s.k === cur.k) + '" class="sj-tab tone-' + s.tone + (s.k === cur.k ? ' on' : '') + '" data-act="sj-tab" data-k="' + s.k + '">'
+        + '<span class="sj-tab-ic">' + ICO(s.ico) + '</span><span class="sj-tab-t"><b>' + s.name + '<i class="sj-stage-tag">' + s.stage + '</i></b><small>' + s.desc + '</small></span></button>';
+    }).join('') + '</div>';
+    var body;
+    if(cur.k === 'art') body = artHtml();
+    else if(cur.k === 'eng') body = engHtml();
+    else if(cur.k === 'sci') body = sciHtml();
+    else if(cur.k === 'it') body = itHtml();
+    else body = (window.SJX && SJX.body) ? SJX.body(cur.k) : '';
+    if(cur.k === 'art' || cur.k === 'eng' || cur.k === 'sci' || cur.k === 'it'){
+      if(window.SJX && SJX.aiPanelHtml){
+        var aiH = SJX.aiPanelHtml(cur.k);
+        if(aiH) body += '<div class="sj-grid2 sj-ai-wrap">' + aiH + '</div>';
+      }
+    }
+    var toolCount = (window.SJX && SJX.toolCount) || 10;
     return '<div class="idn-page sj-page">'
       + '<section class="idn-hero sj-hero"><div class="idn-hero-main">'
-      +   '<div class="idn-kicker">' + ICO('star') + 'SUBJECT TOOLKIT · 学科专属工具</div>'
-      +   '<h1>不同学科的老师，都有自己的趁手工具</h1>'
-      +   '<p>美术老师做配色与构图示范，英语老师用闪卡和朗读练听说，科学老师做安全自查与随机分组，信息科技老师讲进制与编码——打开即用，无需安装任何插件。</p>'
-      +   '<div class="idn-hero-acts"><button type="button" class="btn ghost" data-act="route" data-route="toolbox">教学百宝箱（全学科通用）</button><button type="button" class="btn ghost" data-act="route" data-route="science">科学教学专区</button><button type="button" class="btn ghost" data-act="route" data-route="colorlab">配色坊</button></div>'
-      + '</div><div class="idn-hero-side gov-side"><div class="gov-side-n"><b>4</b><span>学科专区</span></div><div class="gov-side-n"><b>10</b><span>专属小工具</span></div></div></section>'
-      + tabs + '<div class="sj-body" role="tabpanel">' + body + '</div>'
-      + '<div class="card gov-note">' + ICO('bulb') + '<div><b>设计说明</b><span>每个学科的工具都围绕「课堂上 3 分钟就能用上」设计：不登录也能用、断网也能用（单文件版同样可用），勾选项与偏好保存在本机，不采集学生个人信息。</span></div></div>'
+      +   '<div class="idn-kicker">' + ICO('star') + 'SUBJECT TOOLKIT · 中小学全学科在线 AI 工具</div>'
+      +   '<h1>15 个学科，每科都有本学科在线 AI 与随堂小工具</h1>'
+      +   '<p>语文、数学、英语、道德与法治、科学、信息科技、体育与健康、音乐、美术、劳动、物理、化学、生物学、历史、地理——中小学一体化学校各学科都能用：每科一个「本学科在线 AI」（作文点评、讲题思路、情境辨析、探究设计、公式口诀、时间轴、地理速查…），再配随堂小工具。打开即用，无需安装插件，断网也能用。</p>'
+      +   '<div class="idn-hero-acts"><button type="button" class="btn primary" data-act="route" data-route="poetry">古诗词 · 成语 AI</button><button type="button" class="btn ghost" data-act="route" data-route="toolbox">教学百宝箱（全学科通用）</button><button type="button" class="btn ghost" data-act="route" data-route="science">科学教学专区</button><button type="button" class="btn ghost" data-act="route" data-route="colorlab">配色坊</button></div>'
+      + '</div><div class="idn-hero-side gov-side"><div class="gov-side-n"><b>' + SUBJECTS.length + '</b><span>学科专区</span></div><div class="gov-side-n"><b>' + SUBJECTS.length + '</b><span>学科 AI 助手</span></div><div class="gov-side-n"><b>' + toolCount + '</b><span>随堂小工具</span></div></div></section>'
+      + stageChips + tabs + '<div class="sj-body" role="tabpanel">' + body + '</div>'
+      + '<div class="card gov-note">' + ICO('bulb') + '<div><b>设计说明</b><span>每个学科的工具都围绕「课堂上 3 分钟就能用上」设计：不登录也能用、断网也能用（单文件版同样可用），AI 建议由本机规则引擎生成，勾选项与偏好保存在本机，不采集学生个人信息；请结合学情与教材自行调整。</span></div></div>'
       + '</div>';
   };
 
   /* ---------------- 动作 ---------------- */
   Actions['sj-tab'] = function(ds){ SJ.tab = ds.k || 'art'; App.render(); };
+  Actions['sj-stage'] = function(ds){
+    SJ.stage = ds.k || '';
+    var list = SUBJECTS.filter(function(s){ return !SJ.stage || s.stage === SJ.stage; });
+    if(list.length && !list.some(function(s){ return s.k === SJ.tab; })) SJ.tab = list[0].k;
+    App.render();
+  };
   Actions['sj-palette'] = function(){
     var h = Math.floor(Math.random() * 360);
     SJ.palette = paletteFrom(h);

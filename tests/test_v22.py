@@ -71,6 +71,15 @@ def call(base, method, path, body=None, token=None):
             return e.code, {"raw": raw}
 
 
+def get_text(base, path):
+    req = urllib.request.Request(base + path, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, r.read().decode("utf-8", "ignore")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "ignore")
+
+
 def start_server():
     tmp = tempfile.mkdtemp(prefix="v22test_")
     data = os.path.join(tmp, "data")
@@ -171,9 +180,9 @@ def main():
                   "officehub", "adminhub", "inbox", "impact", "evidence", "roles", "teacherspace",
                   "leaderdesk", "familyzone", "visitorguide", "ai", "notices", "lessonai", "subjecttools",
                   "classrank", "stuexpo", "canteen", "survey", "copyright", "modqueue", "trust",
-                  "apidocs", "govconfig", "search", "me", "todos", "multimedia"}
-    check("讨论区覆盖 34 个顶层页（含 v22.3 新增 24 页）",
-          need_zones.issubset(zone_keys) and len(zone_keys) == 34, "缺：%s" % sorted(need_zones - zone_keys))
+                  "apidocs", "govconfig", "search", "me", "todos", "multimedia", "poetry"}
+    check("讨论区覆盖 35 个顶层页（v22.3 34 页 + v22.5 古诗词页）",
+          need_zones.issubset(zone_keys) and len(zone_keys) == 35, "缺：%s" % sorted(need_zones - zone_keys))
     check("讨论区包装可重复执行（后注册视图也挂载）",
           "function wrapZones" in dzjs and "__dzWrapped" in dzjs and "DOMContentLoaded" in dzjs and "setTimeout(wrapZones" in dzjs)
     check("讨论区入口条按身份如实显示状态",
@@ -198,6 +207,44 @@ def main():
           "def fixed_backend" in tunnelpy and "cloudflare_token.txt" in tunnelpy
           and "ngrok_token.txt" in tunnelpy and "固定地址.txt" in tunnelpy and "RE_NGROK" in tunnelpy)
     check("README 记录 v22.4 使用说明与固定地址", "v22.4" in read("README.md"))
+
+    # v22.5 古诗词 · 成语 AI + 中小学全学科在线 AI 工具
+    ptjs = read("js/views-poetry.js")
+    ptp = read("js/poetry-poems.js")
+    pti = read("js/poetry-idioms.js")
+    sjx = read("js/subject-ai.js")
+    sjj = read("js/views-subject.js")
+    check("新增古诗词 · 成语 AI 页面并注册路由与导航",
+          "Views.poetry" in ptjs and "r: 'poetry'" in appjs and "js/views-poetry.js" in idx)
+    check("脚本加载顺序：诗库 → 引擎 → 学科扩展 → 学科工具 → app.js",
+          0 < idx.find("js/poetry-poems.js") < idx.find("js/poetry-idioms.js") < idx.find("js/views-poetry.js")
+          < idx.find("js/subject-ai.js") < idx.find("js/views-subject.js") < idx.find("js/app.js"))
+    poem_n = len([l for l in ptp.split("\n") if l.count("|") >= 7])
+    idiom_n = len([l for l in pti.split("\n") if l.count("|") >= 7])
+    check("诗库不少于 150 首、成语库不少于 180 条", poem_n >= 150 and idiom_n >= 180, "%d / %d" % (poem_n, idiom_n))
+    check("诗库含白话译文 / 场景标签 / 怎么用，并提供成语接龙与检索",
+          "parsePoems" in ptjs and "PT_POEMS_RAW" in ptjs and "function idiomChainNext" in ptjs
+          and "function searchPoems" in ptjs and "function searchIdioms" in ptjs)
+    check("场景速查不少于 30 类并含评语 / 升旗 / 毕业 / 课堂 / 作文",
+          len(re.findall(r"\{ k: '[^']+', d: '", ptjs)) >= 30
+          and all(("k: '%s'" % s2) in ptjs for s2 in ("春天", "秋天", "送别", "思乡", "爱国", "励志", "读书", "评语", "毕业", "课堂", "作文")))
+    check("白话 → 诗句 / 成语 AI（recommend / 应用示例 / 朗读 / 收藏 / 说明弹窗）",
+          "function recommend" in ptjs and "function applyText" in ptjs and "speakZh" in ptjs
+          and "twb_poetry_fav_v1" in ptjs and "Actions['pt-run']" in ptjs and "Actions['pt-guide']" in ptjs)
+    check("讨论区新增「古诗词 · 成语」顶层页并更新 77 路由口径",
+          "poetry:      { t: '古诗词 · 成语'" in dzjs and "77 个可访问路由" in dzjs)
+    check("学科工具扩展为 15 个学科（新增 11 科，每科带本学科 AI）",
+          "SJX.subjects" in sjx
+          and len(re.findall(r"k: '(chinese|math|morality|pe|music|labor|physics|chem|bio|history|geo)'", sjx)) == 11
+          and all(("AI.%s = {" % k) in sjx for k in ("chinese", "math", "eng", "morality", "sci", "it", "pe", "music", "art", "labor", "physics", "chem", "bio", "history", "geo")))
+    check("学科工具支持学段筛选与动态计数", "sj-stages" in sjj and "Actions['sj-stage']" in sjj and "SJX.aiPanelHtml" in sjj)
+    check("学科小工具：口算 / 公式换算 / 节拍器 / 随机分组 / 安全自查 / 省级简称 / 朝代时间轴",
+          "sj-calc-gen" in sjx and "sj-phy-conv" in sjx and "sj-beat-toggle" in sjx and "sj-group2" in sjx
+          and "sj-chk" in sjx and "PROVINCES" in sjx and "DYNASTY" in sjx)
+    check("v22.css 含古诗词 / 成语卡片 / 学科 AI 样式与深色、移动端适配",
+          ".pt-pcard{" in v22css and ".pt-icard{" in v22css and ".pt-ai{" in v22css and ".sj-ai-card{" in v22css
+          and 'html[data-theme="dark"] .pt-pcard' in v22css and "@media (max-width:720px)" in v22css)
+    check("README 记录 v22.5 古诗词成语 AI 与全学科在线 AI", "v22.5" in read("README.md"))
 
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
@@ -446,6 +493,27 @@ def main():
         cv = ((r.get("data") or {}).get("cmt_p_zone_loop") or []) if isinstance(r, dict) else []
         check("讨论区回帖读回 1 条且内容一致",
               isinstance(cv, list) and len(cv) == 1 and cv[0].get("text") == "讨论区回帖落库回归", str(cv)[:160])
+
+        print("== 9e. 古诗词成语与全学科 AI 回归（v22.5）==")
+        st, body = get_text(base, "/js/poetry-poems.js")
+        check("诗库脚本可访问且含 150+ 首诗", st == 200 and body.count("|") >= 150 * 7, "%s %d" % (st, body.count("|")))
+        st, body = get_text(base, "/js/poetry-idioms.js")
+        check("成语库脚本可访问且含 180+ 条成语", st == 200 and body.count("|") >= 180 * 7, "%s %d" % (st, body.count("|")))
+        st, body = get_text(base, "/js/views-poetry.js")
+        check("古诗词页面脚本可访问且注册 Views.poetry", st == 200 and "Views.poetry" in body and "PT_POEMS_RAW" in body, st)
+        st, body = get_text(base, "/js/subject-ai.js")
+        check("全学科 AI 脚本可访问且含各学科 AI 规则",
+              st == 200 and "AI.chinese" in body and "AI.geo" in body and "AI.pe" in body and "AI.music" in body, st)
+        st, r = call(base, "POST", "/kv", {
+            "ns": "social", "k": "post_p_poetry_loop",
+            "v": {"id": "p_poetry_loop", "board": "edu", "zone": "poetry", "author": "测试管理员",
+                  "at": "2026-12-18T10:10:00", "title": "古诗词页面讨论区落库回归", "body": "验证古诗词页讨论区可发帖回帖。",
+                  "tags": [], "likes": [], "reacts": {}, "views": 0, "pinned": False, "essence": False,
+                  "locked": False, "deleted": False}}, admin)
+        check("古诗词页讨论区话题（zone=poetry）写入成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/kv?ns=social&k=post_p_poetry_loop", token=admin)
+        pv = ((r.get("data") or {}).get("post_p_poetry_loop") or {}) if isinstance(r, dict) else {}
+        check("古诗词页话题读回 zone=poetry", pv.get("zone") == "poetry", str(pv)[:160])
 
         print("== 10. 既有能力回归 ==")
         st, r = call(base, "GET", "/campus", token=teacher)

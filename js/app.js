@@ -25,6 +25,7 @@ const NAV = [
   { r: 'teaching',    t: '教学工作',   i: 'doc',    g: '教学教研' },
   { r: 'toolbox',     t: '教学百宝箱', i: 'bulb',   g: '教学教研' },
   { r: 'lessonai',    t: 'AI 备课讲评', i: 'edit',   g: '教学教研' },
+  { r: 'poetry',      t: '古诗词 · 成语', i: 'star', g: '教学教研' },
   { r: 'subjecttools', t: '学科工具',  i: 'flask',  g: '教学教研' },
   { r: 'resourcehub', t: '资源库',     i: 'cloud',  g: '教学教研' },
   { r: 'colorlab',    t: '配色坊',     i: 'palette', g: '教学教研' },
