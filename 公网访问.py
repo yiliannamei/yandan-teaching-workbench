@@ -42,12 +42,16 @@ RE_LHR = re.compile(r"https://[a-z0-9]+\.app\.lhr\.life")
 RE_PINGGY = re.compile(r"https://[a-z0-9-]+\.(?:run\.pinggy-free\.link|free\.pinggy\.net|free\.pinggy\.link|pinggy\.link)")
 RE_TMOLE = re.compile(r"https://[a-z0-9-]+\.tunnelmole\.net")
 RE_CF = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+RE_NGROK = re.compile(r"https://[a-z0-9-]+\.ngrok(?:-free)?\.(?:app|dev|io)")
+RE_NEVER = re.compile(r"(?!x)x")
 
 LABELS = {
     "tmole": "Tunnelmole 通道（需 Node.js）",
     "pinggy": "Pinggy 免注册通道",
     "lhr": "localhost.run 免注册通道",
     "cloudflared": "Cloudflare 临时通道",
+    "cfnamed": "Cloudflare 命名隧道（固定域名）",
+    "ngrok": "ngrok 固定域名",
 }
 
 BAD_HINTS = ("429", "provisioning failed", "permission denied", "connection refused",
@@ -120,6 +124,64 @@ def find_cloudflared():
     return ""
 
 
+def read_cfg(name):
+    """读取 data/ 下的单行配置（token / 固定域名）；不存在返回空串。"""
+    p = os.path.join(DATA, name)
+    try:
+        if os.path.exists(p):
+            for line in io.open(p, encoding="utf-8").read().splitlines():
+                t = line.strip()
+                if t and not t.startswith("#"):
+                    return t
+    except Exception:
+        pass
+    return ""
+
+
+def fixed_backend():
+    """data/ 里配置了固定地址凭据时返回对应通道名，否则空串。"""
+    if read_cfg("cloudflare_token.txt") and read_cfg("固定地址.txt"):
+        return "cfnamed"
+    if read_cfg("ngrok_token.txt") and read_cfg("ngrok_domain.txt"):
+        return "ngrok"
+    return ""
+
+
+def find_ngrok():
+    cands = [
+        os.path.join(BASE, "tools", "ngrok.exe" if IS_WIN else "ngrok"),
+        shutil.which("ngrok") or "",
+    ]
+    for c in cands:
+        if c and os.path.exists(c):
+            return c
+    return ""
+
+
+def download_ngrok():
+    """ngrok 不在本地时尝试下载（约 30MB，仅一次）。"""
+    if not IS_WIN:
+        return ""
+    dst = os.path.join(BASE, "tools", "ngrok.exe")
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    url = "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-windows-amd64.zip"
+    say("  · 未找到 ngrok，正在下载（约 30MB，只需一次）...")
+    try:
+        import zipfile
+        tmp = dst + ".zip"
+        urllib.request.urlretrieve(url, tmp)
+        with zipfile.ZipFile(tmp) as z:
+            z.extract("ngrok.exe", os.path.dirname(dst))
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return dst if os.path.exists(dst) and os.path.getsize(dst) > 5 * 1024 * 1024 else ""
+    except Exception as e:
+        say("  下载失败：%s" % e)
+        return ""
+
+
 def download_cloudflared():
     """cloudflared 不在本地时尝试下载（约 56MB，仅一次）。"""
     if not IS_WIN:
@@ -161,6 +223,28 @@ def build_cmd(backend, port):
         if not npx:
             return None, None
         return [npx, "-y", "tunnelmole", str(port)], RE_TMOLE
+    if backend == "cfnamed":
+        tok = read_cfg("cloudflare_token.txt")
+        if not tok:
+            return None, None
+        exe = find_cloudflared()
+        if not exe:
+            exe = download_cloudflared()
+        if not exe:
+            return None, None
+        return [exe, "tunnel", "--no-autoupdate", "run", "--token", tok], RE_NEVER
+    if backend == "ngrok":
+        tok = read_cfg("ngrok_token.txt")
+        dom = read_cfg("ngrok_domain.txt").replace("https://", "").replace("http://", "").strip("/")
+        if not (tok and dom):
+            return None, None
+        exe = find_ngrok()
+        if not exe:
+            exe = download_ngrok()
+        if not exe:
+            return None, None
+        return [exe, "http", str(port), "--authtoken", tok, "--url", "https://" + dom,
+                "--log", "stdout", "--log-format", "logfmt"], RE_NGROK
     if backend == "lhr":
         if not shutil.which("ssh"):
             return None, None
@@ -236,9 +320,10 @@ def spawn(cmd):
         return None
 
 
-def monitor(proc, pat, state, no_open, port):
+def monitor(proc, pat, state, no_open, port, fixed_url=""):
     """读取隧道输出直到进程退出。返回 (本次是否拿到过地址, 失败线索)。"""
     seen = {"ok": False, "why": "", "fatal": False}
+    t_start = time.time()
 
     def reader():
         try:
@@ -284,6 +369,16 @@ def monitor(proc, pat, state, no_open, port):
     t.start()
     try:
         while proc.poll() is None:
+            if fixed_url and not seen["ok"] and time.time() - t_start > 6:
+                seen["ok"] = True
+                state["url"] = fixed_url
+                announce(fixed_url, port, rotated=False)
+                if not no_open:
+                    try:
+                        import webbrowser
+                        webbrowser.open(fixed_url)
+                    except Exception:
+                        pass
             time.sleep(0.5)
     except KeyboardInterrupt:
         try:
@@ -306,6 +401,9 @@ def channel_order(backend):
     if backend != "auto":
         return [backend]
     order = []
+    fb = fixed_backend()
+    if fb:
+        order.append(fb)
     if shutil.which("npx") or shutil.which("npx.cmd"):
         order.append("tmole")
     if shutil.which("ssh"):
@@ -317,7 +415,7 @@ def channel_order(backend):
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--port", type=int, default=0)
-    ap.add_argument("--backend", choices=["auto", "tmole", "pinggy", "lhr", "cloudflared"], default="auto")
+    ap.add_argument("--backend", choices=["auto", "tmole", "pinggy", "lhr", "cloudflared", "cfnamed", "ngrok"], default="auto")
     ap.add_argument("--no-open", action="store_true")
     args = ap.parse_args()
 
@@ -338,6 +436,13 @@ def main():
         return 1
 
     order = channel_order(args.backend)
+    fb = fixed_backend()
+    if fb:
+        say("  · 检测到固定地址配置：%s → 将优先使用固定域名（%s）"
+            % (LABELS.get(fb, fb), read_cfg("固定地址.txt") if fb == "cfnamed" else read_cfg("ngrok_domain.txt")))
+    else:
+        say("  · 想要固定不变的地址：把 Cloudflare 命名隧道 token 存到 data/cloudflare_token.txt（并在 data/固定地址.txt 写域名），")
+        say("    或把 ngrok 的 authtoken / 域名存到 data/ngrok_token.txt、data/ngrok_domain.txt，详见「公网访问说明.html」方案 B。")
     state = {"url": ""}
     rounds_failed = 0
 
@@ -362,7 +467,10 @@ def main():
                     proc = spawn(cmd)
                     if not proc:
                         break
-                    got, why = monitor(proc, pat, state, args.no_open, port)
+                    fx = read_cfg("固定地址.txt") if backend == "cfnamed" else ""
+                    if backend == "ngrok":
+                        fx = ""
+                    got, why = monitor(proc, pat, state, args.no_open, port, fixed_url=fx)
                     dur = time.time() - t0
                     if got:
                         any_ok = True

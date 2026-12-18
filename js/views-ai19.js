@@ -1095,11 +1095,32 @@
     }).join('') + '</div>';
   }
 
+  /* v22.4：使用证据「怎么用这一页」导读卡（用户反馈看不懂这页在做什么） */
+  function evGuide(d){
+    var t = d.time || {}, a = d.ai || {}, vs = d.voices || [];
+    var canTime = srv() && isTeacher(), logged = srv() && !!curMe();
+    return '<div class="card ev-guide">'
+      + '<div class="card-t">' + ICO('bulb') + ' 怎么用这一页（3 步看懂「四本账」）</div>'
+      + '<ol class="ev-guide-steps">'
+      +   '<li><b>① 先看结论</b><span>顶部四张卡：平均每次省 <b>' + E(t.savedMin || 0) + ' 分钟</b>（' + E(t.count || 0) + ' 次记录）、'
+      +     'AI 采纳率、AI 生成总量、反馈原话 ' + E(vs.length) + ' 条 —— 这一页是拿给检查组 / 家长看的「真实使用证据」。</span></li>'
+      +   '<li><b>② 再看明细</b><span>下面一张表分四本账，每一行都写了「口径与来源」：'
+      +     '<b>时间账</b>=同一件事用 AI 前后各花多少分钟；<b>参与账</b>=多少人用、发了多少话题、家长看了多少；'
+      +     '<b>AI 账</b>=AI 生成多少、老师采纳 / 修改多少；<b>反馈账</b>=教师 / 家长 / 学生原话（匿名署名）。</span></li>'
+      +   '<li><b>③ 你来补两笔（数据才会越来越真实）</b><span>'
+      +     (canTime ? '<button type="button" class="btn sm primary" data-act="ev-goto" data-to="ev-time-form">去记录时间账</button>' : '<span class="ev-guide-tag">教师登录后可记录时间账</span>')
+      +     (logged ? '<button type="button" class="btn sm ghost" data-act="ev-goto" data-to="ev-voice-form">去提交反馈原话</button>' : '<span class="ev-guide-tag">登录后可提交反馈原话</span>')
+      +     '时间账：填「使用前 / 使用后」各几分钟，点「记入时间账」；反馈原话：选身份 → 写 8–200 字 → 勾选「已征得同意」→ 提交，系统自动匿名成「某数学教师」。</span></li>'
+      + '</ol>'
+      + '<div class="ev-guide-tip">' + ICO('shield') + '<span>未登录也能查看全部数据（顶部是实时聚合的校内统计）；表格每一行右边都写了数字怎么来的，不是估算。要交给检查组：点右上「打印这一页」可直接导出 PDF。</span></div>'
+      + '</div>';
+  }
+
   function evFormsHtml(d){
     var canTime = srv() && isTeacher();
     var canVoice = srv() && !!curMe();
     var scenes = (cfgNow().scenes || { notice: '通知发布', lesson: '备课与讲评', comment: '评语撰写', other: '其他' });
-    var timeForm = '<div class="card ev-form">'
+    var timeForm = '<div class="card ev-form" id="ev-time-form">'
       + '<div class="card-t">' + ICO('clock') + ' 记录时间账（使用前 / 使用后）</div>'
       + (canTime ? '<div class="ev-form-grid">'
           + '<label>场景<select id="ev-t-scene" class="ai-sel">' + Object.keys(scenes).map(function(k){
@@ -1112,7 +1133,7 @@
           + '<div class="ai-note-line">口径示例：通知发布 25 → 3 分钟；备课与讲评 40 → 15 分钟；评语撰写 20 → 5 分钟。按实际填写即可，系统取平均值。</div>'
           : '<div class="ail-empty-tip">' + (srv() ? '登录教师 / 管理员账号后可以记录时间账。' : '离线演示版不保存数据；服务器模式下教师可在这里记录时间账。') + '</div>')
       + '</div>';
-    var voiceForm = '<div class="card ev-form">'
+    var voiceForm = '<div class="card ev-form" id="ev-voice-form">'
       + '<div class="card-t">' + ICO('msg') + ' 提交反馈原话（征得同意后匿名署名）</div>'
       + (canVoice ? '<div class="ev-form-grid">'
           + '<label>身份<select id="ev-v-role" class="ai-sel">'
@@ -1161,6 +1182,7 @@
       return '<div class="idn-page ail-page">' + head + '<div class="card idn-skel" style="height:220px"></div></div>';
     }
     return '<div class="idn-page ail-page ev-page">' + head
+      + evGuide(d)
       + evKpis(d)
       + evTable(d)
       + '<div class="ev-src">' + ICO('shield') + ' 数据生成时间：' + E(d.at || '') + (d.sample ? ' · 当前为离线演示数据' : '') + ' · 匿名聚合，不含学生姓名</div>'
@@ -1169,6 +1191,11 @@
       + '</div>';
   };
 
+  Actions['ev-goto'] = function(ds){
+    var el = document.getElementById(ds && ds.to);
+    if(el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if(el){ var f = el.querySelector('input,select,textarea'); if(f) try{ f.focus({ preventScroll: true }); }catch(e){} }
+  };
   Actions['ev-refresh'] = function(){
     if(!srv()){ toast('离线演示版只有示例数据；联网后显示校内真实统计'); return; }
     EV.loaded = false;

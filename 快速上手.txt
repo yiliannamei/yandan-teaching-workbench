@@ -31,6 +31,13 @@
     固定不变的公网地址：见「公网访问说明.html」（Cloudflare 命名隧道 + 域名 / 云服务器）。
 Tunnelmole 官方服务重启会回收免费随机域名：脚本识别到后会立即自动重连并打印新地址。
 
+AI 助教小丹（v22.4）：首页顶部入口条 / 顶栏右侧「问小丹」/ 左侧菜单「AI 助教小丹」；
+  AI 页标题下点「使用说明」看三步用法；访客可直接问，教师可在「教师审核台」审核发布。
+使用证据页（v22.4）：页首「怎么用这一页」3 步导读；教师登录后在下方「记录时间账」补记，
+  任何账号登录后可「提交反馈原话」（勾选同意匿名署名）。
+固定地址（v22.4）：data\cloudflare_token.txt + data\固定地址.txt（Cloudflare 命名隧道），
+  或 data\ngrok_token.txt + data\ngrok_domain.txt（ngrok 免费固定域名），配置后双击 公网访问.bat 即固定。
+
 全站都能发帖回帖（v22.3）：76 个可访问路由全部有入口 ——
   4 个原生论坛（nhj / WorkBuddy 社区 / 光影社区 / 互动教研）
   + 34 个顶层页讨论区（每页页头「发起话题」+ 页尾话题列表，点开即可回帖 / 点赞 / 采纳最佳答案）
@@ -74,7 +81,7 @@ Tunnelmole 官方服务重启会回收免费随机域名：脚本识别到后会
   server.py            主程序（Python 标准库，无需安装任何依赖）
   start.bat            Windows 双击启动
   index.html / js / css / app.css   前端页面与样式（css/v22.css 为 v22 主题与排版层）
-  tests/test_v22.py    v22.0 冒烟测试：python tests/test_v22.py（110 项）
+  tests/test_v22.py    v22.0 冒烟测试：python tests/test_v22.py（116 项）
   tests/test_public.py 公网冒烟测试：python tests/test_public.py https://你的公网地址（20 项）
   公网访问.bat / 公网访问.py  一键公网访问（免注册临时隧道）
   公网访问说明.html   公网访问与固定域名、数据维护、安全说明

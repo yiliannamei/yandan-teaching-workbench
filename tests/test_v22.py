@@ -184,6 +184,21 @@ def main():
           "hpForumCoverage" in helpjs and "'forum'" in helpjs and "miss" in helpjs and "cov.miss" in helpjs)
     check("README 记录 v22.3 全站发帖回帖全覆盖", "v22.3" in read("README.md"))
 
+    # v22.4 使用说明与固定地址
+    ai19js = read("js/views-ai19.js")
+    v15js = read("js/v15.js")
+    tunnelpy = read("公网访问.py")
+    check("AI 助教新增使用说明入口（顶栏问小丹 + 三步引导条 + 说明弹窗）",
+          "tb15-ai" in v15js and "ai-guide-strip" in aijs and "Actions['ai-guide']" in aijs and "使用说明" in aijs)
+    check("首页 AI 入口条带使用说明按钮", "data-act=\"ai-guide\"" in homejs)
+    check("使用证据页新增三步导读卡与定位按钮",
+          "function evGuide" in ai19js and "ev-guide-steps" in ai19js and "Actions['ev-goto']" in ai19js and 'id="ev-time-form"' in ai19js)
+    check("v22.css 含使用说明 / 导读卡样式", ".tb15-ai{" in v22css and ".ai-guide-strip{" in v22css and ".ev-guide{" in v22css)
+    check("公网脚本支持固定地址（Cloudflare 命名隧道 / ngrok）",
+          "def fixed_backend" in tunnelpy and "cloudflare_token.txt" in tunnelpy
+          and "ngrok_token.txt" in tunnelpy and "固定地址.txt" in tunnelpy and "RE_NGROK" in tunnelpy)
+    check("README 记录 v22.4 使用说明与固定地址", "v22.4" in read("README.md"))
+
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
     try:

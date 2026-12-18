@@ -201,6 +201,7 @@ Views.overview = () => {
       <button type="button" class="btn primary" data-act="route" data-route="ai">${icon('bulb')}问小丹</button>
       <button type="button" class="btn ghost" data-act="route" data-route="lessonai">AI 备课讲评</button>
       <button type="button" class="btn ghost" data-act="route" data-route="toolbox?tool=comment">五育评语</button>
+      <button type="button" class="btn ghost sm" data-act="ai-guide">使用说明</button>
     </div>
   </section>`;
 

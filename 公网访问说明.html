@@ -97,18 +97,32 @@
 <div class="warnbox"><b>临时地址的三个限制</b>：① 每次重启换地址，轮换时也会换；② 电脑关机 / 休眠 / 断网就打不开；③ 免费通道会限速，速度取决于你家 / 学校宽带的上行（通常 20–50 Mbps，几十人同时用没问题）。要固定、不限速请用方案 B / C。</div>
 </div>
 
-<h2>三、方案 B：固定域名（Cloudflare 命名隧道，长期推荐）</h2>
+<h2>三、方案 B：固定地址（长期推荐，两种选一，配置一次永久不变）</h2>
 <div class="card">
+<p><b>方式一 · Cloudflare 命名隧道（有域名时最稳）</b>：只需在 Cloudflare 面板点几下，把 token 和域名存进 <code>data\</code>，以后双击 <code>公网访问.bat</code> 就是固定网址，脚本会自动优先使用它。</p>
 <ol class="steps">
-  <li>准备：一个自己的域名（如 <code>example.com</code>），在 Cloudflare 注册免费账号并接入域名（按提示改 DNS 服务器，等生效）。</li>
-  <li>安装 cloudflared：Windows 用包内 <code>tools\cloudflared.exe</code>（首次运行 <code>公网访问.bat</code> 会自动下载），或到 Cloudflare 官网下载。</li>
-  <li>登录授权：命令行执行 <code>tools\cloudflared.exe tunnel login</code>，浏览器里选你的域名并授权。</li>
-  <li>创建隧道：<code>tools\cloudflared.exe tunnel create yandan-school</code>，记下输出的 Tunnel ID。</li>
-  <li>配置路由：<code>tools\cloudflared.exe tunnel route dns yandan-school jiaoxue.example.com</code>（把 <code>jiaoxue.example.com</code> 换成你要的二级域名）。</li>
-  <li>启动：先保证本地 <code>python server.py</code> 在跑（端口 5173），再执行<br>
-      <code>tools\cloudflared.exe tunnel run --url http://127.0.0.1:5173 yandan-school</code></li>
-  <li>以后每次开机按同样顺序：启动 <code>server.py</code> → 启动上面的 tunnel 命令，公网地址固定是 <code>https://jiaoxue.example.com</code>。也可把这两条写成计划任务开机自启。</li>
+  <li>准备：一个自己的域名（如 <code>example.com</code>），在 Cloudflare 注册免费账号并把域名接入（按提示改 DNS 服务器，等生效）。</li>
+  <li>Cloudflare 控制台 → <b>Zero Trust → Networks → Tunnels → Create a tunnel</b> → 选 <b>Cloudflared</b> → 起名 <code>yandan-school</code> → 复制那一长串 <b>token</b>。</li>
+  <li>在该隧道的 <b>Public Hostname</b> 里添加：Subdomain 填 <code>jiaoxue</code>，Domain 选你的域名，Service 选 <code>HTTP</code> 填 <code>127.0.0.1:5173</code>，保存。</li>
+  <li>把 token 粘贴进 <code>data\cloudflare_token.txt</code>（一行）；把完整网址 <code>https://jiaoxue.你的域名</code> 写进 <code>data\固定地址.txt</code>（一行）。</li>
+  <li>双击 <code>公网访问.bat</code>：脚本检测到这两个文件会自动走命名隧道（包内已带 <code>tools\cloudflared.exe</code>），公网地址固定是 <code>https://jiaoxue.你的域名</code>，不再变化。</li>
 </ol>
+<p><b>方式二 · ngrok 免费固定域名（不想买域名时用）</b>：ngrok 免费账号送 1 个永久固定的域名。</p>
+<ol class="steps">
+  <li>打开 <a href="https://dashboard.ngrok.com/signup" target="_blank" rel="noopener">dashboard.ngrok.com/signup</a> 注册免费账号（邮箱即可）。</li>
+  <li>登录后在 <b>Your Authtoken</b> 复制 token，粘贴进 <code>data\ngrok_token.txt</code>（一行）。</li>
+  <li>在 <b>Domains → Create domain / Claim one free static domain</b> 领一个固定域名（形如 <code>yandan-xxx.ngrok-free.app</code>），写进 <code>data\ngrok_domain.txt</code>（一行，可只写域名不带 https://）。</li>
+  <li>双击 <code>公网访问.bat</code>：脚本首次会自动下载 <code>tools\ngrok.exe</code>（约 30MB，只下一次），以后公网地址固定是 <code>https://yandan-xxx.ngrok-free.app</code>。</li>
+</ol>
+<div class="tip">免费版 ngrok 首次打开会有一个 ngrok 提示页（点 <b>Visit Site</b> 即可），域名长期不变；正式对家长长期使用，优先方式一（自己的域名）或方案 C。没配这两个文件时，脚本仍按 Tunnelmole → localhost.run → Pinggy → Cloudflare 临时通道轮换。</div>
+<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">命令行方式（进阶：cloudflared tunnel login / create / route dns）</summary>
+<ol class="steps">
+  <li>登录授权：<code>tools\cloudflared.exe tunnel login</code>，浏览器里选域名并授权。</li>
+  <li>创建隧道：<code>tools\cloudflared.exe tunnel create yandan-school</code>，记下 Tunnel ID。</li>
+  <li>配置路由：<code>tools\cloudflared.exe tunnel route dns yandan-school jiaoxue.example.com</code>。</li>
+  <li>启动：<code>tools\cloudflared.exe tunnel run --url http://127.0.0.1:5173 yandan-school</code>（或 <code>run --token 你的token</code>）。</li>
+</ol>
+</details>
 <div class="tip">Cloudflare 免费版对单个上传请求上限 <b>100 MB</b>（视频建议压到 720P 或先传 B 站再贴链接）；附件上限仍受本机 <code>server.py</code> 的 2048 MB 限制约束。</div>
 </div>
 
@@ -122,7 +136,7 @@ PORT=8080 python3 server.py
 
 # 或 Docker（包内已带 Dockerfile）
 docker build -t yandan-v22 .
-docker run -d --name yandan -p 8080:8080 -v $(pwd)/data:/app/data -v $(pwd)/share_files:/app/share_files yandan-v22
+docker run -d --name yandan -p 8080:5173 -e PORT=5173 -v $(pwd)/data:/app/data -v $(pwd)/share_files:/app/share_files yandan-v22
 
 # 3) 前面建议加 Nginx + HTTPS（或 Cloudflare 代理），再把 8080 端口对外
 #    首次启动会自动建库并生成新的管理员口令：cat data/admin_code.txt</code></pre>

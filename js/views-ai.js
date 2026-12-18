@@ -259,6 +259,10 @@
       +   '<p class="ai-note">' + esc2(cfg.dataPolicy || '') + '</p></div>'
       + '</aside>';
 
+    var guideStrip = '<div class="ai-guide-strip">' + ICO('bulb')
+      + '<div><b>第一次用？三步搞定</b><span>① 写下问题或点示例　② 读带「出处」的回答　③ 老师审核后公开</span></div>'
+      + '<button type="button" class="btn ghost sm" data-act="ai-guide">' + ICO('doc') + ' 查看使用说明</button></div>';
+
     var last = '';
     if(AI.localLast){
       last = '<div class="ai-last"><div class="ai-sec-h">' + ICO('bulb') + '小丹的回答（离线演示）</div>'
@@ -269,7 +273,7 @@
     }
 
     AI.prefill = '';
-    return '<div class="ai-ask-grid">' + '<div>' + last + askCard + '</div>' + side + '</div>';
+    return '<div class="ai-ask-grid">' + '<div>' + guideStrip + last + askCard + '</div>' + side + '</div>';
   }
 
   function publishedList(){
@@ -503,6 +507,7 @@
       + hero('AI ASSISTANT · 校内 AI 助教', 'AI 助教 · 小丹',
           esc2(cfg.welcome || '回答校内日常问题：带出处、标「AI 生成」、老师审核后公开；拿不准就转人工。'),
           '<button type="button" class="btn primary" data-act="ai-tab" data-tab="ask">' + ICO('bulb') + '问小丹</button>'
+          + '<button type="button" class="btn ghost" data-act="ai-guide">' + ICO('doc') + ' 使用说明</button>'
           + '<button type="button" class="btn ghost" data-act="route" data-route="impact">效果看板</button>'
           + '<button type="button" class="btn ghost" data-act="route" data-route="modqueue">治理日志</button>', side)
       + tabsBar()
@@ -625,6 +630,39 @@
   };
 
   /* ---------------- 交互动作 ---------------- */
+  /* v22.4：AI 助教使用说明（入口 / 三步 / 能问什么 / 登录区别 / 老师怎么审） */
+  Actions['ai-guide'] = function(){
+    var cfg = AI.cfg || {};
+    var kbN = (cfg.kb && cfg.kb.total) || 0;
+    var h = '<div class="modal-head"><h3>' + ICO('bulb') + ' AI 助教 · 小丹 使用说明</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="ai-guide">'
+      +   '<h4>一、从哪里进（三个入口都能用）</h4>'
+      +   '<ul>'
+      +     '<li><b>首页顶部</b>「AI 助教 · 小丹」入口条 → 点「问小丹」或下面的示例问题</li>'
+      +     '<li><b>页面顶栏右侧</b>「问小丹」按钮（任何页面都能点，直接进提问）</li>'
+      +     '<li><b>左侧菜单</b>「交流分享 → AI 助教小丹」</li>'
+      +   '</ul>'
+      +   '<h4>二、三步就能用</h4>'
+      +   '<ol>'
+      +     '<li><b>提问</b>：在输入框把问题写清楚（如「孩子发烧要请假，需要怎么和老师说？」），也可以直接点下面「试试这样问」的示例；家长 / 学生先选身份，再点「问小丹」。</li>'
+      +     '<li><b>读回答</b>：回答上方标「AI 生成」，下方列出「出处」（来自哪条通知 / 常见问题 / 教研话题 / 作息表，共 ' + kbN + ' 条校内资料）；找不到依据时小丹会直说不知道并转交老师。</li>'
+      +     '<li><b>老师审核后公开</b>：每条回答先进入「教师审核台」，老师可修改 / 发布 / 驳回 / 转人工；审核通过的会出现在「已公开问答」，大家都能查。</li>'
+      +   '</ol>'
+      +   '<h4>三、可以问什么（校内公开信息）</h4>'
+      +   '<p>上下学接送时间、请假流程、作业与课后服务、校历与活动安排、食堂与作息、常见办事流程等。示例：孩子发烧怎么请假？课后服务到几点？周四为什么没有书面作业？</p>'
+      +   '<h4>四、不可以问什么</h4>'
+      +   '<p>涉及学生隐私、成绩排名、健康与安全的问题不会自动回答，会直接转交老师处理（页面会提示「已转人工」）。</p>'
+      +   '<h4>五、登录 / 不登录有什么区别</h4>'
+      +   '<ul>'
+      +     '<li><b>不登录（访客）</b>：也能直接问，每分钟 5 次，记录标为「访客」，回答同样带出处、同样进老师审核。</li>'
+      +     '<li><b>登录后</b>：每分钟 12 次；提问记到你名下，可回看自己的提问、点「有帮助 / 没帮助」、一键转人工。</li>'
+      +     '<li><b>教师 / 管理员</b>：多出「教师审核台」和「效果统计」两个页签；在「校务管理 → 治理设置 → AI 助教设置」里可开关外部模型（默认关闭，数据不出校）。</li>'
+      +   '</ul>'
+      +   '<div class="modal-foot"><button type="button" class="btn primary" data-act="close-modal">知道了，去问小丹</button></div>'
+      + '</div>';
+    if(typeof openModal === 'function') openModal(h, true);
+  };
+
   Actions['ai-tab'] = function(ds){
     AI.tab = ds.tab || 'ask';
     if(AI.tab === 'review' && AI.cfg && AI.cfg.canReview && !AI.all && serverMode()){

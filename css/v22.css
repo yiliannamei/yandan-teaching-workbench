@@ -451,3 +451,36 @@ html[data-theme="dark"] .ai-cap{background:var(--card);border-color:#3A2A33}
 .bs.pub-url{margin-top:4px;font-size:11px;line-height:1.5;overflow-wrap:anywhere;color:var(--mute,#8A7684)}
 .bs.pub-url a{color:var(--primary-d,#9E3560);text-decoration:none;font-weight:600}
 .bs.pub-url a:hover{text-decoration:underline}
+
+/* 12. AI 助教使用说明 / 顶栏问小丹 / 使用证据导读（v22.4） */
+.tb15-ai{display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 11px;border-radius:999px;cursor:pointer;
+  border:1px solid #F0BFD3;background:linear-gradient(135deg,#FFE9F1,#F3E6FF);color:#8A2F55;font-family:inherit;
+  font-size:12.5px;font-weight:700;white-space:nowrap;transition:transform .18s ease,box-shadow .18s ease}
+.tb15-ai:hover{transform:translateY(-1px);box-shadow:0 8px 16px -10px rgba(184,69,112,.45)}
+.tb15-ai svg{width:15px;height:15px;flex:0 0 15px}
+.ai-guide-strip{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:11px 14px;border-radius:14px;
+  border:1px dashed #E9C3D4;background:linear-gradient(135deg,#FFF7FA,#F7F1FF)}
+.ai-guide-strip>svg{width:20px;height:20px;flex:0 0 20px;color:#B84570}
+.ai-guide-strip>div{flex:1;min-width:180px;display:flex;flex-direction:column;gap:2px}
+.ai-guide-strip b{font-size:13px;color:#4A2A38}
+.ai-guide-strip span{font-size:12px;color:#7A5E6C;line-height:1.55}
+.ai-guide{padding:2px 2px 4px;font-size:13.5px;line-height:1.75;color:#4A3A42}
+.ai-guide h4{margin:12px 0 4px;font-size:14px;color:#8A2F55}
+.ai-guide ul,.ai-guide ol{margin:0 0 6px;padding-left:20px}
+.ai-guide li{margin:2px 0}
+.ai-guide p{margin:4px 0 6px;color:#5C4A54}
+.ev-guide{margin:0 0 14px;border-color:#EAD3DE}
+.ev-guide-steps{margin:8px 0 6px;padding-left:20px;display:flex;flex-direction:column;gap:7px}
+.ev-guide-steps li{font-size:13px;line-height:1.7;color:#5C4A54}
+.ev-guide-steps b{color:#4A2A38}
+.ev-guide-steps .btn{margin:2px 6px 2px 0}
+.ev-guide-tag{display:inline-block;margin:2px 6px 2px 0;padding:1px 8px;border-radius:999px;font-size:11.5px;
+  background:#FFF1F6;border:1px solid #F3D3E0;color:#8A5A70}
+.ev-guide-tip{display:flex;gap:7px;align-items:flex-start;font-size:12px;color:#6B5563;line-height:1.65;
+  padding-top:8px;border-top:1px dashed #F0DCE6}
+.ev-guide-tip>svg{width:16px;height:16px;flex:0 0 16px;margin-top:2px;color:#B84570}
+html[data-theme="dark"] .tb15-ai{background:linear-gradient(135deg,#3A2833,#2F2638);border-color:#5E3B4C;color:#FFC6DA}
+html[data-theme="dark"] .ai-guide-strip{background:linear-gradient(135deg,#2E242C,#292236);border-color:#4E3A48}
+html[data-theme="dark"] .ai-guide-strip b,html[data-theme="dark"] .ai-guide,html[data-theme="dark"] .ev-guide-steps li{color:#EAD9E2}
+html[data-theme="dark"] .ai-guide-strip span,html[data-theme="dark"] .ai-guide p,html[data-theme="dark"] .ev-guide-tip{color:#C4AEBA}
+@media (max-width:720px){.tb15-ai span{display:none}.tb15-ai{padding:0 9px}}
