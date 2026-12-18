@@ -14,7 +14,7 @@
            python server.py
     3. 浏览器打开  http://127.0.0.1:5173
   完整包演示库账号：
-    管理员    姓名：管理员      密码：YD-C99EUT（与 data\admin_code.txt 一致）
+    管理员    姓名：管理员      密码：YD-3L5JNR（与 data\admin_code.txt 一致）
     其他演示账号见 README「演示账号」一节；新账号点右上角「登录 / 注册」自行注册。
   换端口：  PORT=8080 python server.py
   同事访问：http://<这台电脑的内网IP>:端口   （同一局域网，手机 / 平板同样可开）
