@@ -320,7 +320,7 @@ const LoginPanel = {
             <div class="hint">口令在启动服务的那个黑窗口里会打印，也存在 data/admin_code.txt</div></div>`}
           <div id="lg-msg" class="login-msg"></div>
           <button class="btn primary lg-submit" data-act="net-submit">${isLogin ? '登录' : '注册并进入'}</button>
-          ${isLogin ? '<button class="btn sm demo-login" data-act="net-demo" style="width:100%;margin-top:8px">一键填入演示账号（管理员）</button>' : ''}
+          ${isLogin ? '<button class="btn sm demo-login" data-act="net-demo" style="width:100%;margin-top:8px">填入管理员姓名（口令看 data/admin_code.txt）</button>' : ''}
           <div class="login-foot">
             <button class="btn sm ghost" data-act="net-skip">先以游客身份看看</button>
           </div>
@@ -347,10 +347,12 @@ Actions['net-login'] = () => LoginPanel.open('login');
 Actions['net-tab'] = ds => { LoginPanel.tab = ds.tab; LoginPanel.render(); };
 /* 演示账号一键填入：只填输入框，仍需点登录，避免误操作直接进入管理身份 */
 Actions['net-demo'] = () => {
-  const n = $('#lg-name'), p = $('#lg-pwd');
-  if(n) n.value = '管理员';
-  if(p) p.value = 'YD-3L5JNR';
-  LoginPanel.msg('已填入演示账号，点「登录」进入', false);
+  /* 公网安全：只填姓名，不在前端硬编码任何口令（口令只在服务端 data/admin_code.txt） */
+  const n = $('#lg-name');
+  if(n){ n.value = '管理员'; n.focus(); }
+  const p = $('#lg-pwd');
+  if(p){ p.value = ''; p.focus(); }
+  LoginPanel.msg('已填入姓名「管理员」，请输入管理口令（启动窗口打印，或见 data/admin_code.txt）', false);
 };
 Actions['net-skip'] = () => { closeModal(); toast('以游客身份浏览：可查看全部内容；发帖回帖时点右上角「登录」即可'); };
 Actions['net-logout'] = async () => {

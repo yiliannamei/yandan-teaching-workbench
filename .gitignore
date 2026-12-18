@@ -23,3 +23,10 @@ __pycache__/
 .test-*/
 .uicheck-live/node_modules/
 .uicheck-live/*.log
+
+# 公网访问：隧道程序与运行期地址
+tools/
+data/tunnel.log
+data/公网地址.txt
+data/port.txt
+data/known_hosts

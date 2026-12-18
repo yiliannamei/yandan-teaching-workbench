@@ -13,9 +13,9 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 OUT_DIR = os.path.join(os.path.dirname(BASE), '交付')
 OUT = os.path.join(OUT_DIR, '燕丹学校-教学工作台-v22.0-完整包.zip')
 
-SKIP_DIRS = {'.git', '__pycache__', '.lagecli', '.deploy-web', '.verify-tmp', 'share_files', 'backups', 'node_modules'}
-SKIP_NAMES = {'.DS_Store', 'Thumbs.db', 'port.txt', 'build_full_package.py'}
-SKIP_SUFFIX = ('.pyc', '.pyo', '.log', '.db-wal', '.db-shm', '.zip')
+SKIP_DIRS = {'.git', '__pycache__', '.lagecli', '.deploy-web', '.verify-tmp', 'share_files', 'backups', 'node_modules', 'tools'}
+SKIP_NAMES = {'.DS_Store', 'Thumbs.db', 'port.txt', 'build_full_package.py', 'tunnel.log', '公网地址.txt', 'known_hosts'}
+SKIP_SUFFIX = ('.pyc', '.pyo', '.log', '.db-wal', '.db-shm', '.zip', '.exe')
 
 
 def collect():

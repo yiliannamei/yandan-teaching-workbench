@@ -136,12 +136,23 @@ def main():
           "--primary:#B84570" in v22css and "--btn-a:#FFD9E6" in v22css and "--btn-b:#FFC2D8" in v22css)
     check("v22.css 含深色模式与移动端适配",
           'html[data-theme="dark"]' in v22css and "@media (max-width:600px)" in v22css)
+    # v22.0 公网访问加固
+    netjs = read("js/net.js")
+    check("前端不再硬编码管理员口令", "YD-3L5JNR" not in netjs and "p.value = 'YD-" not in netjs)
+    check("公网访问文件齐全（脚本 / 说明 / 公网冒烟）",
+          all(os.path.exists(os.path.join(BASE_DIR, x)) for x in
+              ("公网访问.py", "公网访问.bat", "公网访问说明.html", "tests/test_public.py")))
+    check("server.py 支持反代真实 IP（CF-Connecting-IP / X-Forwarded-For）",
+          "CF-Connecting-IP" in srv and "X-Forwarded-For" in srv and "def _client_ip" in srv)
+    check("备份列表仅管理员可读", "仅管理员可查看备份列表" in srv)
 
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
     try:
         st, ping = call(base, "GET", "/ping")
         check("GET /api/ping 返回 22.0", st == 200 and ping.get("version") == "22.0", str(ping))
+        st, _bk = call(base, "GET", "/backups")
+        check("未登录读备份列表被拒 403", st == 403, st)
 
         print("== 3. 账号与权限 ==")
         code = ""

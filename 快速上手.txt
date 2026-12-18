@@ -14,12 +14,20 @@
            python server.py
     3. 浏览器打开  http://127.0.0.1:5173
   完整包演示库账号：
-    管理员    姓名：管理员      密码：YD-3L5JNR（与 data\admin_code.txt 一致）
+    管理员    姓名：管理员      密码：YD-C99EUT（与 data\admin_code.txt 一致）
     其他演示账号见 README「演示账号」一节；新账号点右上角「登录 / 注册」自行注册。
   换端口：  PORT=8080 python server.py
   同事访问：http://<这台电脑的内网IP>:端口   （同一局域网，手机 / 平板同样可开）
   正式使用：请用「GitHub 源码包」在校内电脑启动空库，首次启动自动生成新的管理员口令
             （见 data\admin_code.txt，不要外传）。
+
+  公网访问（外网 / 手机流量也能打开、能发帖回帖）：
+    双击「公网访问.bat」→ 等 5–15 秒，窗口里出现 https://xxxxxxxx.app.lhr.life
+    把这个地址发给老师、学生、家长即可（手机、电脑、校外网络都能打开）。
+    窗口请勿关闭，关掉公网地址立即失效；重新打开会换一个新地址。
+    数据仍在你自己电脑的 data\workbench.db 里，公网只是把本机端口映射出去。
+    固定不变的公网地址：见「公网访问说明.html」（Cloudflare 命名隧道 + 域名 / 云服务器）。
+    公网联调自检：python tests\test_public.py https://你的公网地址
 
 二、v22.0 新增功能从哪进（左侧导航「校园生活」组 + 教学百宝箱）
   1. 班级评比 · 流动红旗        左侧：校园生活 → 班级评比     直达：/#/classrank
@@ -51,6 +59,9 @@
   start.bat            Windows 双击启动
   index.html / js / css / app.css   前端页面与样式（css/v22.css 为 v22 主题与排版层）
   tests/test_v22.py    v22.0 冒烟测试：python tests/test_v22.py（73 项）
+  tests/test_public.py 公网冒烟测试：python tests/test_public.py https://你的公网地址（15 项）
+  公网访问.bat / 公网访问.py  一键公网访问（免注册临时隧道）
+  公网访问说明.html   公网访问与固定域名、数据维护、安全说明
   README.md            完整说明书（功能、权限、部署、更新记录）
   快速上手.txt         本文件
   data/                数据库 workbench.db、管理员口令 admin_code.txt

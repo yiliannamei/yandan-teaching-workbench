@@ -17,10 +17,11 @@ OUT = os.path.join(OUT_DIR, '燕丹学校-教学工作台-v22.0-GitHub源码包.
 INCLUDE = [
     'server.py', 'index.html', 'app.css', 'about.html', 'faq.html',
     'start.bat', 'README.md', '快速上手.txt',
+    '公网访问.py', '公网访问.bat', '公网访问说明.html',
     '.gitignore', '.dockerignore', 'Dockerfile', 'deploy.manifest.json',
     'build_single.py', 'build_github_package.py', 'build_full_package.py',
     'css/v15.css', 'css/wucai.css', 'css/blush.css', 'css/v22.css',
-    'tests/test_v22.py', '.github/workflows/ci.yml',
+    'tests/test_v22.py', 'tests/test_public.py', '.github/workflows/ci.yml',
 ]
 DIRS = ['js']
 

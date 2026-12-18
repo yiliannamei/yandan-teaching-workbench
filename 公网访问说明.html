@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>公网访问说明 · 燕丹学校教学工作台 v22.0</title>
+<style>
+  :root{
+    --primary:#B84570; --primary-d:#9E3560; --primary-soft:#FFE3EE;
+    --btn-a:#FFD9E6; --btn-b:#FFC2D8; --btn-ink:#7E2247; --btn-line:#F09DBD;
+    --ai:#176277; --ai-soft:#DDF3F6; --ai-line:#95C9D6;
+    --canvas:#FFF7FA; --paper:#FFFFFF; --ink:#3A2A33; --ink2:#6B5563; --mute:#8A7684;
+    --line:#F2D9E4; --ok:#196A57; --warn:#8A5A00; --bad:#B3261E;
+    --radius:18px;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--canvas);color:var(--ink);
+    font:15px/1.75 "PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif;}
+  .wrap{max-width:920px;margin:0 auto;padding:28px 20px 80px}
+  header.hero{background:linear-gradient(135deg,#FFE9F1,#FFF6FA 60%,#EAF7F9);
+    border:1px solid var(--line);border-radius:24px;padding:28px 28px 24px;margin-bottom:22px}
+  header.hero h1{margin:0 0 6px;font-size:26px;letter-spacing:.5px}
+  header.hero p{margin:0;color:var(--ink2)}
+  .badge{display:inline-block;background:var(--primary);color:#fff;border-radius:999px;
+    padding:2px 12px;font-size:12px;margin-right:8px;vertical-align:2px}
+  h2{font-size:19px;margin:30px 0 12px;padding-left:12px;border-left:4px solid var(--primary)}
+  h3{font-size:16px;margin:18px 0 8px;color:var(--primary-d)}
+  .card{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);
+    padding:18px 20px;margin:12px 0;box-shadow:0 6px 20px rgba(184,69,112,.06)}
+  code{background:#FDEEF4;border:1px solid #F6D7E4;border-radius:6px;padding:1px 6px;
+    font:13.5px/1.5 Consolas,"Cascadia Mono",monospace;color:#7E2247;word-break:break-all}
+  pre{background:#2E1E27;color:#FFE9F2;border-radius:12px;padding:14px 16px;overflow:auto;
+    font:13.5px/1.65 Consolas,"Cascadia Mono",monospace}
+  pre code{background:none;border:0;padding:0;color:inherit}
+  table{width:100%;border-collapse:collapse;margin:10px 0;font-size:14px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:#FFF0F6;font-weight:700}
+  .tag{display:inline-block;border-radius:999px;padding:1px 10px;font-size:12px;border:1px solid}
+  .tag.ok{color:var(--ok);border-color:#BFE3D6;background:#ECF8F3}
+  .tag.warn{color:var(--warn);border-color:#F0D9A8;background:#FFF8E6}
+  .tag.bad{color:var(--bad);border-color:#F3C3BE;background:#FDECEA}
+  .tip{background:var(--ai-soft);border:1px solid var(--ai-line);border-radius:12px;
+    padding:12px 14px;margin:12px 0;color:#0E4757}
+  .warnbox{background:#FFF8E6;border:1px solid #F0D9A8;border-radius:12px;padding:12px 14px;margin:12px 0}
+  ol,ul{padding-left:22px;margin:8px 0}
+  li{margin:4px 0}
+  .steps{counter-reset:s;list-style:none;padding:0}
+  .steps>li{counter-increment:s;position:relative;padding:10px 12px 10px 46px;margin:8px 0;
+    background:#FFF9FC;border:1px solid var(--line);border-radius:12px}
+  .steps>li::before{content:counter(s);position:absolute;left:12px;top:10px;width:24px;height:24px;
+    border-radius:50%;background:var(--primary);color:#fff;text-align:center;line-height:24px;font-weight:700;font-size:13px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media(max-width:720px){.grid2{grid-template-columns:1fr}}
+  .muted{color:var(--mute);font-size:13px}
+  a{color:var(--primary-d)}
+  footer{margin-top:36px;color:var(--mute);font-size:13px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <h1>🌐 公网访问说明</h1>
+  <p><span class="badge">v22.0 融合版</span>让校外网络、手机流量也能打开燕丹学校教学工作台：能注册登录、能发帖回帖、数据仍在你自己的电脑里可管可备。</p>
+</header>
+
+<h2>一、三种方案，先选一个</h2>
+<div class="card">
+<table>
+  <tr><th>方案</th><th>公网地址</th><th>需要什么</th><th>适合</th></tr>
+  <tr><td><b>A. 一键临时公网</b><br>双击 <code>公网访问.bat</code></td>
+      <td><code>https://xxxxxxxx.app.lhr.life</code><br>每次启动换一个新地址</td>
+      <td>电脑能上网；Windows 自带 ssh（没有会自动下载 cloudflared）</td>
+      <td>马上给同事 / 家长看、临时演示、公开试运行</td></tr>
+  <tr><td><b>B. 固定域名</b><br>Cloudflare 命名隧道</td>
+      <td><code>https://教学.你的域名.com</code><br>地址固定不变</td>
+      <td>一个自己的域名（几十元/年）+ 免费 Cloudflare 账号；电脑常开</td>
+      <td>学校长期使用（推荐）</td></tr>
+  <tr><td><b>C. 云服务器</b><br>整包上传运行</td>
+      <td>服务器 IP 或域名</td>
+      <td>一台云主机（1 核 2G 够用）+ 包里的 <code>Dockerfile</code></td>
+      <td>电脑不常开、需要 7×24 稳定在线</td></tr>
+</table>
+<p class="muted">三种方案的数据都在同一个 SQLite 文件 <code>data/workbench.db</code> 里，换方案只要把 <code>data/</code> 和 <code>share_files/</code> 一起搬过去。</p>
+</div>
+
+<h2>二、方案 A：一键临时公网（最快，30 秒）</h2>
+<div class="card">
+<ol class="steps">
+  <li>解压完整包，确认能双击 <code>start.bat</code> 正常打开本地页面（先保证本机能用）。</li>
+  <li>双击 <code>公网访问.bat</code>。脚本会自动：检查本地服务（没开就开一个窗口）→ 建立 SSH 隧道 → 打印公网地址。</li>
+  <li>窗口里出现方框里的 <code>https://xxxxxxxx.app.lhr.life</code> 即成功，地址已自动复制到剪贴板，也写入 <code>data/公网地址.txt</code>。</li>
+  <li>把这个地址发给老师 / 学生 / 家长：手机、平板、校外网络都能打开；<b>窗口不要关</b>，关掉公网地址立即失效。</li>
+  <li>自检一遍：<code>python tests\test_public.py https://你的公网地址</code>，15 项全过即「首页可开、能登录、能发帖、能回帖、管理接口可用、测试贴能清理」。</li>
+</ol>
+<div class="tip">没有 <code>ssh</code> 的电脑：脚本会自动下载 <code>cloudflared.exe</code> 到 <code>tools\</code> 改用 Cloudflare 临时通道（也可手动：<code>python 公网访问.py --backend cloudflared</code>）。Cloudflare 临时通道偶发 429 限流，重试或换回 SSH 通道即可。</div>
+<div class="warnbox"><b>临时地址的三个限制</b>：① 每次重启换地址；② 电脑关机 / 休眠 / 断网就打不开；③ 速度取决于你家 / 学校宽带的上行（通常 20–50 Mbps，几十人同时用没问题）。</div>
+</div>
+
+<h2>三、方案 B：固定域名（Cloudflare 命名隧道，长期推荐）</h2>
+<div class="card">
+<ol class="steps">
+  <li>准备：一个自己的域名（如 <code>example.com</code>），在 Cloudflare 注册免费账号并接入域名（按提示改 DNS 服务器，等生效）。</li>
+  <li>安装 cloudflared：Windows 用包内 <code>tools\cloudflared.exe</code>（首次运行 <code>公网访问.bat</code> 会自动下载），或到 Cloudflare 官网下载。</li>
+  <li>登录授权：命令行执行 <code>tools\cloudflared.exe tunnel login</code>，浏览器里选你的域名并授权。</li>
+  <li>创建隧道：<code>tools\cloudflared.exe tunnel create yandan-school</code>，记下输出的 Tunnel ID。</li>
+  <li>配置路由：<code>tools\cloudflared.exe tunnel route dns yandan-school jiaoxue.example.com</code>（把 <code>jiaoxue.example.com</code> 换成你要的二级域名）。</li>
+  <li>启动：先保证本地 <code>python server.py</code> 在跑（端口 5173），再执行<br>
+      <code>tools\cloudflared.exe tunnel run --url http://127.0.0.1:5173 yandan-school</code></li>
+  <li>以后每次开机按同样顺序：启动 <code>server.py</code> → 启动上面的 tunnel 命令，公网地址固定是 <code>https://jiaoxue.example.com</code>。也可把这两条写成计划任务开机自启。</li>
+</ol>
+<div class="tip">Cloudflare 免费版对单个上传请求上限 <b>100 MB</b>（视频建议压到 720P 或先传 B 站再贴链接）；附件上限仍受本机 <code>server.py</code> 的 2048 MB 限制约束。</div>
+</div>
+
+<h2>四、方案 C：云服务器（7×24 在线）</h2>
+<div class="card">
+<pre><code># 1) 把整包上传到服务器，进入目录
+cd yandan-v22
+
+# 2) 直接跑（Python 3.9+，无需 pip install）
+PORT=8080 python3 server.py
+
+# 或 Docker（包内已带 Dockerfile）
+docker build -t yandan-v22 .
+docker run -d --name yandan -p 8080:8080 -v $(pwd)/data:/app/data -v $(pwd)/share_files:/app/share_files yandan-v22
+
+# 3) 前面建议加 Nginx + HTTPS（或 Cloudflare 代理），再把 8080 端口对外
+#    首次启动会自动建库并生成新的管理员口令：cat data/admin_code.txt</code></pre>
+<p>注意：<code>data/</code> 与 <code>share_files/</code> 必须挂持久卷，否则容器重建数据会丢；平台注入 <code>PORT</code> 环境变量时直接 <code>python3 server.py</code> 即可。</p>
+</div>
+
+<h2>五、公网下怎么用：账号、发帖回帖、权限</h2>
+<div class="card">
+<ul>
+  <li><b>管理员</b>：右上角「登录」→ 点「填入管理员姓名」→ 输入口令（在 <code>data/admin_code.txt</code>，启动窗口也会打印）。<span class="tag bad">口令不要发到群里</span></li>
+  <li><b>教师</b>：点「注册」→ 填姓名 + 密码（≥6 位）+ 选「教师」→ 注册即登录，可发帖、回帖、用全部教学与校园生活模块。</li>
+  <li><b>学生 / 家长</b>：注册时身份选「学生家长 / 家长朋友」，可回帖、在家长通道与家校共育发帖；发帖后按学校设置进入审核队列。</li>
+  <li><b>未登录访客</b>：能看首页、论坛与大部分公开内容；发帖 / 回帖时会提示登录（访客可匿名回帖，有每分钟 10 条限流）。</li>
+  <li><b>论坛 / 社区</b>：左侧「交流分享」组：nhj 社区、WorkBuddy 社区、光影社区、家校共育、消息中心；「校园生活」组：班级评比、学生展评、食堂菜谱、问卷调研、版权登记。</li>
+  <li><b>审核与治理</b>：左侧「治理与开放」→ 审核与申诉 / 治理设置；管理员可在「校务管理」调整谁可发哪类内容。</li>
+</ul>
+</div>
+
+<h2>六、数据怎么管、怎么维护</h2>
+<div class="card">
+<table>
+  <tr><th>要做的事</th><th>在哪做</th></tr>
+  <tr><td>下载整库备份（<code>.db</code> 快照）</td><td>左侧「校务管理」→ 维护备份 → 一键备份 / 下载备份</td></tr>
+  <tr><td>自动备份</td><td>服务每 6 小时自动备份到 <code>backups/auto/</code>（保留 14 份），后台可见时间与大小</td></tr>
+  <tr><td>恢复数据</td><td>先停服务 → 把要恢复的备份文件复制为 <code>data/workbench.db</code> → 重启服务</td></tr>
+  <tr><td>用户管理（停用 / 重置密码 / 改角色 / 岗位）</td><td>「校务管理」→ 用户与权限</td></tr>
+  <tr><td>内容管理（删帖 / 置顶 / 加精 / 归档）</td><td>「治理与开放」→ 审核与申诉；帖子页操作</td></tr>
+  <tr><td>数据表直接维护（高级）</td><td>「校务管理」→ 数据表：查看行、改单元格、按条件查询（敏感表已屏蔽）</td></tr>
+  <tr><td>导出统计（CSV / HTML）</td><td>「效果看板」「校务管理」→ 数据导出</td></tr>
+  <tr><td>操作留痕</td><td>所有登录、发帖、审核、改数据都写审计日志，可在后台查看</td></tr>
+  <tr><td>换电脑 / 迁移</td><td>拷走 <code>data/</code>（含 <code>workbench.db</code>、<code>admin_code.txt</code>）与 <code>share_files/</code>，放到新目录同样位置即可</td></tr>
+</table>
+<div class="tip">完整包自带示范数据，正式使用前可在后台逐条删除，或改用「GitHub 源码包」空库启动（首次启动自动生成新口令与干净库）。</div>
+</div>
+
+<h2>七、公网安全：已经做了哪些</h2>
+<div class="card">
+<ul>
+  <li><span class="tag ok">已处理</span> 前端不再硬编码管理员口令；登录框「填入管理员姓名」只帮填姓名。</li>
+  <li><span class="tag ok">已处理</span> <code>/data/admin_code.txt</code>、<code>/data/workbench.db</code>、<code>/server.py</code>、<code>/backups/</code>、<code>/.git/</code> 等路径经公网访问一律 404。</li>
+  <li><span class="tag ok">已处理</span> 备份列表仅管理员可读；用户管理、数据表维护、维护操作都要管理员身份。</li>
+  <li><span class="tag ok">已处理</span> 登录连续错 5 次冷却 60 秒；同一 IP 10 分钟最多注册 5 个号；真实来源 IP 取 <code>CF-Connecting-IP</code> / <code>X-Forwarded-For</code>，隧道后面不会所有人共用一个限流额度。</li>
+  <li><span class="tag ok">已处理</span> 隧道自带 HTTPS（地址是 <code>https://</code>），账号密码与令牌不明文传输。</li>
+  <li><span class="tag warn">请配合</span> 管理员口令只发给管理员；正式使用前在后台重置演示账号口令或停用；不要把真实学生敏感信息发到公开帖。</li>
+</ul>
+</div>
+
+<h2>八、常见问题</h2>
+<div class="card">
+<h3>地址打开显示「隧道已失效 / 502」</h3>
+<p>窗口被关掉了、电脑休眠或断网了。重新双击 <code>公网访问.bat</code> 会得到新地址（临时方案）。要地址不变请用方案 B。</p>
+<h3>公网访问脚本提示隧道没建立 / 429</h3>
+<p>换通道重试：<code>python 公网访问.py --backend cloudflared</code> 或反过来 <code>--backend lhr</code>；也可换手机热点试一次（某些校园网会拦 SSH 22 端口）。</p>
+<h3>手机能打开但很慢</h3>
+<p>临时隧道走的是你家宽带上行，免费通道会中转。图片 / 视频类内容建议压小后再上传，或改用固定域名 / 云服务器。</p>
+<h3>传大文件失败</h3>
+<p>经 Cloudflare 通道单个请求上限 100 MB（免费版），这是 Cloudflare 的限制；超大视频建议传 B 站后贴链接，或走局域网 <code>start.bat</code> 上传。</p>
+<h3>公网地址会被搜索引擎收录吗</h3>
+<p>临时地址随时会换，风险低；正式域名可在 Cloudflare 或页面 meta 里加 <code>noindex</code>，并在「治理设置」里关闭访客发帖。</p>
+</div>
+
+<footer>燕丹学校 · 教学工作台 v22.0 融合版 · 公网访问说明 · 与 README「公网访问」一节内容一致</footer>
+</div>
+</body>
+</html>

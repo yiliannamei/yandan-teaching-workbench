@@ -4183,6 +4183,9 @@ def dispatch(method, path, q, body, me, token):
         if p == "/export/meta":
             return export_meta(me)
         if p == "/backups":
+            # 公网安全：备份文件名不对外公开，仅管理员可看
+            if not (is_forum_admin(me) or group_of(me) == "forum_admin"):
+                return {"ok": False, "error": "仅管理员可查看备份列表"}, 403
             files = sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith(".json"))
             return {"ok": True, "files": files[-20:]}, 200
         if p == "/forum/backup":
@@ -4391,6 +4394,15 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=BASE, **kw)
 
+    def _client_ip(self):
+        """真实来源 IP：直连取对端地址；经反代 / 隧道（Cloudflare、Nginx）时优先取转发头，
+        这样公网访问时限流按访问者各自计算，不会所有人共用同一个 127.0.0.1。"""
+        for k in ("CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"):
+            v = (self.headers.get(k) or "").strip()
+            if v:
+                return v.split(",")[0].strip()[:64]
+        return (self.client_address[0] if self.client_address else "") or ""
+
     def _json(self, obj, code=200):
         out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -4444,7 +4456,7 @@ class Handler(SimpleHTTPRequestHandler):
         u = urlparse(self.path)
         path = u.path
         q = parse_qs(u.query)
-        _TLS.ip = (self.client_address[0] if self.client_address else "") or ""
+        _TLS.ip = self._client_ip()
         token = self.headers.get("X-Token") or ""
         if not token:
             auth = self.headers.get("Authorization") or ""
@@ -4552,7 +4564,7 @@ class Handler(SimpleHTTPRequestHandler):
         """把一条导出记录直接发成文件（CSV 下载 / HTML 打印视图）。"""
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        _TLS.ip = (self.client_address[0] if self.client_address else "") or ""
+        _TLS.ip = self._client_ip()
         token = (self.headers.get("X-Token") or "") or ((q.get("t") or [""])[0])
         auth = self.headers.get("Authorization") or ""
         if not token and auth.startswith("Bearer "):
@@ -5144,7 +5156,7 @@ class Handler(SimpleHTTPRequestHandler):
         self._json({"ok": False, "error": "未知接口"}, 404)
 
     def _upload_share_file(self):
-        _TLS.ip = (self.client_address[0] if self.client_address else "") or ""
+        _TLS.ip = self._client_ip()
         token = self.headers.get("X-Token") or ""
         me = user_by_token(token)
         limit = attach_limit(me)
