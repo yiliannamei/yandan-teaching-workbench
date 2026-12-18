@@ -173,8 +173,8 @@ docker run -d --name yandan -p 8080:8080 -v $(pwd)/data:/app/data -v $(pwd)/shar
 
 <h2>八、常见问题</h2>
 <div class="card">
-<h3>地址打开显示「隧道已失效 / 502」</h3>
-<p>窗口被关掉了、电脑休眠或断网了。重新双击 <code>公网访问.bat</code> 会得到新地址（临时方案）。要地址不变请用方案 B。若是免费通道到期轮换：脚本窗口会打印「公网地址已更新」并写入 <code>data/公网地址.txt</code>，用新地址即可；页面上的 AI 助教会自动重连，不会白屏。</p>
+<h3>地址打开显示「隧道已失效 / 502 / No matching tunnelmole domain」</h3>
+<p>Tunnelmole 官方服务重启后会回收免费随机域名，脚本日志出现「The Tunnelmole Service has restarted / need to reconnect」时已会自动结束旧隧道、重连并打印新地址（写入 <code>data/公网地址.txt</code> 与剪贴板），把新地址转发即可。其他情况：窗口被关掉了、电脑休眠或断网了。重新双击 <code>公网访问.bat</code> 会得到新地址（临时方案）。要地址不变请用方案 B。若是免费通道到期轮换：脚本窗口会打印「公网地址已更新」并写入 <code>data/公网地址.txt</code>，用新地址即可；页面上的 AI 助教会自动重连，不会白屏。</p>
 <h3>公网访问脚本提示隧道没建立 / 429</h3>
 <p>脚本已自动按 Tunnelmole → localhost.run → pinggy → cloudflared 轮换重试，两轮都失败才会退出。也可手动指定：<code>python 公网访问.py --backend tmole</code>（或 <code>lhr</code> / <code>pinggy</code> / <code>cloudflared</code>）；校园网拦 SSH 时可换手机热点试一次。</p>
 <h3>链接发出去十几分钟就打不开了</h3>
@@ -185,6 +185,8 @@ docker run -d --name yandan -p 8080:8080 -v $(pwd)/data:/app/data -v $(pwd)/shar
 <p>临时隧道走的是你家宽带上行，免费通道会中转。图片 / 视频类内容建议压小后再上传，或改用固定域名 / 云服务器。</p>
 <h3>传大文件失败</h3>
 <p>经 Cloudflare 通道单个请求上限 100 MB（免费版），这是 Cloudflare 的限制；超大视频建议传 B 站后贴链接，或走局域网 <code>start.bat</code> 上传。</p>
+<h3>每个网页都能发帖回帖吗</h3>
+<p>能。全站 76 个可访问路由全部有入口：4 个原生论坛（nhj / WorkBuddy 社区 / 光影社区 / 互动教研）+ 34 个顶层页讨论区（页头「发起话题」+ 页尾话题列表，点开即可回帖、点赞、采纳最佳答案）+ 38 个工作区子页（挂在所属工作区讨论区）。未登录时每页都能看到入口与登录引导；登录后即可发帖回帖，话题带所属页面标记，同时出现在 nhj 主论坛，一处发布处处可见。帮助中心「数据服务自检」卡会显示实时覆盖率（76/76）。</p>
 <h3>公网地址会被搜索引擎收录吗</h3>
 <p>临时地址随时会换，风险低；正式域名可在 Cloudflare 或页面 meta 里加 <code>noindex</code>，并在「治理设置」里关闭访客发帖。</p>
 </div>

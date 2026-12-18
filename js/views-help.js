@@ -88,12 +88,34 @@ const HELP_CAPS = [
 const HP_SVC = { busy: false, data: null };
 
 function hpForumCoverage(){
+  /* v22.3：按「实际可访问路由」逐条统计 —— 口径与全站巡检脚本一致：
+     路由全集 = 左侧导航 + 7 个工作区的全部子页 + 搜索/我的/待办/多媒体/互动教研；
+     覆盖 = 原生论坛（nhj / WorkBuddy 社区 / 光影社区 / 互动教研）
+          + 顶层页讨论区（ZONES 直接命中）
+          + 工作区子页讨论区（叶子路由经 HUB_OF 归到所属工作区，该工作区在 ZONES 中）。 */
   const hubs = window.HUBS || {};
-  const hubCount = Object.keys(hubs).reduce((n, k) => n + ((hubs[k].tabs || []).length), 0);
-  const navCount = (typeof NAV !== 'undefined' ? NAV.length : 0) - Object.keys(hubs).length;
-  const native = ['community', 'wbcommunity', 'mediahub'].length;
-  const zones = (window.Discuss && Discuss.ZONES) ? Object.keys(Discuss.ZONES).length : 9;
-  return { total: hubCount + navCount, native: native, zones: zones, covered: native + zones };
+  const Z = (window.Discuss && Discuss.ZONES) || {};
+  const HUB_OF = window.HUB_OF || {};
+  const NATIVE = ['community', 'wbcommunity', 'mediahub', 'forum'];
+  const nav = (typeof NAV !== 'undefined' ? NAV : []);
+  const routes = [];
+  nav.forEach(x => routes.push(x.r));
+  Object.keys(hubs).forEach(k => (hubs[k].tabs || []).forEach(t => routes.push(t[0])));
+  ['search', 'me', 'todos', 'multimedia', 'forum'].forEach(r => routes.push(r));
+  const uniq = routes.filter((r, i) => r && routes.indexOf(r) === i);
+  let native = 0, zoneTop = 0, hubTabs = 0;
+  const miss = [];
+  uniq.forEach(r => {
+    if(NATIVE.indexOf(r) > -1){ native++; return; }
+    if(Z[r]){ zoneTop++; return; }
+    const h = HUB_OF[r];
+    if(h && Z[h]){ hubTabs++; return; }
+    miss.push(r);
+  });
+  return { total: uniq.length, native: native, zones: Object.keys(Z).length,
+           hubZones: Object.keys(hubs).filter(k => Z[k]).length,
+           tabCovered: hubTabs, tabTotal: uniq.length, zoneTop: zoneTop,
+           covered: native + zoneTop + hubTabs, miss: miss };
 }
 
 function hpServiceCheck(){
@@ -146,7 +168,7 @@ function hpServiceHtml(){
       ${cell('当前身份', d.who)}
       ${cell('发帖 / 回帖权限', (d.canPost ? '可发帖' : '不可发帖') + ' · ' + (d.canReply ? '可回帖' : '不可回帖'))}
     </div>
-    <div class="hp-svc-note">${esc(d.detail)}。全站 ${cov.total} 页：${cov.native} 个原生论坛 + ${cov.zones} 个本页讨论区，合计覆盖 ${cov.covered}/${cov.total} 页；各页话题与回帖共用同一份社区数据，一处发布，处处可见。<br>口径说明：话题 = 未删除的 post_ 记录；回帖线程 = 有评论的 cmt_ 记录；旧版帖文库（posts / replies 表）仅作历史归档，不计入此处；以上数字实时取自服务器。</div>`
+    <div class="hp-svc-note">${esc(d.detail)}。全站 ${cov.total} 个可访问路由：${cov.native} 个原生论坛（nhj / WorkBuddy 社区 / 光影社区 / 互动教研）+ ${cov.zoneTop} 个顶层页讨论区（含 ${cov.hubZones} 个工作区入口）+ ${cov.tabCovered} 个工作区子页讨论区，合计覆盖 ${cov.covered}/${cov.total} 页${cov.miss && cov.miss.length ? '（待补：' + esc(cov.miss.join('、')) + '）' : '，无遗漏'}；各页话题与回帖共用同一份社区数据，一处发布，处处可见。未登录访客在各页均能看到入口，登录后即可发帖与回帖。<br>口径说明：话题 = 未删除的 post_ 记录；回帖线程 = 有评论的 cmt_ 记录；旧版帖文库（posts / replies 表）仅作历史归档，不计入此处；以上数字实时取自服务器。</div>`
       : `<div class="hp-svc-load">${HP_SVC.busy ? '正在检测服务与社区数据…' : '准备检测…'}</div>`}
   </section>`;
 }

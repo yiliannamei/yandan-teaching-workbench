@@ -17,6 +17,7 @@ v22.0 融合版冒烟测试（纯标准库，零依赖）
 import io
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -161,6 +162,27 @@ def main():
           'p == "/public-url"' in srv and "def h_public_url" in srv and "pub-url" in appjs and "public-url" in appjs)
     check("v22.css 修复手机端社区标签条溢出（cm-tabs 跟随主容器内边距）",
           ".cm-tabs{margin-left:-13px" in v22css and ".cm-tabs{margin-left:-18px" in v22css)
+
+    # v22.3 全站发帖/回帖全覆盖
+    dzjs = read("js/discuss.js")
+    helpjs = read("js/views-help.js")
+    zone_keys = set(re.findall(r"^\s{4}([a-z]+):\s*\{ t:", dzjs, re.M))
+    need_zones = {"overview", "teaching", "toolbox", "resourcehub", "colorlab", "familyhub", "growth",
+                  "officehub", "adminhub", "inbox", "impact", "evidence", "roles", "teacherspace",
+                  "leaderdesk", "familyzone", "visitorguide", "ai", "notices", "lessonai", "subjecttools",
+                  "classrank", "stuexpo", "canteen", "survey", "copyright", "modqueue", "trust",
+                  "apidocs", "govconfig", "search", "me", "todos", "multimedia"}
+    check("讨论区覆盖 34 个顶层页（含 v22.3 新增 24 页）",
+          need_zones.issubset(zone_keys) and len(zone_keys) == 34, "缺：%s" % sorted(need_zones - zone_keys))
+    check("讨论区包装可重复执行（后注册视图也挂载）",
+          "function wrapZones" in dzjs and "__dzWrapped" in dzjs and "DOMContentLoaded" in dzjs and "setTimeout(wrapZones" in dzjs)
+    check("讨论区入口条按身份如实显示状态",
+          "登录后可发帖回帖" in dzjs and "能发帖 · 能回帖" in dzjs and "Net.can('post')" in dzjs)
+    check("互动教研页未登录时给出登录发帖入口",
+          "登录后发起讨论" in netjs and 'data-act="net-login"' in netjs)
+    check("帮助页覆盖率口径与全站路由一致（含互动教研与遗漏清单）",
+          "hpForumCoverage" in helpjs and "'forum'" in helpjs and "miss" in helpjs and "cov.miss" in helpjs)
+    check("README 记录 v22.3 全站发帖回帖全覆盖", "v22.3" in read("README.md"))
 
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
@@ -388,6 +410,27 @@ def main():
         st, r = call(base, "GET", "/kv?ns=social&k=post_p_legacy_int", token=admin)
         pv = ((r.get("data") or {}).get("post_p_legacy_int") or {}) if isinstance(r, dict) else {}
         check("写回后状态字段统一为布尔值", pv.get("pinned") is True and pv.get("essence") is False, str(pv)[:160])
+
+        print("== 9d. 全站讨论区回归（v22.3）==")
+        st, r = call(base, "POST", "/kv", {
+            "ns": "social", "k": "post_p_zone_loop",
+            "v": {"id": "p_zone_loop", "board": "edu", "zone": "ai", "author": "测试管理员",
+                  "at": "2026-12-18T10:00:00", "title": "讨论区落库回归", "body": "验证 zone 字段与回帖写入。",
+                  "tags": [], "likes": [], "reacts": {}, "views": 0, "pinned": False, "essence": False,
+                  "locked": False, "deleted": False}}, admin)
+        check("讨论区话题带 zone 字段写入成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "POST", "/kv", {
+            "ns": "social", "k": "cmt_p_zone_loop",
+            "v": [{"id": "c_zone_1", "author": "测试管理员", "at": "2026-12-18T10:01:00",
+                   "text": "讨论区回帖落库回归", "parent": "", "likes": [], "reacts": {}}]}, admin)
+        check("讨论区回帖写入成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/kv?ns=social&k=post_p_zone_loop", token=admin)
+        pv = ((r.get("data") or {}).get("post_p_zone_loop") or {}) if isinstance(r, dict) else {}
+        check("讨论区话题读回 zone=ai", pv.get("zone") == "ai", str(pv)[:160])
+        st, r = call(base, "GET", "/kv?ns=social&k=cmt_p_zone_loop", token=admin)
+        cv = ((r.get("data") or {}).get("cmt_p_zone_loop") or []) if isinstance(r, dict) else []
+        check("讨论区回帖读回 1 条且内容一致",
+              isinstance(cv, list) and len(cv) == 1 and cv[0].get("text") == "讨论区回帖落库回归", str(cv)[:160])
 
         print("== 10. 既有能力回归 ==")
         st, r = call(base, "GET", "/campus", token=teacher)

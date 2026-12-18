@@ -503,7 +503,8 @@ Views.forumServer = () => {
       </div>
       <div class="page-act">
         ${canW ? `<button class="btn primary" data-act="sf-new">+ 发起讨论</button>`
-               : `<span class="role-badge ${canR ? 'r-teacher' : 'r-guest'}">${canR ? '访客可回帖' : '访客只读'}</span>`}
+               : `<span class="role-badge ${canR ? 'r-teacher' : 'r-guest'}">${canR ? '访客可回帖' : '访客只读'}</span>`
+                 + (Net.me ? '' : `<button class="btn primary" data-act="net-login">登录后发起讨论</button>`)}
         <button class="btn ghost" data-act="sf-refresh">刷新</button>
       </div>
     </div>

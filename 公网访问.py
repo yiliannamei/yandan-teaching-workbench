@@ -238,7 +238,7 @@ def spawn(cmd):
 
 def monitor(proc, pat, state, no_open, port):
     """读取隧道输出直到进程退出。返回 (本次是否拿到过地址, 失败线索)。"""
-    seen = {"ok": False, "why": ""}
+    seen = {"ok": False, "why": "", "fatal": False}
 
     def reader():
         try:
@@ -260,6 +260,19 @@ def monitor(proc, pat, state, no_open, port):
                                 pass
                     continue
                 low = line.lower()
+                # Tunnelmole 免费随机子域名在官方服务重启后会被回收，进程却不一定退出：
+                # 一旦日志出现这些提示，立即结束本进程，交给主循环重连拿新地址
+                if ("tunnelmole service has restarted" in low
+                        or "need to reconnect" in low
+                        or "no matching tunnelmole domain" in low):
+                    seen["why"] = "Tunnelmole 服务重启，旧地址已失效，正在重连"
+                    seen["fatal"] = True
+                    try:
+                        if proc.poll() is None:
+                            proc.terminate()
+                    except Exception:
+                        pass
+                    continue
                 if any(k in low for k in BAD_HINTS):
                     seen["why"] = line.strip()[:200]
                 if line.strip() and not line.startswith("="):

@@ -4,7 +4,10 @@
    背景：v16.1 精简导航后，只有 nhj / WorkBuddy 社区 / 光影社区
    三处具备完整的发帖回帖；资源库、教学工作等工作区只有
    业务表单（添加资源、添加日程…），看起来「不像论坛」。
-   v16.6：配色坊纳入讨论区，44 个可访问页面全部具备发帖与回帖入口。
+   v16.6：配色坊纳入讨论区。
+   v22.3：补齐其余 24 个顶层页面（效果看板 / AI 助教 / 校园生活五模块 / 治理页等），
+          全站 76 个可访问路由（38 个工作区子页 + 导航顶层页 + 搜索/我的/待办/互动教研）
+          全部具备发帖与回帖入口：访客能看到入口与登录引导，登录后即可发起话题、回帖。
    本模块给这些页面追加一块「本页讨论区」：
      · 顶部一条讨论区入口条，直接有「发起话题」按钮
      · 页尾一块话题列表，点开即复用 community.js 的话题详情弹窗
@@ -30,7 +33,32 @@
     growth:      { t: '成长学院',   board: 'edu'  },
     officehub:   { t: '协同办公',   board: 'tech' },
     adminhub:    { t: '校务管理',   board: 'tech' },
-    inbox:       { t: '消息中心',   board: 'edu'  }
+    inbox:       { t: '消息中心',   board: 'edu'  },
+    /* v22.3：补齐其余顶层页面 —— 让「每个页面都能发帖、能回帖」真正成立 */
+    impact:      { t: '效果看板',   board: 'edu'  },
+    evidence:    { t: '使用证据',   board: 'edu'  },
+    roles:       { t: '身份门户',   board: 'edu'  },
+    teacherspace:{ t: '教师发展中心', board: 'edu' },
+    leaderdesk:  { t: '管理驾驶舱', board: 'edu'  },
+    familyzone:  { t: '家长通道',   board: 'edu'  },
+    visitorguide:{ t: '访客导览',   board: 'edu'  },
+    ai:          { t: 'AI 助教小丹', board: 'edu' },
+    notices:     { t: '通知中心',   board: 'edu'  },
+    lessonai:    { t: 'AI 备课讲评', board: 'edu' },
+    subjecttools:{ t: '学科工具',   board: 'tech' },
+    classrank:   { t: '班级评比',   board: 'edu'  },
+    stuexpo:     { t: '学生展评',   board: 'edu'  },
+    canteen:     { t: '食堂菜谱',   board: 'edu'  },
+    survey:      { t: '问卷调研',   board: 'edu'  },
+    copyright:   { t: '版权登记',   board: 'edu'  },
+    modqueue:    { t: '审核与申诉', board: 'edu'  },
+    trust:       { t: '信任等级',   board: 'edu'  },
+    apidocs:     { t: '开放接口',   board: 'tech' },
+    govconfig:   { t: '治理设置',   board: 'tech' },
+    search:      { t: '站内搜索',   board: 'edu'  },
+    me:          { t: '我的主页',   board: 'edu'  },
+    todos:       { t: '全部待办',   board: 'edu'  },
+    multimedia:  { t: '多媒体技术专区', board: 'tech' }
   };
   var BOARD_NAME = { edu: '教育教学', media: '影音分享', tech: '电脑技术', study: '教育教学', wb: 'WorkBuddy' };
   var D = { active: '', _loading: false };
@@ -150,11 +178,19 @@
     if(!cfg) return '';
     var S = window.Social;
     var n = (S && S.loaded) ? postsOf(zone).length : 0;
+    /* 状态文案按当前身份如实显示：未登录 → 引导登录；登录后按权限矩阵区分能否发帖/回帖 */
+    var isSrv = !!(window.Net && Net.mode === 'server');
+    var logged = !!(window.Net && Net.me);
+    var canP = !isSrv || !Net.can || Net.can('post');
+    var canR = !isSrv || !Net.can || Net.can('reply');
+    var st = (isSrv && !logged) ? '登录后可发帖回帖'
+           : (canP && canR ? '能发帖 · 能回帖'
+           : (canR ? '可回帖 · 当前身份只读' : (canP ? '可发帖 · 当前身份仅浏览' : '当前身份只读')));
     return '<div class="dz-bar" data-dz-zone="' + esc(zone) + '">'
       + '<span class="dz-bar-ico">' + ico('msg') + '</span>'
       + '<span class="dz-bar-t">' + esc(cfg.t) + ' · 讨论区</span>'
       + '<span class="dz-bar-n">' + n + ' 个话题</span>'
-      + '<span class="dz-bar-s">能发帖 · 能回帖</span>'
+      + '<span class="dz-bar-s">' + st + '</span>'
       + '<span class="dz-bar-acts">'
       +   '<button type="button" class="btn sm" data-act="dz-jump">查看 / 回帖</button>'
       +   '<button type="button" class="btn primary sm" data-act="dz-new" data-zone="' + esc(zone) + '">' + ico('plus') + ' 发起话题</button>'
@@ -277,23 +313,36 @@
     };
   }
 
-  /* ---------- 把讨论区挂到各顶层视图 ---------- */
-  Object.keys(ZONES).forEach(function(zone){
-    var orig = Views[zone];
-    if(typeof orig !== 'function') return;
-    Views[zone] = function(){
-      var out = orig.apply(this, arguments);
-      if(typeof out !== 'string') return out;
-      D.active = zone;
-      var parts = D.html(zone);
-      if(out.indexOf('class="hub-tabs"') > -1){
-        out = out.replace('<div class="hub-tabs"', parts.bar + '<div class="hub-tabs"');
-      }else{
-        out = parts.bar + out;
-      }
-      return out + parts.box;
-    };
-  });
+  /* ---------- 把讨论区挂到各顶层视图 ----------
+     v22.3：discuss.js 先于 net-plus.js 加载，Views.search / Views.me 等是
+     在它之后才注册的，所以包装函数要可重复执行（已包过的打 __dzWrapped 标记），
+     并在 DOMContentLoaded / 延时后各补一次，保证「后注册的视图」也挂上讨论区。 */
+  function wrapZones(){
+    Object.keys(ZONES).forEach(function(zone){
+      var orig = Views[zone];
+      if(typeof orig !== 'function' || orig.__dzWrapped) return;
+      var wrapped = function(){
+        var out = orig.apply(this, arguments);
+        if(typeof out !== 'string') return out;
+        D.active = zone;
+        var parts = D.html(zone);
+        if(out.indexOf('class="hub-tabs"') > -1){
+          out = out.replace('<div class="hub-tabs"', parts.bar + '<div class="hub-tabs"');
+        }else{
+          out = parts.bar + out;
+        }
+        return out + parts.box;
+      };
+      wrapped.__dzWrapped = true;
+      Views[zone] = wrapped;
+    });
+  }
+  wrapZones();
+  if(typeof document !== 'undefined'){
+    if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wrapZones);
+    setTimeout(wrapZones, 0);
+    setTimeout(wrapZones, 300);
+  }
 
   /* app.js 的 boot 已同步跑过一次，这里补渲染，让讨论区立刻出现 */
   setTimeout(function(){ if(window.App) try{ App.render(); }catch(e){} }, 0);

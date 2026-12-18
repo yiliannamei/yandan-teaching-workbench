@@ -29,6 +29,13 @@
     窗口请勿关闭，关掉公网地址立即失效；重新打开会换一个新地址。
     数据仍在你自己电脑的 data\workbench.db 里，公网只是把本机端口映射出去。
     固定不变的公网地址：见「公网访问说明.html」（Cloudflare 命名隧道 + 域名 / 云服务器）。
+Tunnelmole 官方服务重启会回收免费随机域名：脚本识别到后会立即自动重连并打印新地址。
+
+全站都能发帖回帖（v22.3）：76 个可访问路由全部有入口 ——
+  4 个原生论坛（nhj / WorkBuddy 社区 / 光影社区 / 互动教研）
+  + 34 个顶层页讨论区（每页页头「发起话题」+ 页尾话题列表，点开即可回帖 / 点赞 / 采纳最佳答案）
+  + 38 个工作区子页（挂在所属工作区讨论区）
+  未登录能看到入口与登录引导；登录后即可发帖、回帖，话题同步出现在 nhj 主论坛。
     公网联调自检：python tests\test_public.py https://你的公网地址   （20 项）
 
   AI 助教「小丹」（v22.1 重点打造，全程离线可用）：
@@ -67,8 +74,8 @@
   server.py            主程序（Python 标准库，无需安装任何依赖）
   start.bat            Windows 双击启动
   index.html / js / css / app.css   前端页面与样式（css/v22.css 为 v22 主题与排版层）
-  tests/test_v22.py    v22.0 冒烟测试：python tests/test_v22.py（73 项）
-  tests/test_public.py 公网冒烟测试：python tests/test_public.py https://你的公网地址（15 项）
+  tests/test_v22.py    v22.0 冒烟测试：python tests/test_v22.py（110 项）
+  tests/test_public.py 公网冒烟测试：python tests/test_public.py https://你的公网地址（20 项）
   公网访问.bat / 公网访问.py  一键公网访问（免注册临时隧道）
   公网访问说明.html   公网访问与固定域名、数据维护、安全说明
   README.md            完整说明书（功能、权限、部署、更新记录）

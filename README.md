@@ -28,6 +28,41 @@
   食堂菜谱 / 问卷调研（多题）/ 版权登记）、**离线二维码**（去掉外网接口）、**本地规则 AI 摘要与自动分类**、
   **古诗词飞花令 / 文本处理 / 图片加水印**四件新工具；配色统一为 v21.0「樱雾花漾」令牌并重排版面
 
+### v22.3 更新 · 全站发帖 / 回帖入口全覆盖（逐页查证 76 个路由 · 补齐 24 个顶层页讨论区 · 互动教研登录引导）
+
+> 用户追问「各个网页能否发帖回帖 请查证」。用无头浏览器逐页打开全站 **76 个路由**做双通道审计
+> （访客态 + 管理员登录态），查出 26 个页面缺发帖入口，全部补齐并跑通发帖→回帖闭环。
+
+**一、逐页查证结果（修复前 → 修复后）**
+
+| 页面类型 | 数量 | 入口形式 | 修复前 | 修复后 |
+| --- | --- | --- | --- | --- |
+| 原生论坛 | 4 | nhj（`cm-new`）/ WorkBuddy 社区 / 光影社区（`mh-new`）/ 互动教研（`sf-new`） | 3 个有按钮，互动教研访客态无按钮 | 访客可见入口，登录后可发帖；互动教研未登录显示「登录后发起讨论」 |
+| 顶层页讨论区 | 34 | 页头入口条「发起话题」+ 页尾话题列表（复用 nhj 详情弹窗：回帖 / 楼中楼 / 点赞 / 最佳答案） | 10 个 | **34 个**（补齐 24 个） |
+| 工作区子页 | 38 | 经所属工作区的讨论区（`HUB_OF` 归并），与 nhj 共用 `social` 数据 | 38 个 | 38 个 |
+
+- 双通道审计：访客有可见入口 **76/76**，登录后可发帖 **76/76**，缺入口 **0**；仅「互动教研」需登录发帖（访客可回帖，与权限矩阵一致）
+- 闭环实测 41/41 通过：`#/overview`、`#/ai`、`#/classrank`、`#/search`、`#/help` 五页讨论区「发起话题 → 自动打开详情 → 回帖 → 列表回显」，
+  帖子带 `zone` 落库 `social/post_*`、回帖落库 `social/cmt_*`；`#/forum` 互动教研「发起讨论 → 发帖 → 回帖」；
+  `#/community` nhj 社区「发帖 → 回帖」；`#/mediahub` 光影社区「分享影音 → 评论」
+
+**二、代码改动**
+
+- `js/discuss.js`：`ZONES` 由 10 个扩到 **34 个**（新增 `impact / evidence / roles / teacherspace / leaderdesk / familyzone /
+  visitorguide / ai / notices / lessonai / subjecttools / classrank / stuexpo / canteen / survey / copyright /
+  modqueue / trust / apidocs / govconfig / search / me / todos / multimedia`）；包装函数改为可重复执行
+  （`__dzWrapped` 标记 + `DOMContentLoaded` / 0ms / 300ms 补挂），修掉 `discuss.js` 先于 `net-plus.js` 加载时
+  `search / me / todos` 后注册视图漏挂讨论区的问题；入口条状态文案按身份如实显示
+  （未登录「登录后可发帖回帖」，登录后「能发帖 · 能回帖」）
+- `js/net.js`：`#/forum` 未登录时在「访客可回帖」徽章旁新增「登录后发起讨论」按钮（`data-act="net-login"`）
+- `js/views-help.js`：`hpForumCoverage()` 改为按全站路由逐条统计（导航 + 38 子页 + 搜索/我的/待办/多媒体/互动教研），
+  帮助中心「数据服务自检」卡显示「合计覆盖 76/76 页，无遗漏」
+- 巡检脚本：`_shots/audit_discuss.py`（访客 + 登录双通道逐页审计）、`_shots/qa_discuss_loop.py`（登录态真实发帖回帖闭环）
+- `tests/test_v22.py`：**110 / 110 通过**（新增 6 项静态 + 4 项运行回归：34 个 ZONES、包装可重复、入口条文案、
+  互动教研登录引导、覆盖率口径、讨论区 zone/回帖落库）
+- `公网访问.py`：识别 Tunnelmole 官方服务重启（日志出现「The Tunnelmole Service has restarted / need to reconnect /
+  No matching tunnelmole domain」）后立即结束当前隧道进程并自动重连，拿到新地址后打印「公网地址已更新」、写回 `data/公网地址.txt` 与剪贴板（当前公网地址：`https://dsbt2y-ip-111-202-248-77.tunnelmole.net`）
+
 ### v22.2 修复 · 公网地址打不开的根因修复 + 全站巡检（Tunnelmole 通道 · 旧帖写回 400 · 手机端溢出 · 数据体检）
 
 > 用户反馈「公网地址打开不了」。排查结论：**不是代码坏了，而是免费隧道 localhost.run 每约 8–10 分钟就轮换地址 + 限速**，
@@ -38,7 +73,7 @@
 - `公网访问.py` 新增 `tmole` 通道（`npx -y tunnelmole <port>`，需 Node.js；Windows 上 npx 是脚本文件，已统一经系统命令解释器启动）；
   `auto` 顺序改为 **`tmole → lhr → pinggy → cloudflared`**，`--backend` 可选 `tmole / lhr / pinggy / cloudflared`
 - 实测：cloudflared quick tunnel 仍 429（IP 级限流），serveo / pyjam.as 不可用（前者超时、后者要公钥），
-  localhost.run 轮换太快（约 8 分钟换一次），**Tunnelmole 最稳**（当前公网地址：`https://crecx3-ip-111-202-248-77.tunnelmole.net`）
+  localhost.run 轮换太快（约 8 分钟换一次），**Tunnelmole 最稳**（当前公网地址：`https://dsbt2y-ip-111-202-248-77.tunnelmole.net`）
 - 服务端新增 `GET /api/public-url`（读 `data/公网地址.txt`）；前端侧栏底部新增「公网地址：xxx」一行（可点击 / 自动更新），
   本机打开 `http://127.0.0.1:5173` 就能随时看到最新公网链接，不用翻文件
 
@@ -476,7 +511,7 @@
 
 ### v16.6 旗舰版 · 全站论坛功能补齐（配色坊可发帖回帖 + 数据服务自检）
 
-- **逐页审计 44 个可访问页面**：3 个原生论坛（nhj / WorkBuddy 社区 / 光影社区）+ 10 个本页讨论区，覆盖全部 44 页；唯一遗漏的「配色坊」已补上
+- **逐页审计 44 个可访问页面**（v16.6 当时口径）：3 个原生论坛（nhj / WorkBuddy 社区 / 光影社区）+ 10 个本页讨论区，覆盖当时全部 44 页；唯一遗漏的「配色坊」已补上（v22.3 已扩至 76 个路由 76/76 全覆盖）
 - **配色坊讨论区**：页头新增「发起话题」按钮，页尾挂「配色坊 · 讨论区」话题列表——可发帖、点开话题回帖 / 楼中楼、点赞、表情回应、采纳最佳答案；话题带 `zone=colorlab`，与其余 9 个工作区共用 `social` 命名空间数据，一处发布、全站可见，并同时出现在 nhj 主论坛
 - **讨论区入口更直白**：入口条的「查看讨论」改为「查看 / 回帖」；话题列表底部明确提示可回帖、点赞
 - **帮助中心新增「讨论区与数据服务」自检卡**：现场读取 `/api/ping` 与 `/api/kv?ns=social`，显示服务模式、版本、话题数、回帖线程数、当前身份与发帖 / 回帖权限，以及全站讨论区覆盖数；「重新检测」可随时复测，服务是否正常一眼可见
