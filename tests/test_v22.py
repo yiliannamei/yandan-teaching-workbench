@@ -145,6 +145,15 @@ def main():
     check("server.py 支持反代真实 IP（CF-Connecting-IP / X-Forwarded-For）",
           "CF-Connecting-IP" in srv and "X-Forwarded-For" in srv and "def _client_ip" in srv)
     check("备份列表仅管理员可读", "仅管理员可查看备份列表" in srv)
+    # v22.1 AI 助教（重点打造）
+    aijs = read("js/views-ai.js")
+    homejs = read("js/views-home.js")
+    check("AI 助教断线自动重连 + 离线兜底页",
+          "function scheduleRetry" in aijs and "function aiOfflineHtml" in aijs and "ai-retry" in aijs)
+    check("AI 助教未登录可直接试问", "AI.prefill" in aijs and "未登录也能直接试问" in aijs)
+    check("AI 能力中心整合入口", "function aiCapStrip" in aijs and "toolbox?tool=ai" in aijs and "lessonai" in aijs)
+    check("首页新增 AI 助教入口条", "ai-home" in homejs and "home-ai-ask" in homejs)
+    check("v22.css 含 AI 助教样式", ".ai-home{" in v22css and ".ai-cap-grid{" in v22css)
 
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
@@ -330,6 +339,34 @@ def main():
         check("AI 候选分类选中「电脑技术专区」", st == 200 and r.get("label") == "电脑技术专区", str(r))
         st, r = call(base, "POST", "/ai/classify", {"text": "a"}, teacher)
         check("过短文本分类被拒 400", st == 400, str(r))
+
+        print("== 9b. AI 助教 · 小丹（重点打造）==")
+        st, r = call(base, "GET", "/ai/config")
+        check("AI 助教配置可读（免登录）", st == 200 and r.get("ok") and r.get("name") == "小丹", str(r)[:120])
+        check("校内知识库有条目", (r.get("kb") or {}).get("total", 0) > 0, str(r.get("kb")))
+        st, r = call(base, "GET", "/ai/qas?status=published&demo=1&limit=80")
+        check("已公开问答可读", st == 200 and r.get("ok") and isinstance(r.get("list"), list), st)
+        st, r = call(base, "GET", "/ai/stats")
+        check("AI 统计可读", st == 200 and r.get("ok") and "real" in r, st)
+        st, r = call(base, "POST", "/ai/ask", {"q": "孩子发烧要请假，需要怎么和老师说？", "as": "parent"})
+        gqa = (r.get("qa") or {}) if isinstance(r, dict) else {}
+        check("未登录访客可直接问 AI 助教",
+              st == 200 and r.get("ok") and r.get("guest") is True and bool(gqa.get("answer")), str(r)[:160])
+        check("访客回答带出处引用", len(gqa.get("cites") or []) >= 1, str(gqa.get("cites"))[:120])
+        st, r = call(base, "POST", "/ai/ask", {"q": "周四为什么没有书面作业？", "as": "parent"}, teacher)
+        tqa = (r.get("qa") or {}) if isinstance(r, dict) else {}
+        check("教师登录提问成功（进入审核）",
+              st == 200 and r.get("ok") and tqa.get("status") in ("pending", "escalated"), str(r)[:160])
+        tqid = tqa.get("id")
+        st, r = call(base, "POST", "/ai/ask", {"q": "短"}, teacher)
+        check("过短问题被拒 400", st == 400, st)
+        st, r = call(base, "POST", "/ai/preview", {"q": "课后服务到几点？"}, teacher)
+        check("教师试答台可用", st == 200 and r.get("ok") and bool(r.get("answer")), st)
+        st, r = call(base, "POST", "/ai/qas/%s/review" % tqid, {"op": "publish", "note": "测试发布"}, admin)
+        check("管理员审核发布 AI 回答", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/ai/qas?status=published&demo=1&limit=100")
+        ids = [x.get("id") for x in (r.get("list") or [])] if isinstance(r, dict) else []
+        check("审核后的回答出现在已公开问答", tqid in ids, str(ids)[:160])
 
         print("== 10. 既有能力回归 ==")
         st, r = call(base, "GET", "/campus", token=teacher)

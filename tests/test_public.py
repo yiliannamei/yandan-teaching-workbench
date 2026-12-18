@@ -77,6 +77,18 @@ def main():
     check("服务端版本 22.0", isinstance(ping, dict) and ping.get("version") == "22.0",
           ping.get("version") if isinstance(ping, dict) else ping)
 
+    # —— AI 助教（重点环节）：未登录访客也必须能问、能答、带出处 ——
+    st, aic = req(base, "/api/ai/config")
+    check("AI 助教配置可读（小丹）", st == 200 and isinstance(aic, dict) and aic.get("ok") is True
+          and aic.get("name") == "小丹", st)
+    st, aia = req(base, "/api/ai/ask", "POST", {"q": "课后服务到几点？有哪些内容？"})
+    ok_ai = (st == 200 and isinstance(aia, dict) and aia.get("ok") is True
+             and bool(str(aia.get("answer") or "").strip()))
+    check("未登录访客可向 AI 助教提问（200 + 有回答）", ok_ai, st)
+    check("访客提问被标记为访客且回答带出处",
+          isinstance(aia, dict) and aia.get("guest") is True and len(aia.get("cites") or []) >= 1,
+          len(aia.get("cites") or []) if isinstance(aia, dict) else "")
+
     st, lg = req(base, "/api/auth/login", "POST", {"name": "管理员", "pwd": code})
     check("管理员登录成功", st == 200 and isinstance(lg, dict) and lg.get("ok") is True, st)
     token = lg.get("token") if isinstance(lg, dict) else ""

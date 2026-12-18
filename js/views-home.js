@@ -183,6 +183,27 @@ Views.overview = () => {
     </div>`).join('')}</div>`
     : `<div class="card" style="margin-bottom:14px">${emptyBox('今天没有紧急事项', '可以先看看课表，或提前准备一节实验课')}</div>`;
 
+  /* v22.1：AI 助教 · 小丹 首页入口条（重点打造环节：打开首页就能直接问） */
+  const aiStrip = `<section class="ai-home" aria-label="AI 助教 · 小丹">
+    <div class="ai-home-l">
+      <span class="ai-home-ico">${icon('bulb')}</span>
+      <div>
+        <b>AI 助教 · 小丹 <span class="ai-home-tag">AI 生成 · 标注出处 · 老师审核</span></b>
+        <small>问校内日常（请假 / 放学 / 作业 / 课后服务），小丹查校内资料作答；教师可用 AI 备课讲评与五育评语。</small>
+        <div class="ai-home-chips">
+          <button type="button" class="ai-chip" data-act="home-ai-ask" data-q="孩子发烧要请假，需要怎么和老师说？">孩子发烧怎么请假？</button>
+          <button type="button" class="ai-chip" data-act="home-ai-ask" data-q="课后服务到几点？有哪些内容？">课后服务到几点？</button>
+          <button type="button" class="ai-chip" data-act="home-ai-ask" data-q="周四为什么没有书面作业？">周四为什么没书面作业？</button>
+        </div>
+      </div>
+    </div>
+    <div class="ai-home-r">
+      <button type="button" class="btn primary" data-act="route" data-route="ai">${icon('bulb')}问小丹</button>
+      <button type="button" class="btn ghost" data-act="route" data-route="lessonai">AI 备课讲评</button>
+      <button type="button" class="btn ghost" data-act="route" data-route="toolbox?tool=comment">五育评语</button>
+    </div>
+  </section>`;
+
   return `
   <div class="page-head">
     <div>
@@ -196,6 +217,8 @@ Views.overview = () => {
   </div>
 
   ${idnStrip}
+
+  ${aiStrip}
 
   <section class="hero-welcome" aria-label="今日工作概览">
     <div class="hw-top">

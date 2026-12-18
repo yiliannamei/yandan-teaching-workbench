@@ -6843,25 +6843,32 @@ def h_ai_stats(me):
 
 
 def h_ai_ask(body, me):
-    if not me:
-        return {"ok": False, "error": "请先登录后再向 AI 助教提问", "needLogin": True}, 403
+    """AI 助教提问：登录用户按账号限流（每分钟 AI_LIMIT_PER_MIN 次）；未登录访客也可直接试问
+    （按来源 IP 限流，每分钟最多 5 次，记录标记为「访客」），保证打开页面就能用。"""
     q = re.sub(r"\s+", " ", str(body.get("q") or "")).strip()[:300]
     if len(q) < 4:
         return {"ok": False, "error": "问题太短了，请把情况说清楚一点（至少 4 个字，最多 300 字）"}, 400
     hit = _bad_word(q)
     if hit:
         return {"ok": False, "error": "问题包含不友善用语「%s」，请修改后再提问" % hit}, 400
-    if not _rate_ok(me["name"], "ai_ask", AI_LIMIT_PER_MIN):
-        return {"ok": False, "error": "提问太频繁了，请稍后再试（每分钟最多 %d 次）" % AI_LIMIT_PER_MIN}, 429
+    if me:
+        who = me["name"]
+        if not _rate_ok(who, "ai_ask", AI_LIMIT_PER_MIN):
+            return {"ok": False, "error": "提问太频繁了，请稍后再试（每分钟最多 %d 次）" % AI_LIMIT_PER_MIN}, 429
+    else:
+        who = "访客"
+        _ip = getattr(_TLS, "ip", "") or "?"
+        if not _rate_ok("ip:" + _ip, "ai_ask", 5):
+            return {"ok": False, "error": "访客提问太频繁了，请稍后再试（每分钟最多 5 次）；登录后每分钟可问 %d 次" % AI_LIMIT_PER_MIN}, 429
     as_ = str(body.get("as") or "parent").strip().lower()
-    if role_of(me) in ("teacher", "admin"):
+    if me and role_of(me) in ("teacher", "admin"):
         as_ = "teacher"
     elif as_ not in ("parent", "student"):
         as_ = "parent"
     res = _ai_generate(q)
     qid = uid("qa")
     rec = {
-        "id": qid, "q": q, "as": as_, "asker": me["name"], "askRole": role_of(me),
+        "id": qid, "q": q, "as": as_, "asker": who, "askRole": role_of(me) if me else "guest",
         "at": now_iso(), "status": "escalated" if res.get("escalated") else "pending",
         "answer": res.get("answer") or "", "cites": res.get("cites") or [],
         "confidence": res.get("confidence") or 0, "escalated": bool(res.get("escalated")),
@@ -6875,7 +6882,7 @@ def h_ai_ask(body, me):
         c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('ai',?,?,?,?) "
                   "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
                   "by_name=excluded.by_name",
-                  ("qa_" + qid, json.dumps(rec, ensure_ascii=False), now_iso(), me["name"]))
+                  ("qa_" + qid, json.dumps(rec, ensure_ascii=False), now_iso(), who))
         if rec["escalated"]:
             _ai_audit(c, me, "ai_escalate_auto", "AI 提问 · 自动转人工", qid, q,
                       "待审核", "转人工",
@@ -6887,8 +6894,9 @@ def h_ai_ask(body, me):
     out = _ai_view(rec, reviewer=False, owner=True)
     out["needReview"] = True
     out["publishNote"] = "答案会先进入教师审核台，审核通过后才会公开到「已公开问答」。"
+    out["guest"] = not bool(me)
     return {"ok": True, "ai": True, "qa": out, "answer": rec["answer"], "cites": rec["cites"],
-            "escalated": rec["escalated"]}, 200
+            "escalated": rec["escalated"], "guest": not bool(me)}, 200
 
 
 def h_ai_preview(body, me):

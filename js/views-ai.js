@@ -72,10 +72,16 @@
       Net.req('ai/stats')
     ]).then(function(res){
       var c = res[0], l = res[1], s = res[2];
-      if(c && c.ok){ AI.cfg = c; AI.err = ''; } else { AI.err = (c && c.error) || 'AI 助教配置读取失败'; }
+      /* 网络失败 / 5xx / 404 一律按「暂时连不上」处理，进入自动重连（不再直接甩错误页） */
+      var down = [c, l, s].some(function(x){
+        return !x || x.__status === 0 || x.__status >= 500 || x.__status === 404;
+      });
+      if(down) throw new Error('network');
+      if(c && c.ok){ AI.cfg = c; AI.cfgErr = ''; } else { AI.cfgErr = (c && c.error) || 'AI 助教配置读取失败'; }
       if(l && l.ok) AI.list = l.list || [];
       if(s && s.ok) AI.stats = s;
-      AI.loaded = true;
+      AI.loaded = true; AI.err = '';
+      if(AI.timer){ clearTimeout(AI.timer); AI.timer = null; }
       if(AI.cfg && AI.cfg.canReview){
         return Net.req('ai/qas?status=all&demo=1&limit=100').then(function(r){
           if(r && r.ok){ AI.all = r.list || []; } else { AI.all = []; }
@@ -87,9 +93,19 @@
       if(window.App && /^(ai|impact)$/.test(App.route)) App.render();
     }, function(){
       AI.loading = null; AI.err = '连不上服务器，请稍后再试';
+      scheduleRetry();
       if(window.App && /^(ai|impact)$/.test(App.route)) App.render();
     });
     return AI.loading;
+  }
+  /* 连不上时每 5 秒自动重连一次；恢复后自动刷新页面 */
+  function scheduleRetry(){
+    if(!serverMode()) return;
+    if(AI.timer) clearTimeout(AI.timer);
+    AI.timer = setTimeout(function(){
+      AI.timer = null;
+      if(serverMode() && (!AI.loaded || AI.err)){ AI.loading = null; loadAll(true); }
+    }, 5000);
   }
   function ensureAI(){ if(serverMode() && !AI.loaded && !AI.loading) loadAll(); }
 
@@ -206,20 +222,21 @@
     var cfg = AI.cfg || {};
     var m = me();
     var welcome = cfg.welcome || '有关于学校日常的问题，可以先问小丹；每条回答都会标注校内出处，并由老师审核后公开。';
-    var disabled = serverMode() && !m;
+    var isStaff = !!(m && (m.role === 'teacher' || m.role === 'admin'));
+    var picker = isStaff
+      ? '<span class="ai-as-fix">' + ICO('doc') + '当前身份：教师（回答同样进入审核台）</span>'
+      : '<select id="ai-as" class="ai-sel" aria-label="提问身份"><option value="parent">我是家长</option><option value="student">我是学生</option></select>';
     var askCard = '<section class="card ai-ask-card">'
       + '<div class="ai-ask-h"><span class="ai-badge">' + ICO('star') + 'AI 生成 · 标注出处 · 教师审核</span>'
       + '<span class="ai-pill ok">' + ICO('shield') + '数据不出校</span></div>'
       + '<label class="ai-lb" for="ai-q">把问题说清楚一点，小丹会去校内通知、常见问题、教研话题和作息表里找依据</label>'
-      + '<textarea id="ai-q" class="ai-ta" maxlength="300" rows="3" placeholder="例如：孩子发烧要请假，需要怎么和老师说？"></textarea>'
+      + '<textarea id="ai-q" class="ai-ta" maxlength="300" rows="3" placeholder="例如：孩子发烧要请假，需要怎么和老师说？">' + esc2(AI.prefill || '') + '</textarea>'
       + '<div class="ai-ask-row">'
-      +   (disabled
-            ? '<span class="ai-tip">' + ICO('users') + '登录后即可提问（家长 / 学生 / 教师都可以问）</span><button type="button" class="btn primary" data-act="net-login">登录后提问</button>'
-            : (m && (m.role === 'teacher' || m.role === 'admin')
-                ? '<span class="ai-as-fix">' + ICO('doc') + '当前身份：教师（回答同样进入审核台）</span>'
-                : '<select id="ai-as" class="ai-sel" aria-label="提问身份"><option value="parent">我是家长</option><option value="student">我是学生</option></select>')
-            + '<button type="button" class="btn primary" id="ai-ask-btn" data-act="ai-ask">' + ICO('bulb') + '问小丹</button>')
+      +   picker
+      +   '<button type="button" class="btn primary" id="ai-ask-btn" data-act="ai-ask">' + ICO('bulb') + '问小丹</button>'
+      +   (m ? '' : '<button type="button" class="btn ghost sm" data-act="net-login">登录（可选）</button>')
       + '</div>'
+      + (m ? '' : '<div class="ai-tip" style="margin-top:8px">' + ICO('users') + '未登录也能直接试问（每分钟 5 次，记录标记为「访客」）；登录后可转人工、反馈，提问会记到你名下。</div>')
       + '<div class="ai-samples"><span>试试这样问：</span>' + (cfg.samples || []).map(function(s){
           return '<button type="button" class="ai-chip" data-act="ai-sample" data-q="' + esc2(s) + '">' + esc2(s) + '</button>';
         }).join('') + '</div>'
@@ -251,6 +268,7 @@
         + ansCard(AI.last, { owner: true, publishNote: AI.last.publishNote || '' }) + '</div>';
     }
 
+    AI.prefill = '';
     return '<div class="ai-ask-grid">' + '<div>' + last + askCard + '</div>' + side + '</div>';
   }
 
@@ -391,28 +409,81 @@
   }
 
   /* ---------------- Views.ai ---------------- */
+  /* 能力中心：把 AI 助教与 v19/v21 的 AI 能力串成一条线（整合入口） */
+  function aiCapStrip(){
+    var caps = [
+      ['lessonai', 'AI 备课讲评', '错题表 → 讲评提纲 + 分层练习，教师终审入库', 'edit'],
+      ['toolbox?tool=comment', '五育评语', '德智体美劳 30 个观察标签 → 个性化评语草稿', 'doc'],
+      ['toolbox?tool=ai', 'AI 摘要分类', '本地规则摘要 + 12 类自动分类，离线可用', 'bulb'],
+      ['toolbox?tool=feihua', '古诗词飞花令', '88 首 366 句，人机对句', 'star']
+    ];
+    return '<div class="ai-sec-h">' + ICO('star') + 'AI 能力中心 <i>同一套本地引擎 · 数据不出校</i></div>'
+      + '<div class="ai-cap-grid">' + caps.map(function(c){
+          return '<button type="button" class="card ai-cap" data-act="route" data-route="' + c[0] + '">'
+            + '<b>' + ICO(c[3]) + esc2(c[1]) + '</b><span>' + esc2(c[2]) + '</span></button>';
+        }).join('') + '</div>';
+  }
+  function aiAskCardOffline(cfg, samples){
+    return '<section class="card ai-ask-card"><div class="ai-ask-h"><span class="ai-badge">' + ICO('star') + 'AI 生成 · 标注出处 · 教师审核</span><span class="ai-pill ok">' + ICO('shield') + '数据不出校</span></div>'
+      + '<label class="ai-lb" for="ai-q">试着问一个校内日常问题（本地离线知识可直接作答）</label>'
+      + '<textarea id="ai-q" class="ai-ta" maxlength="300" rows="3" placeholder="例如：课后服务到几点？一年级能参加吗？">' + esc2(AI.prefill || '') + '</textarea>'
+      + '<div class="ai-ask-row"><button type="button" class="btn primary" id="ai-ask-btn" data-act="ai-ask">' + ICO('bulb') + '问小丹</button></div>'
+      + '<div class="ai-samples"><span>试试这样问：</span>' + samples.map(function(q){
+          return '<button type="button" class="ai-chip" data-act="ai-sample" data-q="' + esc2(q) + '">' + esc2(q) + '</button>';
+        }).join('') + '</div>'
+      + '<div class="ai-rule">' + ICO('shield') + '<span>' + esc2(cfg.dataPolicy || 'AI 回答仅基于校内公开资料，标注出处并由老师审核后公开；涉及学生隐私与安全的问题转人工。') + '</span></div>'
+      + '</section>';
+  }
+  function aiOfflineHtml(kind){
+    var cfg = AI.cfg || {};
+    var banner;
+    if(kind === 'single'){
+      banner = '<div class="ai-banner">' + ICO('cloud') + '<div><b>离线演示模式</b><span>当前是单文件 / 本地模式：只内置 6 条示例知识。启动服务器（server.py）后，小丹会检索校内通知、常见问题、教研话题与作息表，并由老师审核后公开。</span></div></div>';
+    } else {
+      banner = '<div class="ai-banner ai-banner-warn">' + ICO('cloud') + '<div><b>正在重新连接校内服务…</b><span>暂时连不上服务器（' + esc2(AI.err || '网络波动') + '）。小丹已切换为本地离线知识，每 5 秒自动重连；恢复后自动加载校内知识库，也可以直接问，不会卡住。</span></div>'
+        + '<button type="button" class="btn sm primary" data-act="ai-retry">立即重试</button></div>';
+    }
+    var samples = (cfg.samples && cfg.samples.length ? cfg.samples : LOCAL_FAQ.map(function(f){ return f.q; }));
+    var last = '';
+    if(AI.localLast){
+      last = '<div class="ai-last"><div class="ai-sec-h">' + ICO('bulb') + '小丹的回答（本地离线知识）</div>' + ansCard(AI.localLast, { owner: false }) + '</div>';
+    } else if(AI.last){
+      last = '<div class="ai-last"><div class="ai-sec-h">' + ICO('bulb') + '刚刚的回答</div>' + ansCard(AI.last, { owner: true }) + '</div>';
+    }
+    var html = '<div class="idn-page ai-page">'
+      + hero('AI ASSISTANT · 校内 AI 助教', 'AI 助教 · 小丹',
+          '用校内公开资料回答家长、学生和老师的日常问题：每条回答带出处、标注「AI 生成」、先由老师审核再公开；拿不准或涉及学生安全的问题直接转人工。',
+          '<button type="button" class="btn primary" data-act="route" data-route="ai">' + ICO('bulb') + 'AI 助教首页</button>'
+          + '<button type="button" class="btn ghost" data-act="route" data-route="community">返回 nhj 论坛</button>',
+          '<div class="idn-hero-side gov-side"><div class="gov-side-n"><b>6</b><span>本地示例知识</span></div><div class="gov-side-n"><b>0</b><span>数据出校</span></div></div>')
+      + banner
+      + last
+      + '<div class="ai-ask-grid"><div>' + aiAskCardOffline(cfg, samples) + '</div><aside class="ai-side">'
+      +   '<div class="card ai-steps"><h4>' + ICO('loop') + '小丹怎么回答</h4><ol>'
+      +     '<li><b>你提问</b><span>家长 / 学生 / 老师都能问</span></li>'
+      +     '<li><b>查校内资料</b><span>通知、常见问题、教研话题、作息表</span></li>'
+      +     '<li><b>带出处作答</b><span>只引用资料原文，找不到就说不知道并转人工</span></li>'
+      +     '<li><b>老师审核公开</b><span>可修改、驳回或转人工，动作写入治理日志</span></li>'
+      +   '</ol></div>'
+      +   '<div class="card ai-steps"><h4>' + ICO('shield') + '数据与模型</h4>'
+      +     '<div class="ai-kv"><span>运行模式</span><b>本地检索增强 · 数据不出校</b></div>'
+      +     '<div class="ai-kv"><span>当前模型</span><b>本地规则（离线可用）</b></div>'
+      +     '<div class="ai-kv"><span>外部接口</span><b>未配置（无需配置即可用）</b></div>'
+      +     '<div class="ai-kv"><span>人工审核</span><b>强制开启</b></div>'
+      +     '<p class="ai-note">' + esc2(cfg.dataPolicy || '') + '</p></div>'
+      + '</aside></div>'
+      + aiCapStrip()
+      + '</div>';
+    AI.prefill = '';
+    return html;
+  }
+
   Views.ai = function(){
     var cfg = AI.cfg || {};
-    if(!serverMode()){
-      /* 单文件离线演示：不连服务器，用内置 6 条知识演示完整交互 */
-      var offline = '<div class="ai-banner">' + ICO('cloud') + '<div><b>离线演示模式</b><span>当前是单文件 / 本地模式：只内置 6 条示例知识。启动服务器（server.py）后，小丹会检索校内通知、常见问题、教研话题与作息表，并由老师审核后公开。</span></div></div>';
-      return '<div class="idn-page ai-page">'
-        + hero('AI ASSISTANT · 校内 AI 助教', 'AI 助教 · 小丹', '用校内公开资料回答家长、学生和老师的日常问题：每条回答带出处、标注「AI 生成」、先由老师审核再公开；拿不准或涉及学生安全的问题直接转人工。', '<button type="button" class="btn ghost" data-act="route" data-route="community">返回 nhj 论坛</button>', '<div class="idn-hero-side gov-side"><div class="gov-side-n"><b>6</b><span>离线示例知识</span></div><div class="gov-side-n"><b>0</b><span>数据出校</span></div></div>')
-        + offline
-        + (AI.localLast ? '<div class="ai-last"><div class="ai-sec-h">' + ICO('bulb') + '小丹的回答</div>' + ansCard(AI.localLast, { owner: false }) + '</div>' : '')
-        + '<section class="card ai-ask-card"><div class="ai-ask-h"><span class="ai-badge">' + ICO('star') + 'AI 生成 · 标注出处 · 教师审核</span></div>'
-        + '<label class="ai-lb" for="ai-q">试着问一个校内日常问题</label>'
-        + '<textarea id="ai-q" class="ai-ta" maxlength="300" rows="3" placeholder="例如：课后服务到几点？一年级能参加吗？"></textarea>'
-        + '<div class="ai-ask-row"><button type="button" class="btn primary" id="ai-ask-btn" data-act="ai-ask">' + ICO('bulb') + '问小丹</button></div>'
-        + '<div class="ai-samples"><span>试试这样问：</span>' + LOCAL_FAQ.map(function(f){
-            return '<button type="button" class="ai-chip" data-act="ai-sample" data-q="' + esc2(f.q) + '">' + esc2(f.q) + '</button>';
-          }).join('') + '</div>'
-        + '<div class="ai-rule">' + ICO('shield') + '<span>' + esc2(cfg.dataPolicy || 'AI 回答仅基于校内公开资料，标注出处并由老师审核后公开；涉及学生隐私与安全的问题转人工。') + '</span></div>'
-        + '</section></div>';
-    }
+    if(!serverMode()) return aiOfflineHtml('single');
     ensureAI();
     if(!AI.loaded && !AI.err) return skel('AI 助教 · 小丹');
-    if(AI.err) return '<div class="idn-page ai-page">' + hero('AI ASSISTANT · 校内 AI 助教', 'AI 助教 · 小丹', '连不上校内服务，请检查网络或稍后再试。', '') + emptyBox('cloud', '暂时连不上服务器', AI.err) + '</div>';
+    if(AI.err) return aiOfflineHtml('reconnect');
 
     var stats = AI.stats || {};
     var real = stats.real || {};
@@ -436,6 +507,7 @@
           + '<button type="button" class="btn ghost" data-act="route" data-route="modqueue">治理日志</button>', side)
       + tabsBar()
       + '<div class="gov-body ai-body" role="tabpanel">' + body + '</div>'
+      + aiCapStrip()
       + '<div class="card gov-note">' + ICO('shield') + '<div><b>AI 使用口径</b><span>知识库只取校内公开内容（通知、常见问题、教研话题、作息表）；系统默认不出校，不向校外发送任何数据；回答标注「AI 生成」与出处，先由教师审核后公开；敏感问题与未命中的问题直接转人工并通知老师；审核与转人工动作写入治理日志，只增不改。' + (cfg.canReview && me() ? ' 你当前是审核人（' + esc2(me().name) + '），可进入「教师审核台」。' : '') + '</span></div></div>'
       + '</div>';
   };
@@ -566,14 +638,9 @@
     if(!ta) return;
     var q = String(ta.value || '').trim();
     if(q.length < 4){ toast('问题太短了，请把情况说清楚一点（至少 4 个字）'); ta.focus(); return; }
-    if(!serverMode()){
+    if(!serverMode() || AI.err){
       AI.localLast = localAnswer(q);
       App.render();
-      return;
-    }
-    if(!me()){
-      toast('请先登录后再提问');
-      if(Actions['net-login']) Actions['net-login']();
       return;
     }
     var asEl = document.getElementById('ai-as');
@@ -582,15 +649,24 @@
     if(btn){ btn.disabled = true; btn.textContent = '小丹正在查阅校内资料…'; }
     Net.req('ai/ask', { method: 'POST', body: { q: q, as: as } }).then(function(d){
       if(!d.ok){
+        /* 断网 / 网关错误：直接用本地离线知识兜底，不甩「失去服务器」 */
+        if(!d.__status || d.__status >= 500 || d.__status === 404){
+          AI.localLast = localAnswer(q);
+          toast('暂时连不上服务器，先用本地离线知识回答');
+          App.render();
+          return;
+        }
         toast(d.error || '提问失败');
         if(btn){ btn.disabled = false; btn.textContent = '问小丹'; }
         if(d.needLogin && Actions['net-login']) Actions['net-login']();
         return;
       }
+      AI.localLast = null;
       AI.last = d.qa || null;
       AI.tab = 'ask';
       App.render();
       if(AI.last && AI.last.escalated) toast('这个问题小丹转给老师了，请留意回复');
+      if(d.guest) toast('已生成回答（访客提问，老师审核后公开）；登录后可转人工与反馈');
       loadAll(true);
     }, function(){
       toast('网络异常，请稍后再试');
@@ -650,5 +726,20 @@
   };
 
   Actions['impact-print'] = function(){ try{ window.print(); }catch(e){} };
+
+  /* 断线重连：立即重试 */
+  Actions['ai-retry'] = function(){
+    AI.err = ''; AI.loaded = false; AI.loading = null;
+    if(AI.timer){ clearTimeout(AI.timer); AI.timer = null; }
+    App.render();
+    loadAll(true);
+    toast('正在重新连接校内服务…');
+  };
+  /* 首页 AI 卡片快捷提问：带问题跳到 AI 助教并自动填入 */
+  Actions['home-ai-ask'] = function(ds){
+    AI.prefill = ds.q || '';
+    if(AI.tab !== 'ask') AI.tab = 'ask';
+    App.go('ai');
+  };
 
 })();

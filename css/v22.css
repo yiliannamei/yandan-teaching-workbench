@@ -412,3 +412,36 @@ html[data-theme="dark"] .v22-bar{background:#33272E}
 @media (prefers-reduced-motion:reduce){
   .nav-item:hover,.card:hover,.v22-excard:hover,.adm-tab:hover,.hub-tab:hover{transform:none}
 }
+
+/* ---------- 10. AI 助教 · 小丹（v22.1 重点打造：首页入口 + 能力中心 + 断线兜底） ---------- */
+.ai-home{display:flex;align-items:center;justify-content:space-between;gap:18px;flex-wrap:wrap;
+  margin:0 0 18px;padding:16px 18px;border-radius:20px;border:1px solid var(--ai-line,#95C9D6);
+  background:linear-gradient(135deg,#F0FAFC 0%,#FDF3F8 55%,#FFF7FA 100%);
+  box-shadow:0 8px 24px rgba(23,98,119,.08)}
+.ai-home-l{display:flex;align-items:flex-start;gap:13px;min-width:260px;flex:1 1 420px}
+.ai-home-ico{display:grid;place-items:center;width:44px;height:44px;flex:0 0 44px;border-radius:14px;
+  background:linear-gradient(150deg,var(--ai,#176277),#2A8FA8);color:#fff;box-shadow:0 6px 16px rgba(23,98,119,.28)}
+.ai-home-ico svg{width:22px;height:22px}
+.ai-home-l b{display:block;font-size:15.5px;color:var(--ink,#3A2A33);letter-spacing:.2px}
+.ai-home-tag{display:inline-block;margin-left:6px;padding:1px 9px;border-radius:999px;font-size:11px;font-weight:600;
+  color:var(--ai-deep,#0E4757);background:var(--ai-soft,#DDF3F6);border:1px solid var(--ai-line,#95C9D6);vertical-align:2px}
+.ai-home-l small{display:block;margin:3px 0 8px;color:var(--ink2,#6B5563);font-size:12.5px;line-height:1.6}
+.ai-home-chips{display:flex;flex-wrap:wrap;gap:6px}
+.ai-home-r{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ai-banner-warn{border-color:#F0D9A8;background:linear-gradient(135deg,#FFF9EA,#FFF4F8)}
+.ai-banner-warn svg{color:#B07A10}
+.ai-cap-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:0 0 16px}
+.ai-cap{display:flex;flex-direction:column;align-items:flex-start;gap:4px;text-align:left;cursor:pointer;
+  padding:13px 14px;border-radius:16px;border:1px solid var(--line,#F2D9E4);background:var(--card,#fff);
+  transition:transform .18s ease,box-shadow .18s ease}
+.ai-cap:hover{transform:translateY(-2px);box-shadow:0 10px 22px rgba(184,69,112,.12)}
+.ai-cap b{display:flex;align-items:center;gap:6px;font-size:13.5px;color:var(--ink,#3A2A33)}
+.ai-cap b svg{width:16px;height:16px;color:var(--ai,#176277)}
+.ai-cap span{font-size:11.5px;line-height:1.55;color:var(--mute,#8A7684)}
+@media (max-width:960px){.ai-cap-grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:600px){.ai-cap-grid{grid-template-columns:1fr}.ai-home{padding:14px 14px}.ai-home-r{width:100%}}
+html[data-theme="dark"] .ai-home{background:linear-gradient(135deg,#1E2B31 0%,#2B2229 55%,#241C22 100%);border-color:#33505C;box-shadow:none}
+html[data-theme="dark"] .ai-banner-warn{background:linear-gradient(135deg,#332B1C,#2E242C);border-color:#5C4A26}
+html[data-theme="dark"] .ai-cap{background:var(--card);border-color:#3A2A33}
+.gov-note>svg{flex:0 0 auto;width:22px;height:22px;margin-top:1px;color:var(--ai,#176277)}
+.ai-home .ai-chip{font-size:12px}

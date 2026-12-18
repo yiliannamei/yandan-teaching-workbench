@@ -3,24 +3,30 @@
 """
 燕丹学校 · 教学工作台 v22.0 —— 公网访问一键脚本
 
-做三件事：
+做四件事：
   1. 确认本地服务在跑（没跑就自动开一个服务窗口）
-  2. 通过 SSH 隧道（localhost.run，免注册）或 cloudflared 把本机端口映射到公网
+  2. 通过 SSH 隧道（pinggy / localhost.run，均免注册）或 cloudflared 把本机端口映射到公网
   3. 打印公网 https 地址，写进 data/公网地址.txt，并复制到剪贴板
+  4. 隧道掉线或地址被轮换时，自动重连 / 自动更新地址（每 3 秒重试，失败自动换下一条通道）
 
 用法：
-    python 公网访问.py                 # 自动选择通道（优先 ssh 免下载）
+    python 公网访问.py                 # 自动选择通道（pinggy → localhost.run → cloudflared）
     python 公网访问.py --port 5173
-    python 公网访问.py --backend cloudflared
+    python 公网访问.py --backend pinggy       # 指定通道：pinggy / lhr / cloudflared
     python 公网访问.py --no-open       # 不自动打开浏览器
 停止：在本窗口按 Ctrl+C，公网地址立即失效。
+
+说明（免费通道的脾气）：
+  · pinggy：单条隧道约 60 分钟，到期自动重连换新地址；免费层偶尔有提示页。
+  · localhost.run：约 10 分钟轮换一次地址，免费层会限速；本脚本会自动跟随新地址。
+  · cloudflared：临时隧道，可能被 Cloudflare 限流（429）。
+  · 想要固定不变、不限速的地址：请看「公网访问说明.html」的方案 B（命名隧道）或方案 C（云服务器）。
 """
 import argparse
 import io
 import os
 import re
 import shutil
-import socket
 import subprocess
 import sys
 import threading
@@ -32,7 +38,18 @@ DATA = os.path.join(BASE, "data")
 IS_WIN = os.name == "nt"
 
 RE_LHR = re.compile(r"https://[a-z0-9]+\.app\.lhr\.life")
+RE_PINGGY = re.compile(r"https://[a-z0-9-]+\.(?:run\.pinggy-free\.link|free\.pinggy\.net|free\.pinggy\.link|pinggy\.link)")
 RE_CF = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+
+LABELS = {
+    "pinggy": "Pinggy 免注册通道",
+    "lhr": "localhost.run 免注册通道",
+    "cloudflared": "Cloudflare 临时通道",
+}
+
+BAD_HINTS = ("429", "provisioning failed", "permission denied", "connection refused",
+             "could not request", "failed to connect", "no such host", "timed out",
+             "remote port forwarding failed", "administratively prohibited", "kex_exchange_identification")
 
 
 def say(msg=""):
@@ -101,13 +118,13 @@ def find_cloudflared():
 
 
 def download_cloudflared():
-    """ssh 不可用时，尝试下载 cloudflared（约 56MB，仅一次）。"""
+    """cloudflared 不在本地时尝试下载（约 56MB，仅一次）。"""
     if not IS_WIN:
         return ""
     dst = os.path.join(BASE, "tools", "cloudflared.exe")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
-    say("  · 未找到 ssh，正在下载 cloudflared（约 56MB，只需一次）...")
+    say("  · 未找到 cloudflared，正在下载（约 56MB，只需一次）...")
     try:
         urllib.request.urlretrieve(url, dst)
         return dst if os.path.exists(dst) and os.path.getsize(dst) > 10 * 1024 * 1024 else ""
@@ -130,17 +147,27 @@ def copy_clip(text):
 
 
 def build_cmd(backend, port):
+    """返回 (启动命令, 地址匹配正则)；不可用时返回 (None, None)。"""
+    try:
+        os.makedirs(DATA, exist_ok=True)
+    except Exception:
+        pass
+    kh = os.path.join(DATA, "known_hosts")
     if backend == "lhr":
-        # known_hosts 放到 data/ 下，避免在项目根目录生成杂文件，也避免每次提示指纹
-        try:
-            os.makedirs(DATA, exist_ok=True)
-        except Exception:
-            pass
-        kh = os.path.join(DATA, "known_hosts")
+        if not shutil.which("ssh"):
+            return None, None
         return ["ssh", "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + kh,
                 "-o", "ConnectTimeout=12", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
                 "-o", "ExitOnForwardFailure=yes", "-R", "80:127.0.0.1:%d" % port,
                 "nokey@localhost.run"], RE_LHR
+    if backend == "pinggy":
+        if not shutil.which("ssh"):
+            return None, None
+        return ["ssh", "-4", "-p", "443",
+                "-o", "StrictHostKeyChecking=accept-new", "-o", "UserKnownHostsFile=" + kh,
+                "-o", "ConnectTimeout=12", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3",
+                "-o", "ExitOnForwardFailure=yes", "-R0:127.0.0.1:%d" % port,
+                "a.pinggy.io"], RE_PINGGY
     exe = find_cloudflared()
     if not exe:
         exe = download_cloudflared()
@@ -149,32 +176,122 @@ def build_cmd(backend, port):
     return [exe, "tunnel", "--url", "http://127.0.0.1:%d" % port, "--no-autoupdate"], RE_CF
 
 
-def announce(url, port):
-    say("")
-    say("  ============================================================")
-    say("     公网地址已就绪（别人用手机 / 电脑都能打开）")
-    say("")
-    say("        " + url)
-    say("")
-    say("     本机管理后台仍可打开：http://127.0.0.1:%d" % port)
-    say("     管理员登录：姓名「管理员」+ 口令见 data/admin_code.txt")
-    say("     把这个窗口最小化就行，不要关闭 —— 关掉后公网地址立即失效。")
-    say("  ============================================================")
-    say("")
+def write_addr(url):
     try:
         os.makedirs(DATA, exist_ok=True)
         with io.open(os.path.join(DATA, "公网地址.txt"), "w", encoding="utf-8") as f:
             f.write("%s\n%s\n" % (url, time.strftime("%Y-%m-%d %H:%M:%S")))
     except Exception:
         pass
+
+
+def announce(url, port, rotated=False):
+    say("")
+    if rotated:
+        say("  ============================================================")
+        say("     公网地址已更新（旧地址已失效，请把新地址发给别人）")
+        say("")
+        say("        " + url)
+        say("")
+        say("     本机管理后台仍可打开：http://127.0.0.1:%d" % port)
+        say("     这个窗口不要关闭 —— 关掉后公网地址立即失效。")
+        say("  ============================================================")
+        say("")
+    else:
+        say("  ============================================================")
+        say("     公网地址已就绪（别人用手机 / 电脑都能打开）")
+        say("")
+        say("        " + url)
+        say("")
+        say("     本机管理后台仍可打开：http://127.0.0.1:%d" % port)
+        say("     管理员登录：姓名「管理员」+ 口令见 data/admin_code.txt")
+        say("     AI 助教：未登录也能直接试问；页面右上角「登录」后可保存记录。")
+        say("     把这个窗口最小化就行，不要关闭 —— 关掉后公网地址立即失效。")
+        say("  ============================================================")
+        say("")
+    write_addr(url)
     copy_clip(url)
     say("  （地址已复制到剪贴板，并写入 data/公网地址.txt）")
+
+
+def spawn(cmd):
+    kwargs = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=BASE)
+    if IS_WIN:
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+    try:
+        return subprocess.Popen(cmd, **kwargs)
+    except Exception as e:
+        say("  隧道启动失败：%s" % e)
+        return None
+
+
+def monitor(proc, pat, state, no_open, port):
+    """读取隧道输出直到进程退出。返回 (本次是否拿到过地址, 失败线索)。"""
+    seen = {"ok": False, "why": ""}
+
+    def reader():
+        try:
+            for raw in iter(proc.stdout.readline, b""):
+                line = raw.decode("utf-8", "replace").rstrip("\r\n")
+                m = pat.search(line)
+                if m:
+                    u = m.group(0)
+                    if u != state["url"]:
+                        rotated = bool(state["url"])
+                        state["url"] = u
+                        seen["ok"] = True
+                        announce(u, port, rotated=rotated)
+                        if not no_open and not rotated:
+                            try:
+                                import webbrowser
+                                webbrowser.open(u)
+                            except Exception:
+                                pass
+                    continue
+                low = line.lower()
+                if any(k in low for k in BAD_HINTS):
+                    seen["why"] = line.strip()[:200]
+                if line.strip() and not line.startswith("="):
+                    say("  [隧道] " + line[:160])
+        except Exception:
+            pass
+
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+    try:
+        while proc.poll() is None:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+        except Exception:
+            pass
+        raise
+    finally:
+        t.join(timeout=2)
+        try:
+            if proc.poll() is None:
+                proc.terminate()
+        except Exception:
+            pass
+    return seen["ok"], seen["why"]
+
+
+def channel_order(backend):
+    if backend != "auto":
+        return [backend]
+    order = []
+    if shutil.which("ssh"):
+        order += ["pinggy", "lhr"]
+    order.append("cloudflared")
+    return order
 
 
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--port", type=int, default=0)
-    ap.add_argument("--backend", choices=["auto", "lhr", "cloudflared"], default="auto")
+    ap.add_argument("--backend", choices=["auto", "pinggy", "lhr", "cloudflared"], default="auto")
     ap.add_argument("--no-open", action="store_true")
     args = ap.parse_args()
 
@@ -188,92 +305,78 @@ def main():
     say("  燕丹学校 · 教学工作台 v22.0 —— 公网访问")
     say("  ------------------------------------------------------------")
     if not ensure_server(port):
-        input("  按回车键退出...")
-        return 1
-
-    backend = args.backend
-    if backend == "auto":
-        backend = "lhr" if shutil.which("ssh") else "cloudflared"
-    cmd, pat = build_cmd(backend, port)
-    if not cmd:
-        say("  没有可用的通道：既没有 ssh，也下载不到 cloudflared。")
-        say("  办法：Windows 设置 → 应用 → 可选功能 → 安装「OpenSSH 客户端」，然后重试。")
-        input("  按回车键退出...")
-        return 1
-
-    say("  · 正在建立公网隧道（%s，通常 5–15 秒）..." % ("SSH 免注册通道" if backend == "lhr" else "Cloudflare 临时通道"))
-    say("    隧道日志会持续输出；看到下面的方框出现公网地址即成功。")
-    say("")
-    kwargs = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=BASE)
-    if IS_WIN:
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    try:
-        proc = subprocess.Popen(cmd, **kwargs)
-    except Exception as e:
-        say("  隧道启动失败：%s" % e)
-        input("  按回车键退出...")
-        return 1
-
-    found = {"url": ""}
-    failed = {"why": ""}
-
-    def reader():
         try:
-            for raw in iter(proc.stdout.readline, b""):
-                line = raw.decode("utf-8", "replace").rstrip("\r\n")
-                if not found["url"]:
-                    m = pat.search(line)
-                    if m:
-                        found["url"] = m.group(0)
-                        announce(m.group(0), port)
-                        if not args.no_open:
-                            try:
-                                import webbrowser
-                                webbrowser.open(m.group(0))
-                            except Exception:
-                                pass
+            input("  按回车键退出...")
+        except Exception:
+            pass
+        return 1
+
+    order = channel_order(args.backend)
+    state = {"url": ""}
+    rounds_failed = 0
+
+    try:
+        while True:
+            any_ok = False
+            for backend in order:
+                quick_drops = 0
+                while True:
+                    cmd, pat = build_cmd(backend, port)
+                    if not cmd:
+                        if backend == "cloudflared":
+                            say("  · Cloudflare 通道不可用（未找到 cloudflared 且下载失败）")
+                        elif not shutil.which("ssh"):
+                            say("  · 未找到 ssh，跳过 %s" % LABELS.get(backend, backend))
+                        break
+                    say("  · 正在建立公网隧道（%s，通常 5–15 秒）..." % LABELS.get(backend, backend))
+                    say("    隧道日志会持续输出；看到下面的方框出现公网地址即成功。")
+                    t0 = time.time()
+                    proc = spawn(cmd)
+                    if not proc:
+                        break
+                    got, why = monitor(proc, pat, state, args.no_open, port)
+                    dur = time.time() - t0
+                    if got:
+                        any_ok = True
+                        rounds_failed = 0
+                        if dur < 8:
+                            quick_drops += 1
+                        else:
+                            quick_drops = 0
+                        if quick_drops >= 3:
+                            say("  · 该通道连上后很快又断开，换下一条通道 ...")
+                            break
+                        say("")
+                        say("  · 隧道已断开（%s）。3 秒后自动重连，稍等 ..." % LABELS.get(backend, backend))
+                        time.sleep(3)
                         continue
-                low = line.lower()
-                if any(k in low for k in ("429", "provisioning failed", "permission denied",
-                                          "connection refused", "could not request", "failed to connect",
-                                          "no such host", "timed out")):
-                    failed["why"] = line.strip()[:200]
-                if line.strip() and not line.startswith("="):
-                    say("  [隧道] " + line[:160])
-        except Exception:
-            pass
-
-    t = threading.Thread(target=reader, daemon=True)
-    t.start()
-    try:
-        while proc.poll() is None:
-            time.sleep(0.5)
-            if failed["why"] and not found["url"] and proc.poll() is not None:
+                    if why:
+                        say("  · %s 没连上：%s" % (LABELS.get(backend, backend), why))
+                    else:
+                        say("  · %s 已退出" % LABELS.get(backend, backend))
+                    break
+            if any_ok:
+                # 走到这里说明重连时该通道暂时不可用，换下一轮继续
+                continue
+            rounds_failed += 1
+            if rounds_failed >= 2:
+                say("")
+                say("  所有公网通道都没有建立成功。可以这样处理：")
+                say("   1) 换一个通道重试：python 公网访问.py --backend pinggy  （或 lhr / cloudflared）")
+                say("   2) 检查网络能否访问 a.pinggy.io / localhost.run / trycloudflare.com")
+                say("   3) 固定公网地址请用「公网访问说明.html」里的命名隧道或服务器部署方案")
+                say("   （本机 http://127.0.0.1:%d 不受影响，仍可正常使用）" % port)
                 break
-        t.join(timeout=2)
+            say("")
+            say("  · 本轮通道都没连上，5 秒后再试一次 ...")
+            time.sleep(5)
     except KeyboardInterrupt:
-        pass
-    finally:
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-        except Exception:
-            pass
+        say("")
+        say("  已停止公网隧道。重新运行本脚本会得到一个新的公网地址。")
 
-    if not found["url"]:
-        say("")
-        say("  隧道没有建立成功。")
-        if failed["why"]:
-            say("  原因线索：" + failed["why"])
-        say("  可以这样处理：")
-        say("   1) 换一个通道重试：python 公网访问.py --backend cloudflared")
-        say("   2) 检查网络能否访问 localhost.run / trycloudflare.com")
-        say("   3) 固定公网地址请用「公网访问说明.html」里的命名隧道或服务器部署方案")
-    else:
-        say("")
-        say("  公网隧道已断开。重新运行本脚本会得到一个新的公网地址。")
     try:
-        input("  按回车键退出...")
+        if sys.stdin and sys.stdin.isatty():
+            input("  按回车键退出...")
     except Exception:
         pass
     return 0
