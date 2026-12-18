@@ -394,6 +394,7 @@ html[data-theme="dark"] .v22-bar{background:#33272E}
 @media (max-width:960px){
   .main{padding:0 18px 88px}
   .tb15{margin:0 -18px 18px;padding:10px 18px}
+  .cm-tabs{margin-left:-18px;margin-right:-18px;padding-left:18px;padding-right:18px}
   .page-title{font-size:21px}
   .v22-podium{grid-template-columns:1fr}
   .v22-exgrid{grid-template-columns:1fr}
@@ -402,6 +403,7 @@ html[data-theme="dark"] .v22-bar{background:#33272E}
 @media (max-width:600px){
   .main{padding:0 13px 86px}
   .tb15{margin:0 -13px 14px;padding:10px 13px}
+  .cm-tabs{margin-left:-13px;margin-right:-13px;padding-left:13px;padding-right:13px}
   .card{padding:16px 15px;border-radius:18px}
   .page-title{font-size:19px}
   .v22-fh-score{margin-left:0}
@@ -445,3 +447,7 @@ html[data-theme="dark"] .ai-banner-warn{background:linear-gradient(135deg,#332B1
 html[data-theme="dark"] .ai-cap{background:var(--card);border-color:#3A2A33}
 .gov-note>svg{flex:0 0 auto;width:22px;height:22px;margin-top:1px;color:var(--ai,#176277)}
 .ai-home .ai-chip{font-size:12px}
+/* 11. 侧栏当前公网地址（v22.2） */
+.bs.pub-url{margin-top:4px;font-size:11px;line-height:1.5;overflow-wrap:anywhere;color:var(--mute,#8A7684)}
+.bs.pub-url a{color:var(--primary-d,#9E3560);text-decoration:none;font-weight:600}
+.bs.pub-url a:hover{text-decoration:underline}

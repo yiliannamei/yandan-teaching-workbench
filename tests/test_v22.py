@@ -154,6 +154,13 @@ def main():
     check("AI 能力中心整合入口", "function aiCapStrip" in aijs and "toolbox?tool=ai" in aijs and "lessonai" in aijs)
     check("首页新增 AI 助教入口条", "ai-home" in homejs and "home-ai-ask" in homejs)
     check("v22.css 含 AI 助教样式", ".ai-home{" in v22css and ".ai-cap-grid{" in v22css)
+    # v22.2 公网可用性修复
+    check("旧帖 pinned/essence 0/1 字段服务端归一化为布尔",
+          'if ns == "social" and k.startswith("post_") and isinstance(v_raw, dict):' in srv and 'v_raw[_f] = bool' in srv)
+    check("新增 /api/public-url 并在侧栏显示当前公网地址",
+          'p == "/public-url"' in srv and "def h_public_url" in srv and "pub-url" in appjs and "public-url" in appjs)
+    check("v22.css 修复手机端社区标签条溢出（cm-tabs 跟随主容器内边距）",
+          ".cm-tabs{margin-left:-13px" in v22css and ".cm-tabs{margin-left:-18px" in v22css)
 
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
@@ -367,6 +374,20 @@ def main():
         st, r = call(base, "GET", "/ai/qas?status=published&demo=1&limit=100")
         ids = [x.get("id") for x in (r.get("list") or [])] if isinstance(r, dict) else []
         check("审核后的回答出现在已公开问答", tqid in ids, str(ids)[:160])
+
+        print("== 9c. 公网可用性回归（v22.2）==")
+        st, r = call(base, "GET", "/public-url")
+        check("GET /api/public-url 可读（无公网地址时返回空串）",
+              st == 200 and r.get("ok") is True and "url" in r, str(r)[:120])
+        st, r = call(base, "POST", "/kv", {
+            "ns": "social", "k": "post_p_legacy_int",
+            "v": {"id": "p_legacy_int", "board": "edu", "author": "测试管理员",
+                  "at": "2026-12-15T10:00:00", "title": "旧帖整型状态回归", "body": "验证 pinned / essence 为 0/1 时可写回。",
+                  "pinned": 1, "essence": 0, "views": 1}}, admin)
+        check("旧示例帖 pinned/essence 为 0/1 时写回成功（不再 400）", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/kv?ns=social&k=post_p_legacy_int", token=admin)
+        pv = ((r.get("data") or {}).get("post_p_legacy_int") or {}) if isinstance(r, dict) else {}
+        check("写回后状态字段统一为布尔值", pv.get("pinned") is True and pv.get("essence") is False, str(pv)[:160])
 
         print("== 10. 既有能力回归 ==")
         st, r = call(base, "GET", "/campus", token=teacher)

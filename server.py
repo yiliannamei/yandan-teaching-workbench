@@ -940,6 +940,23 @@ def is_forum_admin(me):
 # ===============================================================
 # 业务处理
 # ===============================================================
+def h_public_url():
+    """v22.2：返回当前公网隧道地址（由 公网访问.py 写入 data/公网地址.txt，第一行地址、第二行时间）。"""
+    out = {"ok": True, "url": "", "at": ""}
+    try:
+        fp = os.path.join(DATA_DIR, "公网地址.txt")
+        if os.path.exists(fp):
+            with open(fp, "rb") as f:
+                lines = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()]
+            if lines and lines[0].startswith("http"):
+                out["url"] = lines[0][:200]
+            if len(lines) > 1:
+                out["at"] = lines[1][:40]
+    except Exception:
+        pass
+    return out
+
+
 def h_ping(q):
     with _DB_LOCK, conn() as c:
         u = c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
@@ -4037,6 +4054,8 @@ def dispatch(method, path, q, body, me, token):
     if method == "GET":
         if p == "/ping":
             return h_ping(q), 200
+        if p == "/public-url":
+            return h_public_url(), 200
         if p in ("/healthz", "/health"):
             h = health_snapshot()
             return {"ok": bool(h.get("ok")), "status": "ok" if h.get("ok") else "down",
@@ -8674,6 +8693,15 @@ def h_kv_set(body, me):
             bucket, limit = "appeal", 12
         if not _rate_ok(me["name"], bucket, limit):
             return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    # v22.2：兼容旧示例帖 —— pinned / essence / locked / deleted 早期存的是 0/1 整数，
+    # 统一归一化为布尔值再校验入库，避免「打开旧帖→浏览数+1」这类写回被 400 拒绝
+    if ns == "social" and k.startswith("post_") and isinstance(v_raw, dict):
+        for _f in ("pinned", "essence", "locked", "deleted"):
+            if _f in v_raw and not isinstance(v_raw[_f], bool):
+                _v = v_raw[_f]
+                if _v in (0, 1, "0", "1", "true", "false", "True", "False", None, ""):
+                    v_raw = dict(v_raw)
+                    v_raw[_f] = bool(_v) if _v not in (None, "", "0", "false", "False") else False
     v = json.dumps(v_raw, ensure_ascii=False)
     if len(v) > 200000:
         return {"ok": False, "error": "单条数据过大"}, 400

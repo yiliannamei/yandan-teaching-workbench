@@ -69,8 +69,8 @@
 <table>
   <tr><th>方案</th><th>公网地址</th><th>需要什么</th><th>适合</th></tr>
   <tr><td><b>A. 一键临时公网</b><br>双击 <code>公网访问.bat</code></td>
-      <td><code>https://xxxxxxxx.app.lhr.life</code> 或备用<br><code>https://xxxx.free.pinggy.net</code><br>掉线 / 轮换时自动更新</td>
-      <td>电脑能上网；Windows 自带 ssh（没有会自动下载 cloudflared）</td>
+      <td><code>https://xxxx.tunnelmole.net</code>（首选，会话内不换）<br>或 <code>https://xxxxxxxx.app.lhr.life</code><br>掉线 / 轮换时自动更新</td>
+      <td>电脑能上网；有 Node.js（npx）最稳，没有则用 Windows 自带 ssh，再没有会自动下载 cloudflared</td>
       <td>马上给同事 / 家长看、临时演示、公开试运行</td></tr>
   <tr><td><b>B. 固定域名</b><br>Cloudflare 命名隧道</td>
       <td><code>https://教学.你的域名.com</code><br>地址固定不变</td>
@@ -93,7 +93,7 @@
   <li>把这个地址发给老师 / 学生 / 家长：手机、平板、校外网络都能打开；<b>窗口不要关</b>，关掉公网地址立即失效。</li>
   <li>自检一遍：<code>python tests\test_public.py https://你的公网地址</code>，20 项全过即「首页可开、AI 助教可问、能登录、能发帖、能回帖、管理接口可用、测试贴能清理」。</li>
 </ol>
-<div class="tip"><b>通道顺序与自动重连</b>：脚本按 <code>localhost.run → Pinggy → Cloudflare</code> 依次尝试（都免注册）。localhost.run 打开即用、约 10 分钟换一次地址；pinggy 单条约 60 分钟，但免费层浏览器首次打开会有安全提示页（点 Continue 即可）；Cloudflare 偶发 429；<b>掉线后脚本每 3 秒自动重连，地址被轮换时自动打印并写入新地址</b>（<code>data/公网地址.txt</code> 和剪贴板同步更新），看到「公网地址已更新」把新地址转发出去即可，不用重启。也可手动指定通道：<code>python 公网访问.py --backend pinggy</code>（或 <code>lhr</code> / <code>cloudflared</code>）。</div>
+<div class="tip"><b>通道顺序与自动重连</b>：脚本按 <code>Tunnelmole → localhost.run → Pinggy → Cloudflare</code> 依次尝试（都免注册）。<b>Tunnelmole</b> 需要 Node.js（有 npx），打开即用无提示页、本次会话内地址不轮换，<b>最推荐</b>；localhost.run 免注册但约 8–10 分钟轮换一次地址、免费层限速；pinggy 约 60 分钟，免费层浏览器首次打开有安全提示页（点 Continue 即可）；Cloudflare 偶发 429。<b>掉线后脚本每 3 秒自动重连，地址变化时自动打印并写入新地址</b>（<code>data/公网地址.txt</code> 和剪贴板同步更新）。本机页面左侧栏底部也会显示「公网地址：…」（<code>GET /api/public-url</code>），随时可复制转发。也可手动指定通道：<code>python 公网访问.py --backend tmole</code>（或 <code>lhr</code> / <code>pinggy</code> / <code>cloudflared</code>）。</div>
 <div class="warnbox"><b>临时地址的三个限制</b>：① 每次重启换地址，轮换时也会换；② 电脑关机 / 休眠 / 断网就打不开；③ 免费通道会限速，速度取决于你家 / 学校宽带的上行（通常 20–50 Mbps，几十人同时用没问题）。要固定、不限速请用方案 B / C。</div>
 </div>
 
@@ -176,7 +176,9 @@ docker run -d --name yandan -p 8080:8080 -v $(pwd)/data:/app/data -v $(pwd)/shar
 <h3>地址打开显示「隧道已失效 / 502」</h3>
 <p>窗口被关掉了、电脑休眠或断网了。重新双击 <code>公网访问.bat</code> 会得到新地址（临时方案）。要地址不变请用方案 B。若是免费通道到期轮换：脚本窗口会打印「公网地址已更新」并写入 <code>data/公网地址.txt</code>，用新地址即可；页面上的 AI 助教会自动重连，不会白屏。</p>
 <h3>公网访问脚本提示隧道没建立 / 429</h3>
-<p>脚本已自动按 localhost.run → pinggy → cloudflared 轮换重试，两轮都失败才会退出。也可手动指定：<code>python 公网访问.py --backend pinggy</code>（或 <code>lhr</code> / <code>cloudflared</code>）；校园网拦 SSH 时可换手机热点试一次。</p>
+<p>脚本已自动按 Tunnelmole → localhost.run → pinggy → cloudflared 轮换重试，两轮都失败才会退出。也可手动指定：<code>python 公网访问.py --backend tmole</code>（或 <code>lhr</code> / <code>pinggy</code> / <code>cloudflared</code>）；校园网拦 SSH 时可换手机热点试一次。</p>
+<h3>链接发出去十几分钟就打不开了</h3>
+<p>那是免费 localhost.run 隧道在轮换地址（约 8–10 分钟换一次）。优先用 Tunnelmole 通道（装 Node.js 后自动启用，会话内地址不换）；本机左侧栏底部「公网地址」始终显示最新链接，<code>data/公网地址.txt</code> 同源。要长期固定请用方案 B / C。</p>
 <h3>AI 助教显示「连不上服务器」怎么办</h3>
 <p>先看本地 <code>http://127.0.0.1:5173</code> 能不能开：能开说明是公网隧道断了，看脚本窗口里的最新地址；页面本身会每 5 秒自动重连并显示「立即重试」按钮，期间仍可用本地离线知识问答。要彻底稳定请用方案 B 固定域名或方案 C 云服务器。</p>
 <h3>手机能打开但很慢</h3>

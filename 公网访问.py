@@ -5,19 +5,20 @@
 
 做四件事：
   1. 确认本地服务在跑（没跑就自动开一个服务窗口）
-  2. 通过 SSH 隧道（localhost.run / pinggy，均免注册）或 cloudflared 把本机端口映射到公网
+  2. 通过隧道把本机端口映射到公网：Tunnelmole（需 Node.js，最稳）→ localhost.run / pinggy（SSH 免注册）→ cloudflared
   3. 打印公网 https 地址，写进 data/公网地址.txt，并复制到剪贴板
   4. 隧道掉线或地址被轮换时，自动重连 / 自动更新地址（每 3 秒重试，失败自动换下一条通道）
 
 用法：
-    python 公网访问.py                 # 自动选择通道（localhost.run → pinggy → cloudflared）
+    python 公网访问.py                 # 自动选择通道（tmole → localhost.run → pinggy → cloudflared）
     python 公网访问.py --port 5173
-    python 公网访问.py --backend pinggy       # 指定通道：pinggy / lhr / cloudflared
+    python 公网访问.py --backend tmole        # 指定通道：tmole / lhr / pinggy / cloudflared
     python 公网访问.py --no-open       # 不自动打开浏览器
 停止：在本窗口按 Ctrl+C，公网地址立即失效。
 
 说明（免费通道的脾气）：
-  · localhost.run：默认首选，打开即用无提示页；约 10 分钟轮换一次地址、免费层会限速，脚本自动跟随新地址。
+  · Tunnelmole：装了 Node.js（npx）时首选 —— 打开即用无提示页、本次会话内地址不轮换；需要 npx（首次会自动下载小工具）。
+  · localhost.run：SSH 免注册，打开即用无提示页；约 10 分钟轮换一次地址、免费层会限速，脚本自动跟随新地址。
   · pinggy：备用通道，单条约 60 分钟；免费层浏览器首次打开会有一个安全提示页（点 Continue 即可）。
   · cloudflared：临时隧道，可能被 Cloudflare 限流（429）。
   · 想要固定不变、不限速的地址：请看「公网访问说明.html」的方案 B（命名隧道）或方案 C（云服务器）。
@@ -39,9 +40,11 @@ IS_WIN = os.name == "nt"
 
 RE_LHR = re.compile(r"https://[a-z0-9]+\.app\.lhr\.life")
 RE_PINGGY = re.compile(r"https://[a-z0-9-]+\.(?:run\.pinggy-free\.link|free\.pinggy\.net|free\.pinggy\.link|pinggy\.link)")
+RE_TMOLE = re.compile(r"https://[a-z0-9-]+\.tunnelmole\.net")
 RE_CF = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
 LABELS = {
+    "tmole": "Tunnelmole 通道（需 Node.js）",
     "pinggy": "Pinggy 免注册通道",
     "lhr": "localhost.run 免注册通道",
     "cloudflared": "Cloudflare 临时通道",
@@ -153,6 +156,11 @@ def build_cmd(backend, port):
     except Exception:
         pass
     kh = os.path.join(DATA, "known_hosts")
+    if backend == "tmole":
+        npx = shutil.which("npx") or shutil.which("npx.cmd") or ""
+        if not npx:
+            return None, None
+        return [npx, "-y", "tunnelmole", str(port)], RE_TMOLE
     if backend == "lhr":
         if not shutil.which("ssh"):
             return None, None
@@ -218,6 +226,9 @@ def spawn(cmd):
     kwargs = dict(stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=BASE)
     if IS_WIN:
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        # npx 在 Windows 上是 .cmd 脚本，需要经 cmd.exe 启动
+        if cmd and str(cmd[0]).lower().endswith((".cmd", ".bat")):
+            cmd = [os.environ.get("COMSPEC", "cmd.exe"), "/c"] + cmd
     try:
         return subprocess.Popen(cmd, **kwargs)
     except Exception as e:
@@ -282,6 +293,8 @@ def channel_order(backend):
     if backend != "auto":
         return [backend]
     order = []
+    if shutil.which("npx") or shutil.which("npx.cmd"):
+        order.append("tmole")
     if shutil.which("ssh"):
         order += ["lhr", "pinggy"]
     order.append("cloudflared")
@@ -291,7 +304,7 @@ def channel_order(backend):
 def main():
     ap = argparse.ArgumentParser(add_help=True)
     ap.add_argument("--port", type=int, default=0)
-    ap.add_argument("--backend", choices=["auto", "pinggy", "lhr", "cloudflared"], default="auto")
+    ap.add_argument("--backend", choices=["auto", "tmole", "pinggy", "lhr", "cloudflared"], default="auto")
     ap.add_argument("--no-open", action="store_true")
     args = ap.parse_args()
 
@@ -325,6 +338,8 @@ def main():
                     if not cmd:
                         if backend == "cloudflared":
                             say("  · Cloudflare 通道不可用（未找到 cloudflared 且下载失败）")
+                        elif backend == "tmole":
+                            say("  · 未找到 npx（Node.js），跳过 Tunnelmole 通道")
                         elif not shutil.which("ssh"):
                             say("  · 未找到 ssh，跳过 %s" % LABELS.get(backend, backend))
                         break
@@ -362,8 +377,8 @@ def main():
             if rounds_failed >= 2:
                 say("")
                 say("  所有公网通道都没有建立成功。可以这样处理：")
-                say("   1) 换一个通道重试：python 公网访问.py --backend lhr  （或 pinggy / cloudflared）")
-                say("   2) 检查网络能否访问 localhost.run / a.pinggy.io / trycloudflare.com")
+                say("   1) 换一个通道重试：python 公网访问.py --backend lhr  （或 tmole / pinggy / cloudflared）")
+                say("   2) 检查网络能否访问 tunnelmole.net / localhost.run / a.pinggy.io / trycloudflare.com")
                 say("   3) 固定公网地址请用「公网访问说明.html」里的命名隧道或服务器部署方案")
                 say("   （本机 http://127.0.0.1:%d 不受影响，仍可正常使用）" % port)
                 break

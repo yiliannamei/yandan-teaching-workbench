@@ -134,6 +134,28 @@ const App = {
         bs.innerHTML = days == null ? '还没有备份过，<b>建议今天导出一次</b>' : `上次备份 <b>${days} 天前</b>${warn ? '，该备份了' : ''}`;
       }
     }
+    /* v22.2：侧栏底部显示「当前公网地址」（读服务器 data/公网地址.txt），随时转发最新链接 */
+    if(serverMode && bs && window.Net && Net.req){
+      let el = document.getElementById('pub-url');
+      if(!el){
+        el = document.createElement('div');
+        el.id = 'pub-url'; el.className = 'bs pub-url';
+        bs.parentNode.insertBefore(el, bs.nextSibling);
+      }
+      if(window.__pubUrl === undefined){
+        el.textContent = '公网地址：查询中…';
+        Net.req('public-url').then(r => {
+          window.__pubUrl = (r && r.ok && r.url) ? r.url : '';
+          try{ App.sideMeta(); }catch(e){}
+        });
+      }else if(window.__pubUrl){
+        el.innerHTML = '公网地址：<a href="' + esc(window.__pubUrl) + '" target="_blank" rel="noopener">'
+          + esc(String(window.__pubUrl).replace(/^https?:\/\//, '')) + '</a>';
+        el.title = window.__pubUrl + '（点击打开，可复制转发）';
+      }else if(el.parentNode){
+        el.parentNode.removeChild(el);
+      }
+    }
     const wait = Q.hwTodo().reduce((n, a) => n + (Q.sub(a) - Q.graded(a)), 0);
     $$('.nav-item').forEach(el => {
       const old = el.querySelector('.badge');
