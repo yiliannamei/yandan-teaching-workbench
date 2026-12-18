@@ -152,6 +152,8 @@
   }
   function connectWS(){
     if(!window.WebSocket){ connectSSE(); return; }
+    /* v22.2：本会话内 WS 升级已被网关拒绝过（如隧道不支持 Upgrade → 426），直接走 SSE，少一次无效握手 */
+    try{ if(sessionStorage.getItem('rtNoWs') === '1'){ connectSSE(); return; } }catch(e){}
     RT.status = 'connecting';
     paintPill();
     var ws;
@@ -187,6 +189,7 @@
         clearTimeout(RT._timer);
         RT._timer = setTimeout(connectWS, 1800);
       }else{
+        try{ sessionStorage.setItem('rtNoWs', '1'); }catch(e){}
         connectSSE();
       }
     };
