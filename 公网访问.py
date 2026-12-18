@@ -5,20 +5,20 @@
 
 做四件事：
   1. 确认本地服务在跑（没跑就自动开一个服务窗口）
-  2. 通过 SSH 隧道（pinggy / localhost.run，均免注册）或 cloudflared 把本机端口映射到公网
+  2. 通过 SSH 隧道（localhost.run / pinggy，均免注册）或 cloudflared 把本机端口映射到公网
   3. 打印公网 https 地址，写进 data/公网地址.txt，并复制到剪贴板
   4. 隧道掉线或地址被轮换时，自动重连 / 自动更新地址（每 3 秒重试，失败自动换下一条通道）
 
 用法：
-    python 公网访问.py                 # 自动选择通道（pinggy → localhost.run → cloudflared）
+    python 公网访问.py                 # 自动选择通道（localhost.run → pinggy → cloudflared）
     python 公网访问.py --port 5173
     python 公网访问.py --backend pinggy       # 指定通道：pinggy / lhr / cloudflared
     python 公网访问.py --no-open       # 不自动打开浏览器
 停止：在本窗口按 Ctrl+C，公网地址立即失效。
 
 说明（免费通道的脾气）：
-  · pinggy：单条隧道约 60 分钟，到期自动重连换新地址；免费层偶尔有提示页。
-  · localhost.run：约 10 分钟轮换一次地址，免费层会限速；本脚本会自动跟随新地址。
+  · localhost.run：默认首选，打开即用无提示页；约 10 分钟轮换一次地址、免费层会限速，脚本自动跟随新地址。
+  · pinggy：备用通道，单条约 60 分钟；免费层浏览器首次打开会有一个安全提示页（点 Continue 即可）。
   · cloudflared：临时隧道，可能被 Cloudflare 限流（429）。
   · 想要固定不变、不限速的地址：请看「公网访问说明.html」的方案 B（命名隧道）或方案 C（云服务器）。
 """
@@ -283,7 +283,7 @@ def channel_order(backend):
         return [backend]
     order = []
     if shutil.which("ssh"):
-        order += ["pinggy", "lhr"]
+        order += ["lhr", "pinggy"]
     order.append("cloudflared")
     return order
 
@@ -362,8 +362,8 @@ def main():
             if rounds_failed >= 2:
                 say("")
                 say("  所有公网通道都没有建立成功。可以这样处理：")
-                say("   1) 换一个通道重试：python 公网访问.py --backend pinggy  （或 lhr / cloudflared）")
-                say("   2) 检查网络能否访问 a.pinggy.io / localhost.run / trycloudflare.com")
+                say("   1) 换一个通道重试：python 公网访问.py --backend lhr  （或 pinggy / cloudflared）")
+                say("   2) 检查网络能否访问 localhost.run / a.pinggy.io / trycloudflare.com")
                 say("   3) 固定公网地址请用「公网访问说明.html」里的命名隧道或服务器部署方案")
                 say("   （本机 http://127.0.0.1:%d 不受影响，仍可正常使用）" % port)
                 break

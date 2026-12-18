@@ -22,9 +22,9 @@
             （见 data\admin_code.txt，不要外传）。
 
   公网访问（外网 / 手机流量也能打开、能发帖回帖）：
-    双击「公网访问.bat」→ 等 5–15 秒，窗口里出现 https://xxxx.run.pinggy-free.link
-    或 https://xxxxxxxx.app.lhr.life，把这个地址发给老师、学生、家长即可。
-    通道顺序：Pinggy → localhost.run → cloudflared（都免注册）；掉线后每 3 秒自动重连，
+    双击「公网访问.bat」→ 等 5–15 秒，窗口里出现 https://xxxxxxxx.app.lhr.life
+    （备用 https://xxxx.free.pinggy.net），把这个地址发给老师、学生、家长即可。
+    通道顺序：localhost.run → Pinggy → cloudflared（都免注册）；掉线后每 3 秒自动重连，
     免费通道轮换地址时会打印「公网地址已更新」并同步写入 data\公网地址.txt 与剪贴板。
     窗口请勿关闭，关掉公网地址立即失效；重新打开会换一个新地址。
     数据仍在你自己电脑的 data\workbench.db 里，公网只是把本机端口映射出去。

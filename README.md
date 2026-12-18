@@ -58,7 +58,7 @@
 
 **四、公网脚本不再「一断就退」（`公网访问.py` 重写）**
 
-- 新增 **Pinggy 通道**（`ssh -4 -p 443 -R0:127.0.0.1:PORT a.pinggy.io`，约 60 分钟），`auto` 顺序改为 `pinggy → lhr → cloudflared`
+- 新增 **Pinggy 通道**（`ssh -4 -p 443 -R0:127.0.0.1:PORT a.pinggy.io`，约 60 分钟，浏览器首次打开有安全提示页点 Continue 即可），`auto` 顺序改为 `lhr → pinggy → cloudflared`
 - 隧道输出里**每次**匹配到新地址都会更新：打印「公网地址已更新」、重写 `data/公网地址.txt`、刷新剪贴板 —— 跟上 localhost.run 的地址轮换
 - 掉线后 3 秒自动重连同一通道（连上即掉连续 3 次则换下一条）；所有通道连续两轮失败才提示退出；`--backend` 可选 `auto / pinggy / lhr / cloudflared`
 
@@ -627,11 +627,11 @@
 
 ```text
 双击  公网访问.bat          （或命令行： python 公网访问.py）
-→ 窗口里出现  https://xxxx.run.pinggy-free.link  或  https://xxxxxxxx.app.lhr.life
+→ 窗口里出现  https://xxxxxxxx.app.lhr.life  （或备用 https://xxxx.free.pinggy.net）
 → 把这个地址发给老师 / 学生 / 家长，手机和电脑都能打开、注册、发帖、回帖、问 AI 助教
 ```
 
-- 免注册、免装软件：通道顺序 `Pinggy → localhost.run → cloudflared`（前两条走系统自带 OpenSSH，
+- 免注册、免装软件：通道顺序 `localhost.run → pinggy → cloudflared`（前两条走系统自带 OpenSSH，
   Windows 10/11 默认带 `ssh`）；若机器没有 ssh，脚本会自动下载 `cloudflared`（约 56MB，一次）改用 Cloudflare 临时通道。
 - **掉线自动重连、地址轮换自动更新**：免费通道会限速 / 轮换地址（pinggy 约 60 分钟、localhost.run 约 10 分钟），
   脚本每 3 秒自动重连，新地址会打印「公网地址已更新」并同步写入 `data/公网地址.txt` 与剪贴板；所有通道两轮都失败才退出。
