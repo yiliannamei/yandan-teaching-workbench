@@ -24,7 +24,7 @@ def add_tree(z, rel, arc):
     for root, dirs, files in os.walk(full):
         dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
         for f in files:
-            if f in SKIP_FILES or f.startswith(".part_"):
+            if f in SKIP_FILES or f.startswith(".part_") or f.endswith(".bak-before-delurl"):
                 continue
             fp = os.path.join(root, f)
             a = os.path.join(arc, os.path.relpath(fp, full))
@@ -48,7 +48,7 @@ def main():
                   ".github", ".devcontainer", "tools", "share_files"]:
             add_tree(z, d, d)
         # 构建脚本
-        for f in ["build_v26_package.py", "build_github_package.py", "build_single.py"]:
+        for f in ["build_v26_package.py", "build_clean_package.py", "build_github_package.py", "build_single.py", "build_github_v26.py"]:
             p = os.path.join(BASE, f)
             if os.path.exists(p):
                 z.write(p, f)
