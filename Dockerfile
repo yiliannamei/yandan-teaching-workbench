@@ -12,6 +12,7 @@ FROM python-3.12 AS runtime
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    PORT=7860 \
     BACKUP_DIR=/app/backups
 # 只复制运行所需的前端静态文件与后端
 COPY --from=build /src/server.py /src/index.html /src/app.css /src/about.html /src/faq.html /src/icon.svg /src/manifest.webmanifest /src/sw.js ./
@@ -21,5 +22,5 @@ COPY --from=build /src/js ./js
 RUN mkdir -p /app/data /app/uploads /app/backups \
  && chown -R 10001:10001 /app/data /app/uploads /app/backups
 USER 10001
-EXPOSE 5173
+EXPOSE 7860
 CMD ["python", "server.py"]
