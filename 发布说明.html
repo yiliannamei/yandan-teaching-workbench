@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>燕丹学校 · 教学工作台 v26.1 — 发布说明</title>
+<style>
+:root{--ink:#2b2440;--ink2:#5a5370;--mute:#8b849e;--line:#e8e2f0;--paper:#fff;--primary:#7c5cc4;--soft:#f3eefb;--ok:#2e9e6b;--warn:#c9781a}
+*{box-sizing:border-box}
+body{margin:0;background:#faf8fd;color:var(--ink);font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;line-height:1.7;font-size:14px}
+.wrap{max-width:960px;margin:0 auto;padding:32px 20px 64px}
+.hero{background:linear-gradient(120deg,#7c5cc4,#b06fd0);color:#fff;border-radius:18px;padding:30px 32px;margin-bottom:24px}
+.hero h1{margin:0 0 8px;font-size:26px;font-weight:600}
+.hero p{margin:4px 0;opacity:.94}
+.tag{display:inline-block;background:rgba(255,255,255,.2);border-radius:20px;padding:3px 12px;font-size:12px;margin:8px 8px 0 0}
+.card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:22px 24px;margin-bottom:18px}
+.card h2{margin:0 0 14px;font-size:18px;color:var(--primary);display:flex;align-items:center;gap:8px}
+.card h2 .n{background:var(--soft);color:var(--primary);width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{border:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{background:var(--soft);color:var(--ink);font-weight:600}
+td code{background:#f4f1fa;color:#7c5cc4;padding:1px 6px;border-radius:5px;font-size:12.5px}
+.hl{background:#fff6e8;border-left:3px solid var(--warn);padding:12px 16px;border-radius:8px;margin:12px 0;font-size:13px}
+.ok{background:#eaf8f1;border-left:3px solid var(--ok);padding:12px 16px;border-radius:8px;margin:12px 0;font-size:13px}
+.step{display:flex;gap:12px;align-items:flex-start;margin:10px 0}
+.step .i{flex:0 0 24px;height:24px;background:var(--primary);color:#fff;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:12px;margin-top:2px}
+.kv{display:grid;grid-template-columns:150px 1fr;gap:6px 14px;font-size:13.5px}
+.kv b{color:var(--ink2);font-weight:500}
+.small{font-size:12px;color:var(--mute)}
+.foot{text-align:center;color:var(--mute);font-size:12px;margin-top:30px}
+@media(max-width:640px){.kv{grid-template-columns:1fr}.wrap{padding:16px 12px 40px}.hero{padding:22px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <h1>燕丹学校 · 教学工作台 <span style="font-size:18px">v26.1</span></h1>
+    <p>全学科教学 · 附件中心 · 德育与校园活动 · 动态论坛 · 离线可用</p>
+    <span class="tag">纯 Python 标准库 + SQLite</span>
+    <span class="tag">无需安装第三方依赖</span>
+    <span class="tag">单机 / 局域网 / 公网均可</span>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">1</span>访问地址与论坛链接</h2>
+    <div class="kv">
+      <b>本机访问</b><span><code>http://127.0.0.1:5173</code>（双击 <code>start.bat</code> 后浏览器打开）</span>
+      <b>局域网访问</b><span><code>http://本机IP:5173</code>（同一 WiFi 下其他设备）</span>
+      <b>公网论坛链接</b><span>运行 <code>公网访问.bat</code> 后，地址写入 <code>data/公网地址.txt</code>，并显示在左侧栏「公网地址」。<b>以该文件里的实际地址为准</b>。</span>
+      <b>固定地址</b><span>如需永久不变的链接，按 <code>data/固定地址配置模板.txt</code> 填 Cloudflare 或 ngrok 凭据一次（见第 5 节）。</span>
+    </div>
+    <div class="hl">⚠️ 隧道临时地址（Tunnelmole）在电脑关机或关窗口后会更换；想要固定链接必须配置固定地址模板。所有论坛功能（注册 / 登录 / 发帖 / 回帖 / 审核 / 后台）都通过这个地址访问。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">2</span>管理员与领导账号（初始密码）</h2>
+    <table>
+      <tr><th>账号</th><th>角色</th><th>初始密码</th><th>权限说明</th></tr>
+      <tr><td>管理员</td><td>超级管理员</td><td><code>见 data/admin_code.txt</code></td><td>全站治理：审核策略、版块权限、用户管理、整库备份恢复；免审直接发布</td></tr>
+      <tr><td>校管-王主任</td><td>学校管理员</td><td><code>你的初始密码</code></td><td>审核队列、用户与栏目管理；免审直接发布</td></tr>
+      <tr><td>校领导-李校长</td><td>学校领导</td><td><code>你的初始密码</code></td><td>查看全校教学 / 德育 / 活动统计，发布通知批示；先发后审</td></tr>
+      <tr><td>教委-张督学</td><td>教委领导</td><td><code>你的初始密码</code></td><td>只读查看全校数据与检索，不修改校内数据</td></tr>
+    </table>
+    <div class="ok">✅ 以上账号已用初始密码实测登录通过。</div>
+    <div class="hl">⚠️ <b>安全提醒：</b>首次登录后请立即修改初始密码。管理口令（<code>data/admin_code.txt</code>）用于注册管理类账号，请妥善保管，不要写进公开文档或提交到公开仓库。</div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">3</span>其他账号</h2>
+    <table>
+      <tr><th>账号</th><th>角色</th><th>说明</th></tr>
+      <tr><td>张丽娟 / 李伟 / 王芳 / 赵磊 / 陈晓 / 刘敏 / 周航</td><td>教师</td><td>示范教师账号，密码为初始统一密码 <code>你的初始密码</code>（登录后建议修改）</td></tr>
+      <tr><td>林小雨 / 陈一鸣</td><td>访客</td><td>只读体验账号</td></tr>
+      <tr><td colspan="3" class="small">教师 / 技术爱好者 / 家长 / 访客可在登录页自助注册；学生与所有管理类账号须用管理口令创建。</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">4</span>首次启动步骤</h2>
+    <div class="step"><span class="i">1</span><div>双击 <code>start.bat</code> 启动服务（首次运行自动建库 / 迁移表结构）。</div></div>
+    <div class="step"><span class="i">2</span><div>浏览器打开 <code>http://127.0.0.1:5173</code>，点右上角「登录」。</div></div>
+    <div class="step"><span class="i">3</span><div>用「管理员」账号 + <code>data/admin_code.txt</code> 里的口令登录，进入「校园管理」改密码、配权限。</div></div>
+    <div class="step"><span class="i">4</span><div>需要公网访问时，双击 <code>公网访问.bat</code>，把生成的链接发给大家。</div></div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">5</span>新版功能速览（v26.1）</h2>
+    <div class="small" style="font-size:13px">
+      · <b>附件中心</b> <code>#/attachments</code>：单附件 ≤100MB，支持办公文档 / 音视频 / 压缩包 / 图片，魔数校验防伪装；<br>
+      · <b>德育与校园活动</b> <code>#/moral</code>：十一类活动、每类 9 字段 + 照片视频附件、教师 / 领导可发布、统计报表；<br>
+      · <b>全站发帖可带附件</b>：38 个讨论区 + 4 个论坛，发帖回帖均可上传；<br>
+      · <b>九类角色 + 审核流程</b>：角色与权限矩阵 <code>#/roles</code>、审核中心 <code>#/modqueue</code>；<br>
+      · 完整功能与更新记录见 <code>README.md</code> 与 <code>docs/</code> 目录。
+    </div>
+  </div>
+
+  <div class="foot">燕丹学校 · 教学工作台 v26.1 — 本地完整包 · 请勿将本文件连同真实口令提交到公开仓库</div>
+</div>
+</body>
+</html>
