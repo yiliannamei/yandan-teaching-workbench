@@ -188,7 +188,7 @@ def download_cloudflared():
         return ""
     dst = os.path.join(BASE, "tools", "cloudflared.exe")
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"
+    url = "https://gh-proxy.com/https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe"  # 镜像加速，原直链国内很慢
     say("  · 未找到 cloudflared，正在下载（约 56MB，只需一次）...")
     try:
         urllib.request.urlretrieve(url, dst)
