@@ -34,7 +34,8 @@ def main():
     with zipfile.ZipFile(OUT, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         # 核心源码
         for f in ["server.py", "index.html", "app.css", "about.html", "faq.html",
-                  "start.bat", "README.md", "公网访问.py", "公网访问.bat",
+                  "start.bat", "README.md", "发布说明.html", "发布说明.txt",
+                  "公网访问.py", "公网访问.bat",
                   "公网访问说明.html", "小丹-v25.0-多模态功能速览.html",
                   "sw.js", "manifest.webmanifest", "icon.svg", "Dockerfile",
                   "Procfile", "render.yaml", "deploy.manifest.json",
