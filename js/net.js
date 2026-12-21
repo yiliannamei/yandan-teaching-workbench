@@ -157,6 +157,10 @@ const Net = {
     if(this.mode === 'server' && this.myCaps && !this.myCaps.attach && file){
       return { ok: false, error: '当前身份没有上传附件的权限' };
     }
+    /* v25.2：超过 3MB 走分片上传（公网隧道对单次请求体约 5MB 上限，直传会被 413 打回） */
+    if(this.mode === 'server' && file && file.size > 3 * 1024 * 1024){
+      return this.uploadChunked(file);
+    }
     const r = await fetch('api/share/file?name=' + encodeURIComponent(file.name), {
       method: 'POST',
       headers: this.token ? { 'X-Token': this.token } : {},
@@ -164,7 +168,55 @@ const Net = {
     });
     let d = {};
     try{ d = await r.json(); }catch(e){ d = { ok: false, error: '上传失败（HTTP ' + r.status + '）' }; }
+    /* 兜底：隧道上限比预期更小时，自动改走分片 */
+    if(r.status === 413 && file && file.size > 512 * 1024 && this.mode === 'server'){
+      return this.uploadChunked(file);
+    }
     return d;
+  },
+
+  /* v25.2：大文件分片上传 —— 3MB 一片顺序传，服务端拼回同一个文件，返回与直传一致 {ok,name,size,url} */
+  uploadChunked(file, onProgress){
+    const CH = 3 * 1024 * 1024;
+    const n = Math.max(1, Math.ceil(file.size / CH));
+    const id = 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    const self = this;
+    return new Promise(function(resolve){
+      let i = 0;
+      function next(){
+        if(i >= n){ resolve({ ok: false, error: '上传失败' }); return; }
+        const start = i * CH, end = Math.min(file.size, start + CH);
+        const blob = file.slice(start, end);
+        const url = 'api/share/chunk?id=' + encodeURIComponent(id) + '&i=' + i + '&n=' + n
+          + '&name=' + encodeURIComponent(file.name) + '&size=' + file.size;
+        try{
+          const x = new XMLHttpRequest();
+          x.open('POST', url, true);
+          if(self.token) x.setRequestHeader('X-Token', self.token);
+          x.upload.onprogress = function(e){
+            if(e && e.lengthComputable && typeof onProgress === 'function'){
+              const loaded = start + e.loaded;
+              try{ onProgress({ loaded: loaded, total: file.size, pct: Math.max(0, Math.min(100, Math.round(loaded * 100 / file.size))) }); }catch(err){}
+            }
+          };
+          x.onload = function(){
+            let d = {};
+            try{ d = JSON.parse(x.responseText || '{}'); }catch(e){}
+            if(x.status >= 200 && x.status < 300 && d && d.ok){
+              if(i === n - 1){ resolve(d); return; }
+              i += 1; next(); return;
+            }
+            resolve({ ok: false, error: (d && d.error) || ('上传失败（HTTP ' + x.status + '）') });
+          };
+          x.onerror = function(){ resolve({ ok: false, error: '网络中断，上传失败' }); };
+          x.onabort = function(){ resolve({ ok: false, error: '上传已取消' }); };
+          x.send(blob);
+        }catch(err){
+          resolve({ ok: false, error: '浏览器不支持分片上传：' + (err && err.message || err) });
+        }
+      }
+      next();
+    });
   },
 
   /* v16.9：带进度的上传（XHR）。onProgress({loaded,total,pct}) 用于影音上传进度条；
@@ -176,6 +228,11 @@ const Net = {
     if(this.mode === 'server' && this.myCaps && !this.myCaps.attach && file){
       return Promise.resolve({ ok: false, error: '当前身份没有上传附件的权限' });
     }
+    /* v25.2：大文件走分片（带总进度） */
+    if(this.mode === 'server' && file && file.size > 3 * 1024 * 1024){
+      return this.uploadChunked(file, onProgress);
+    }
+    const self = this;
     return new Promise(function(resolve){
       try{
         var x = new XMLHttpRequest();
@@ -189,6 +246,10 @@ const Net = {
         x.onload = function(){
           var d = {};
           try{ d = JSON.parse(x.responseText || '{}'); }catch(e){ d = { ok: false, error: '上传失败（HTTP ' + x.status + '）' }; }
+          if(x.status === 413 && file && file.size > 512 * 1024){
+            self.uploadChunked(file, onProgress).then(resolve);
+            return;
+          }
           if(x.status >= 200 && x.status < 300 && !d.ok){ d.ok = false; }
           else if(x.status < 200 || x.status >= 300){ d = { ok: false, error: d.error || ('上传失败（HTTP ' + x.status + '）') }; }
           resolve(d);

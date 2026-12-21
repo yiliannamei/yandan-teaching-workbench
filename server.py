@@ -104,6 +104,7 @@ UPLOAD_DENY_EXT = {
 }   # v13.0：上传黑名单，防止同源托管可执行/脚本页面
 MAX_UPLOAD = 2048 * 1024 * 1024     # 单个文件硬顶 2GB：影音资源（课堂录像/电影/音乐）可整段上传，超过岗位上限仍以岗位为准
 MAX_JSON = 8 * 1024 * 1024          # JSON 接口请求体上限（纯元数据，不该更大）
+_CHUNK_UP = {}                      # v25.2 分片上传会话：id -> {uid,name,size,n,next,got,part,at}
 SESSION_DAYS = 30
 VERSION = "22.0"
 SCHEMA_VER = 8                      # 数据结构版本：每次加表/加列 +1，升级时可追溯
@@ -5342,6 +5343,10 @@ class Handler(SimpleHTTPRequestHandler):
         if path == "/api/share/file":
             self._upload_share_file()
             return
+        # v25.2：分片上传（公网隧道对单次请求体有 ~5MB 上限，大音频/视频按 3MB 一片传，服务端拼回）
+        if path == "/api/share/chunk":
+            self._upload_share_chunk()
+            return
         if path.startswith("/api/"):
             self._handle_api("POST")
             return
@@ -5445,6 +5450,149 @@ class Handler(SimpleHTTPRequestHandler):
         except Exception:
             pass
         self._json({"ok": True, "name": fn, "size": got, "url": "/share_files/" + fn})
+
+    def _upload_share_chunk(self):
+        """v25.2 分片上传：POST /api/share/chunk?id=&i=&n=&name=&size=
+        公网隧道（Tunnelmole 等）对单次请求体约 5MB 上限，大文件（音频 / 视频 / 课件）由前端切 3MB 片；
+        第 0 片做权限 / 体积 / 配额 / 磁盘校验，最后一片拼完校验总大小后落到 share_files 并记入附件台账。
+        响应与 /api/share/file 完全一致：{ok,name,size,url}。"""
+        _TLS.ip = self._client_ip()
+        token = self.headers.get("X-Token") or ""
+        me = user_by_token(token)
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        cid = str((q.get("id") or [""])[0])[:64]
+        name = (q.get("name") or ["file.bin"])[0]
+        try:
+            idx = int((q.get("i") or ["0"])[0])
+            cnt = int((q.get("n") or ["1"])[0])
+            total = int((q.get("size") or ["0"])[0])
+        except ValueError:
+            self._json({"ok": False, "error": "分片参数不正确"}, 400)
+            return
+        try:
+            clen = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            clen = 0
+        if cnt <= 0 or idx < 0 or idx >= cnt or clen < 0 or clen > 32 * MB:
+            self._json({"ok": False, "error": "分片参数不正确"}, 400)
+            return
+        if not cid or not all(ch in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in cid):
+            cid = "c" + uid("up").split("_")[-1]
+        _base = os.path.basename(str(name).replace("\\", "/"))
+        _ext = os.path.splitext(_base)[1].lower()
+        part = os.path.join(SHARE_FILE_DIR, ".part_" + cid)
+        nowt = time.time()
+        # 顺手清掉超过 1 小时没传完的残片
+        if idx == 0:
+            for _k in list(_CHUNK_UP.keys()):
+                if nowt - _CHUNK_UP[_k].get("at", 0) > 3600:
+                    try:
+                        os.remove(_CHUNK_UP[_k].get("part") or "")
+                    except OSError:
+                        pass
+                    _CHUNK_UP.pop(_k, None)
+        if idx == 0:
+            limit = attach_limit(me)
+            if limit <= 0:
+                self._json({"ok": False, "error": "当前身份没有上传附件的权限"}, 403)
+                return
+            if _ext in UPLOAD_DENY_EXT:
+                self._json({"ok": False, "error": "不支持上传 %s 文件：为防止脚本执行，已拦截网页、脚本与可执行文件类型" % _ext}, 400)
+                return
+            if total <= 0:
+                self._json({"ok": False, "error": "空文件"}, 400)
+                return
+            if total > limit or total > MAX_UPLOAD:
+                gname = group_config()[group_of(me)]["name"]
+                self._json({"ok": False, "error": "附件 %.1fMB 超限：当前身份「%s」单个附件上限 %dMB"
+                            % (total / 1048576.0, gname, limit // MB), "limitMB": limit // MB}, 413)
+                return
+            uid_ = int((me or {}).get("id") or 0)
+            quota = attach_quota(me)
+            if quota > 0 and uid_:
+                used, _n = attach_used(uid_)
+                if used + total > quota:
+                    self._json({"ok": False, "error": "本岗位附件总空间 %dMB，已用 %.1fMB，再传 %.1fMB 会超限。"
+                                "先删旧附件，或找管理员调高配额。"
+                                % (quota // MB, used / 1048576.0, total / 1048576.0), "quotaMB": quota // MB}, 507)
+                    return
+            free = disk_info()[1]
+            if free and free - total < DISK_RESERVE:
+                self._json({"ok": False, "error": "服务器磁盘剩余 %.1fGB，已低于 2GB 安全线，暂停接收附件。"
+                            % (free / 1073741824.0)}, 507)
+                return
+            _CHUNK_UP[cid] = {"uid": uid_, "name": _base, "size": total, "n": cnt,
+                              "next": 0, "got": 0, "part": part, "at": nowt}
+            try:
+                open(part, "wb").close()
+            except Exception:
+                _CHUNK_UP.pop(cid, None)
+                self._json({"ok": False, "error": "服务器无法创建临时文件"}, 500)
+                return
+        meta = _CHUNK_UP.get(cid)
+        if not meta:
+            self._drain(clen, cap=32 * MB)
+            self._json({"ok": False, "error": "上传会话已过期，请重新上传"}, 410)
+            return
+        if meta["uid"] != int((me or {}).get("id") or 0) or meta["next"] != idx:
+            self._drain(clen, cap=32 * MB)
+            self._json({"ok": False, "error": "上传分片顺序不对，请重新上传"}, 400)
+            return
+        try:
+            with open(part, "ab") as f:
+                left = clen
+                while left > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, left))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    meta["got"] += len(chunk)
+                    left -= len(chunk)
+        except Exception:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            _CHUNK_UP.pop(cid, None)
+            self._json({"ok": False, "error": "文件写入失败"}, 500)
+            return
+        meta["at"] = time.time()
+        if idx < cnt - 1:
+            meta["next"] = idx + 1
+            self._json({"ok": True, "next": idx + 1, "received": meta["got"], "total": meta["size"]})
+            return
+        # 最后一片：校验总大小 → 落盘到正式文件名
+        _CHUNK_UP.pop(cid, None)
+        if meta["got"] != meta["size"]:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            self._json({"ok": False, "error": "上传不完整（收到 %.1fMB / 应为 %.1fMB），请重试"
+                        % (meta["got"] / 1048576.0, meta["size"] / 1048576.0)}, 400)
+            return
+        fn, path = reserve_share_path(meta["name"])
+        try:
+            os.replace(part, path)
+        except Exception:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            self._json({"ok": False, "error": "文件写入失败"}, 500)
+            return
+        try:
+            uid_ = int((me or {}).get("id") or 0)
+            with _DB_LOCK, conn() as c:
+                c.execute("INSERT OR REPLACE INTO attach_log(id,name,size,uid,at,board) "
+                          "VALUES(?,?,?,?,?,?)",
+                          (uid("a"), fn, meta["got"], uid_, now_iso(),
+                           str((q.get("board") or [""])[0])[:20]))
+                c.commit()
+        except Exception:
+            pass
+        self._json({"ok": True, "name": fn, "size": meta["got"], "url": "/share_files/" + fn})
 
     def handle_one_request(self):
         """浏览器关页面/断网时读请求行会抛 ConnectionReset，标准库会把整段堆栈打到控制台。
