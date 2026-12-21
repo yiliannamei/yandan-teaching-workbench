@@ -53,6 +53,21 @@ git push -u origin master
   - 注意：Render 免费实例磁盘是临时的，重启 / 重新部署会回到仓库状态（仓库不含数据库）——请定期在后台「维护备份」下载备份；要长期保存数据请挂持久盘，或改用本机 + 隧道 / 云服务器。
 - **本机 + 公网隧道（当前即用）**：`python 公网访问.py --port 5173`（或双击 `公网访问.bat`），当前地址写入 `data/公网地址.txt` 与左侧栏「公网地址」；Tunnelmole 会话内地址不换，重启会换新地址；固定地址需自备 Cloudflare 命名隧道 / ngrok token（见《公网访问说明.html》）。
 
+**四、GitHub 上能不能直接跑这个动态论坛？**
+
+| 方式 | 能跑动态论坛吗 | 说明 |
+|---|---|---|
+| GitHub 代码仓库（只存放代码） | ❌ 不执行 | 仓库只存源码，不会运行 `server.py`，也没有数据库进程 |
+| GitHub Pages | ❌ 只能静态 | 没有 Python 后端与写接口；本项目前端探测不到 `api/ping` 会自动降级为**浏览器本地演示模式**（可看全部页面与演示数据，不能多人共享发帖） |
+| **GitHub Codespaces**（仓库页 Code → Codespaces） | ✅ 临时运行 | 仓库已带 `.devcontainer/devcontainer.json`：打开后自动执行 `python server.py`，在 Ports 面板把 5173 端口设为 **Public** 即得临时公网地址；**停止 / 休眠 Codespace 即失效**，适合演示试玩，不适合长期论坛 |
+| **Render**（连接 GitHub 仓库） | ✅ 正式运行 | New → Blueprint（读取 `render.yaml`）或 Web Service：Build `python -m py_compile server.py`，Start `python server.py`，固定 `https://xxx.onrender.com`；`ADMIN_CODE` 在控制台填写（不填则首次启动随机生成并打印在日志）；免费实例磁盘临时，重启回仓库初始状态，需定期在后台下载备份或挂持久盘 |
+| **Railway / Zeabur / Fly.io / 云服务器** | ✅ 正式运行 | 用 `Procfile` 或 `Dockerfile`；云服务器可挂载磁盘长期保存 `data/workbench.db` 与附件 |
+| **本机 + 公网隧道**（当前即用） | ✅ 即用 | 本机 `python server.py` + `python 公网访问.py --port 5173`；公网与本地共用同一 SQLite 库，数据即时落库；本机关机 / 隧道重启后地址失效 |
+
+> 结论：**动态论坛（注册 / 登录 / 发帖 / 回帖 / 审核 / 后台数据管理）需要 Python 进程 + SQLite，GitHub 仓库本身和 GitHub Pages 都不执行后端**；正确姿势是「源码放 GitHub → 用 Render / Railway / 云服务器从 GitHub 部署运行」，或「GitHub Codespaces 临时运行演示」，或「本机运行 + 隧道公网访问」。
+>
+> 云平台首次启动是空库：自动创建管理员 `管理员 / <ADMIN_CODE 或日志里的管理口令>` 与 1 篇欢迎帖；要带示范数据上线，可在本机用完整包生成备份，再在线上后台「维护备份 → 恢复」导入（或直接部署云服务器并拷贝本机 `data/workbench.db`）。
+
 **三、数据维护入口（管理员登录后）**
 
 | 需求 | 入口 |

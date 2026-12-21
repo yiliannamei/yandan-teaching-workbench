@@ -24,6 +24,7 @@ INCLUDE = [
     'sw.js', 'manifest.webmanifest', 'icon.svg', 'render.yaml', 'Procfile', '.nojekyll',
     'docs/v23-架构设计.md', 'docs/v24-角色与审核.md',
     'tests/test_v22.py', 'tests/test_public.py', '.github/workflows/ci.yml',
+    '.devcontainer/devcontainer.json',
 ]
 DIRS = ['js']
 

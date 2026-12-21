@@ -1,0 +1,13 @@
+{
+  "name": "燕丹学校 · 教学工作台（动态论坛）",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "forwardPorts": [5173],
+  "portsAttributes": {
+    "5173": {
+      "label": "燕丹教学工作台（动态论坛）",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "postCreateCommand": "python -m py_compile server.py",
+  "postAttachCommand": "python server.py"
+}

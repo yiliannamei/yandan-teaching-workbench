@@ -8,3 +8,7 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.6"
+      # 管理员初始口令：首次建库时写入管理员账号，并作为注册管理岗 / 学生的口令。
+      # sync: false 表示不写进仓库，由你在 Render 控制台填写；不填则首次启动随机生成并打印在日志里。
+      - key: ADMIN_CODE
+        sync: false

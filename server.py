@@ -228,7 +228,11 @@ def uid(prefix="r"):
 
 
 def admin_code():
-    """管理口令：首次运行自动生成，存在 data/admin_code.txt，启动时打印。"""
+    """管理口令：优先取环境变量 ADMIN_CODE（云平台 / 容器部署用，避免口令进仓库）；
+    否则读 data/admin_code.txt，首次运行自动生成并在启动时打印。"""
+    _env_code = (os.environ.get("ADMIN_CODE") or "").strip()
+    if _env_code:
+        return _env_code
     if os.path.exists(CODE_FILE):
         try:
             with open(CODE_FILE, encoding="utf-8") as f:
