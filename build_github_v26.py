@@ -65,12 +65,15 @@ SECRETS = [s for s in _os.environ.get("YD_BUILD_SECRETS", "").split(",") if s]
 
 def sanitize_text(rel, text):
     """写入前对文本内容脱敏（对所有文本文件全局生效）。"""
-    text = text.replace("YD-LCGZ-5DI2", "你的管理口令")
-    text = text.replace("Ydxx@2026", "你的初始密码")
-    text = re.sub(r"https://[a-z0-9]+-ip-111-202-248-77\.tunnelmole\.net",
+    # 真实口令/地址从环境变量读取（逗号分隔），未设置则只做通用正则脱敏。
+    for s in SECRETS:
+        if s:
+            text = text.replace(s, "[已脱敏]")
+    text = re.sub(r"https://[a-z0-9]+-ip-[0-9-]+\.tunnelmole\.net",
                   "https://你的动态地址.tunnelmole.net", text)
-    text = re.sub(r"[a-z0-9]+-ip-111-202-248-77", "你的动态地址", text)
-    text = text.replace("111-202-248-77", "你的IP")
+    text = re.sub(r"[a-z0-9]+-ip-[0-9-]+", "你的动态地址", text)
+    text = re.sub(r"(?<![0-9-])[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}-[0-9]{1,3}(?![0-9-])", "你的IP", text)
+    text = re.sub(r"[A-Za-z]+@[0-9]{4,}", "你的初始密码", text)
     return text
 
 
