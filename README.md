@@ -28,6 +28,56 @@
   食堂菜谱 / 问卷调研（多题）/ 版权登记）、**离线二维码**（去掉外网接口）、**本地规则 AI 摘要与自动分类**、
   **古诗词飞花令 / 文本处理 / 图片加水印**四件新工具；配色统一为 v21.0「樱雾花漾」令牌并重排版面
 
+### v24.0 更新 · 九类角色 × 先审后发审核流 × 审核中心（待审队列 / 审核策略 / 全量操作日志）
+
+> 用户诉求：系统需要设置超级管理员 / 学校管理员 / 学校领导 / 教委领导 / 教师 / 家长 / 学生 / 技术爱好者 / 访客九类角色；所有用户发布的帖子、图片、视频、音频、文档、评论、回复、投票、工具链接和附件默认进入待审核；审核流程 7 条（提交 → 学校管理员或栏目负责人审核 → 通过公开 → 不通过填写原因退回 → 已发布可编辑 / 下架 / 置顶 / 加精 / 归档 / 删除 → 评论先审后发或按信誉自动放行 → 所有审核 / 删除 / 置顶 / 编辑 / 权限变更 / 文件下载写操作日志）。
+
+**一、九类角色与默认能力矩阵**（`server.py` `ROLES` / `ROLE_CN` / `ROLE_DESC` / `ROLE_ALIAS` / `DEFAULT_PERMS` / `PERM_GROUPS` / `ROLE_GROUP`；`GET /api/roles`；左侧「校园管理 → 角色与权限」`#/roles` 可视化）
+
+| 角色 | 键 | 岗位组 | 发帖 | 回帖 | 上传 | 协作 | 下载 | 检索 | 审核策略 |
+|---|---|---|---|---|---|---|---|---|---|
+| 超级管理员 | `admin` | `forum_admin` | 1 | 1 | 1 | 1 | 1 | 1 | 免审直接发布；唯一可改审核策略 / 版块权限矩阵 |
+| 学校管理员 | `schooladmin` | `school_admin` | 1 | 1 | 1 | 1 | 1 | 1 | 免审直接发布；审核队列 / 用户与栏目管理（不可动 admin / schooladmin / leader / bureau 账号） |
+| 学校领导 | `leader` | `grade_leader` | 1 | 1 | 1 | 1 | 1 | 1 | 先发后审 / 信誉自动放行；可看全校统计与发布通知批示 |
+| 教委领导 | `bureau` | `bureau_view` | 0 | 0 | 0 | 0 | 1 | 1 | 默认只读，不直接修改学校内部数据；提交内容一律先审 |
+| 教师 | `teacher` | `subject_teacher` | 1 | 1 | 1 | 1 | 1 | 1 | 先发后审 / 信誉自动放行 |
+| 技术爱好者 | `tech` | `subject_teacher` | 1 | 1 | 1 | 1 | 1 | 1 | 先发后审 / 信誉自动放行；仅可在锅巴 / 电脑技术 / 配色坊等技术栏目发帖 |
+| 家长 | `family` | `family_member` | 0 | 1 | 1 | 0 | 1 | 0 | 先发后审 / 信誉自动放行 |
+| 学生 | `student` | `student` | 0 | 1 | 0 | 0 | 1 | 0 | 一律先审后发；**不允许自行注册**（须管理口令创建） |
+| 访客 | `guest` | `guest` | 0 | 0 | 0 | 0 | 0 | 0 | 只读，仅看公开新闻 / 活动 / 资源 / 工具说明 |
+
+- 角色别名归一化：`superadmin / root → admin`、`parent → family`、`visitor → guest`、`technician → tech` 及中文别名；
+- 注册限制：`student` 与 `admin / schooladmin / leader / bureau` 必须携带管理口令（`data/admin_code.txt`），否则 403；`teacher / tech / family / guest` 可自助注册；同 IP 10 分钟最多注册 5 个；
+- 岗位权限组 6 → 10：新增 `school_admin`（校务管理，附件 1024 MB）、`bureau_view`（教委督导只读，仅 download/search）、`family_member`（家长，附件 64 MB）、`student`（学生，附件 32 MB），`guest` 更名「访客」六项全 0；
+- 服务端强制校验：`POST /api/kv` 社区新帖需 `can(me,"post")`、新评论需 `can(me,"reply")`（访客 / 学生发帖 403）；`tech` 限技术类栏目；旧版 `/api/posts` 发帖回帖需 `post / reply` 能力，未登录访客回帖 403（**访客策略由「可匿名回帖」改为默认只读，超级管理员可在后台权限矩阵调整**）。
+
+**二、审核流程 7 条落点**
+
+1. **提交即待审**：`_mod_stamp_post` / `_mod_stamp_comments` / `_mod_stamp_media`、`h_post_new`、`h_post_reply`、`h_share_push` 统一打 `pending`（覆盖帖子 / 图片 / 视频 / 音频 / 文档 / 评论 / 回复 / 投票 / 工具链接 / 附件 / 旧版帖与回复）；
+2. **学校管理员或栏目负责人审核**：左侧「校园管理 → 审核中心」`#/modqueue` →「待审内容」标签页（策略卡 + 类型筛选 chips + 待审条目）；接口 `GET /api/mod/queue` 仅 `admin / schooladmin` 可读（教师 / 领导 / 访客 403）；
+3. **通过后公开**：`POST /api/mod/act` `op=approve` → `status=approved`，读取端过滤解除；
+4. **不通过填原因退回**：`op=reject` 必填 `reason`（空原因 400「退回修改必须填写原因」），作者端社区卡片显示「已退回：原因」；
+5. **已发布可编辑 / 下架 / 置顶 / 加精 / 归档 / 删除**：`op=edit / takedown / pin / unpin / essence / archive / delete / restore`，`h_mod_act` 统一处理 6 类内容；
+6. **评论先审后发 / 信誉自动放行**：审核策略 `modpolicy`（`config` 表）—— `posts` / `comments` 各可选 `pre`（先审后发，默认）或 `post`（先发后审），`autoPass` 信誉阈值默认 3（已通过帖子 + 评论数）；admin / schooladmin 免审，guest / bureau / student 不免审；
+7. **全量操作日志**：审核（`审核:通过 / 退回 / 下架 / 置顶 / 加精 / 归档 / 删除 / 编辑`）、删除、置顶、编辑、权限变更、改审核策略、文件下载（`下载文件`）全部写入 `audit` 表，并站内通知作者（`kind=mod`）。
+
+**三、读取端过滤**：社区 / 影音 KV 由 `_mod_filter_social` / `_mod_filter_media` 过滤（`pending / rejected / taken_down / archived` 仅审核人与作者可见）；旧版 `/api/posts` 列表与详情仅返回 `approved` 或本人内容，回复列表按角色过滤；`/api/share` 非管理员只返回 `approved` 或本人提交。
+
+**四、新增接口**
+
+| 方法 | 路径 | 权限 | 说明 |
+|---|---|---|---|
+| GET | `/api/roles` | 公开 | 九类角色（键 / 中文名 / 说明 / 岗位组 / 六项能力）+ 当前审核策略 |
+| GET | `/api/mod/queue` | admin / schooladmin | 待审队列（帖子 / 评论 / 影音 / 旧版帖与回复 / 共享工具）+ 计数 + 策略 |
+| POST | `/api/mod/act` | admin / schooladmin | 审核动作：approve / reject（必填原因）/ takedown / restore / pin / unpin / essence / archive / delete / edit |
+| GET | `/api/mod/policy` | 登录的 admin / schooladmin / leader / teacher | 读审核策略 |
+| POST | `/api/mod/policy` | admin | 改审核策略（写审计「改审核策略」） |
+
+**五、数据库与文件**：`posts` / `replies` 新增 `mod_status`、`mod_reason`；`share_items` 新增 `mod_status`；`config` 新增 `modpolicy`（`_migrate` 自动迁移，旧库平滑升级）。新增 `js/v23-roles.js`（审核中心 `MOD23` + 九类角色矩阵）、`docs/v24-角色与审核.md`；修改 `server.py`、`js/net.js`（注册弹窗 9 角色 / 角色标签）、`js/identity.js`（教委领导只读身份）、`js/community.js`（待审 / 退回 / 下架徽标）、`js/views-gov.js`（待审内容标签页）、`index.html`、`css/v23.css`。
+
+- 测试：`tests/test_v22.py` 新增 14 项静态 + 41 项运行回归（9g），**216 / 216 通过**；`_shots/qa_v24.py` 无头浏览器巡检 **30 / 30 通过**；`_shots/qa_v23.py` 37 / 37、`_shots/audit_discuss.py` 80 / 80 保持通过；`tests/test_public.py` 已适配「访客默认只读」。
+- 文档：`docs/v24-角色与审核.md`（角色矩阵 / 权限组 / 审核流程 / 日志范围 / 接口一览 / 前端入口 / 验收）；`docs/v23-架构设计.md` 增补第 12 节。
+
 ### v23.0 更新 · 樱雾·青瓷配色 × 弹力物理动效 × AI 工作台（22 工具）× 协作文档中心 × 数据中台 × 论坛增强
 
 > 用户诉求：配色要专业审美；论坛动效要有弹力物理感；对比优秀论坛补齐差距并跑通发帖回帖；AI 要覆盖各科教师与家长；支持教师学电脑技术、课件小工具、Photoshop 与配色设计、合规音视频；先给功能架构 / 角色权限矩阵 / 数据库 / 页面结构 / 存储 / 审核 / 备份 / 报表 / 分阶段计划，再给可本地运行的代码；支持多人协作文档与统一数据管理。
@@ -880,6 +930,10 @@
 | 家长朋友 | — | ✓ | — | — | 64 MB · 总量 1 GB | 只看公开页 |
 
 > 双重校验：角色布尔矩阵 × 岗位权限组上限，两者都放行才算有权限；改岗位后旧登录立刻失效。
+
+> **v24.0 增补**：角色体系已扩展为九类（超级管理员 / 学校管理员 / 学校领导 / 教委领导 / 教师 / 技术爱好者 / 家长 / 学生 / 访客），默认能力矩阵、注册口令限制、先审后发审核流与操作日志见下文「v24.0 更新」与 `docs/v24-角色与审核.md`；原六档岗位权限组保留为附件容量与后台治理分组，并新增 `school_admin / bureau_view / family_member / student` 四组。
+
+
 
 ---
 

@@ -143,7 +143,7 @@ const Net = {
      论坛的"能不能回帖"单独用 can('reply') 判断，两者不混 */
   canWrite(){
     if(this.mode !== 'server') return canWrite();
-    return !!(this.me && (this.me.role === 'admin' || this.me.role === 'teacher'));
+    return !!(this.me && ['admin', 'schooladmin', 'leader', 'teacher', 'tech'].indexOf(this.me.role) >= 0);
   },
 
   /* 附件真上传：返回服务端地址，别人打开链接就能下载 */
@@ -209,7 +209,8 @@ const Net = {
   roleLabel(){
     if(this.mode !== 'server') return '单机模式';
     if(!this.me) return '未登录';
-    return { admin: '管理员', teacher: '教师', guest: '访客' }[this.me.role] || this.me.role;
+    return { admin: '超级管理员', schooladmin: '学校管理员', leader: '学校领导', bureau: '教委领导',
+             teacher: '教师', tech: '技术爱好者', family: '家长', student: '学生', guest: '访客' }[this.me.role] || this.me.role;
   },
 
   /* ---- 侧栏底部身份徽标 ---- */
@@ -307,11 +308,17 @@ const LoginPanel = {
           <div class="field"><label>密码</label>
             <input id="lg-pwd" type="password" placeholder="至少 6 位" autocomplete="current-password"></div>
           ${isLogin ? '' : `
-          <div class="field"><label>身份</label>
+          <div class="field"><label>身份（九类角色）</label>
             <select id="lg-role">
-              <option value="teacher">认证教师（可发帖回帖，进入教师发展中心）</option>
-              <option value="guest">学生家长 / 家长朋友（可回帖，进入家长通道）</option>
-              <option value="admin">管理领导 / 管理员（需管理口令，进入管理驾驶舱）</option>
+              <option value="teacher">教师 — 发布教学资源 / 德育活动 / 班级内容 / 技术教程 / 投票问卷</option>
+              <option value="tech">技术爱好者（教师用户）— 锅巴专区 / 电脑技术专区 / 配色坊发帖回帖</option>
+              <option value="family">家长 — 查看班级通知 / 作业 / 活动 / 食堂 / 家校留言，提交请假与反馈</option>
+              <option value="student">学生（需管理口令，由学校管理员或教师创建）— 查看资源 / 参与展示与投票</option>
+              <option value="guest">访客 — 只读：公开新闻 / 活动 / 资源 / 工具说明</option>
+              <option value="leader">学校领导（需管理口令）— 查看全校情况与统计报表，发布重要通知和批示</option>
+              <option value="bureau">教委领导（需管理口令）— 授权范围内只读查看成果、活动、安全与统计数据</option>
+              <option value="schooladmin">学校管理员（需管理口令）— 审核内容、发布通知、管理栏目 / 班级 / 教师 / 学生</option>
+              <option value="admin">超级管理员（需管理口令）— 管理全部栏目、用户、权限、内容、文件、系统设置、日志与备份</option>
             </select></div>
           <div class="field"><label>任教学科（选填）</label>
             <input id="lg-subject" placeholder="例如：科学"></div>
@@ -331,7 +338,7 @@ const LoginPanel = {
     if(role){
       role.addEventListener('change', () => {
         const w = $('#lg-code-wrap');
-        if(w) w.style.display = role.value === 'admin' ? '' : 'none';
+        if(w) w.style.display = ['admin', 'schooladmin', 'leader', 'bureau', 'student'].indexOf(role.value) >= 0 ? '' : 'none';
       });
     }
     const pwd = $('#lg-pwd');
@@ -354,7 +361,7 @@ Actions['net-demo'] = () => {
   if(p){ p.value = ''; p.focus(); }
   LoginPanel.msg('已填入姓名「管理员」，请输入管理口令（启动窗口打印，或见 data/admin_code.txt）', false);
 };
-Actions['net-skip'] = () => { closeModal(); toast('以游客身份浏览：可查看全部内容；发帖回帖时点右上角「登录」即可'); };
+Actions['net-skip'] = () => { closeModal(); toast('以访客身份浏览：可查看公开的新闻、活动、资源与工具说明；发帖回帖请点右上角「登录」'); };
 Actions['net-logout'] = async () => {
   await Net.loadPerms();
   await Net.logout();

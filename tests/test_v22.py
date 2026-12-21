@@ -302,6 +302,49 @@ def main():
           < idx.find("js/v23-datacenter.js") < idx.find("js/v23-forum.js"))
     check("README 记录 v23.0", "v23.0" in read("README.md"))
 
+
+    print("== 1b. v24.0 静态检查（九类角色 / 先审后发 / 审核中心）==")
+    roles24 = read("js/v23-roles.js")
+    net24 = read("js/net.js")
+    iden24 = read("js/identity.js")
+    comm24 = read("js/community.js")
+    gov24 = read("js/views-gov.js")
+    css24 = read("css/v23.css")
+    check("服务端定义九类角色与中文名 / 归一化",
+          'ROLES = ("admin", "schooladmin", "leader", "bureau", "teacher", "tech", "family", "student", "guest")' in srv
+          and all(x in srv for x in ("超级管理员", "学校管理员", "学校领导", "教委领导", "技术爱好者", "家长", "学生", "访客"))
+          and "def norm_role" in srv and "ROLE_ALIAS" in srv)
+    check("默认权限矩阵覆盖九角色（教委领导只读 / 访客全 0）",
+          '"bureau":     {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 1, "search": 1}' in srv
+          and '"guest":      {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 0, "search": 0}' in srv)
+    check("岗位权限组新增校务管理 / 教委督导 / 家长 / 学生",
+          all(g in srv for g in ('"school_admin"', '"bureau_view"', '"family_member"', '"student"')))
+    check("审核引擎：策略 / 免审 / 打标 / 读取过滤 / 写入门禁 / 队列 / 动作",
+          all(fn in srv for fn in ("def get_modpolicy", "def set_modpolicy", "def _mod_exempt", "def _mod_stamp_post",
+                                   "def _mod_stamp_comments", "def _mod_stamp_media", "def _mod_filter_social",
+                                   "def _mod_filter_media", "def _social_perm_gate", "def h_mod_queue", "def h_mod_act",
+                                   "def h_roles"))
+          and 'MOD_POLICY_DEFAULT = {"posts": "pre", "comments": "pre", "autoPass": 3}' in srv)
+    check("审核路由：/roles /mod/queue /mod/act /mod/policy",
+          'p == "/roles"' in srv and 'p == "/mod/queue"' in srv and 'p == "/mod/act"' in srv and 'p == "/mod/policy"' in srv)
+    check("审核 / 下载 / 权限变更写入审计日志",
+          '"审核:" + _MOD_OP_CN' in srv and '"下载文件"' in srv and '"改审核策略"' in srv)
+    check("学生不可自行注册 / 校管注册需管理口令",
+          "学生账号不能自行注册" in srv and "def h_register" in srv)
+    check("审核中心脚本 v23-roles.js 存在且 index.html 在 v23-forum.js 之后加载",
+          "window.MOD23" in roles24 and "v24-roles-page" in roles24 and "Actions['mod-approve']" in roles24
+          and "Actions['mod-reject-submit']" in roles24 and "mod-policy-save" in roles24
+          and 0 < idx.find("js/v23-forum.js") < idx.find("js/v23-roles.js"))
+    check("注册弹窗提供九类角色选项",
+          all(('value="%s"' % r) in net24 for r in ("admin", "schooladmin", "leader", "bureau", "teacher", "tech", "family", "student", "guest"))
+          and all(cn in net24 for cn in ("超级管理员", "学校管理员", "学校领导", "教委领导", "技术爱好者", "家长", "学生", "访客")))
+    check("身份门户新增教委领导只读身份", "bureau: {" in iden24 and "教委领导" in iden24 and "'bureau'" in iden24)
+    check("社区显示待审 / 退回标识", "cm-flag pend" in comm24 and "cm-flag rej" in comm24)
+    check("审核中心接入待审内容标签页", "pending" in gov24 and "MOD23" in gov24)
+    check("v24 样式：审核策略卡 / 待审条目 / 待审徽标 / 角色矩阵",
+          ".mod-policy" in css24 and ".mod-item" in css24 and ".cm-flag.pend" in css24 and ".v24-roles" in css24)
+    check("README 记录 v24.0", "v24.0" in read("README.md"))
+
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
     try:
@@ -602,6 +645,161 @@ def main():
         check("在线心跳读回含光标位置", any(isinstance(v, dict) and v.get("cursor") == "第 2 段" for v in pv.values()), str(pv)[:160])
         st, r = call(base, "POST", "/kv", {"ns": "v23", "k": "x" * 5, "v": {"a": 1}}, guest)
         check("访客（guest）也能写 v23 命名空间（协作无额外门槛）", st == 200, st)
+
+        print("== 9g. v24.0 九类角色与先审后发审核流 ==")
+        st, r = call(base, "POST", "/auth/register", {"name": "测试学生", "pwd": "test123456", "role": "student"})
+        check("学生账号无管理口令不能自行注册（403）", st == 403, str(r)[:120])
+        def _reg(path, body, ip):
+            data = json.dumps(body).encode("utf-8")
+            rq = urllib.request.Request(base + "/api" + path, data=data, method="POST",
+                                        headers={"Content-Type": "application/json", "X-Forwarded-For": ip})
+            try:
+                with urllib.request.urlopen(rq, timeout=15) as rr:
+                    return rr.status, json.loads(rr.read().decode("utf-8"))
+            except urllib.error.HTTPError as e:
+                try:
+                    return e.code, json.loads(e.read().decode("utf-8"))
+                except Exception:
+                    return e.code, {}
+        st, r = _reg("/auth/register", {"name": "测试学生", "pwd": "test123456", "role": "student", "code": code}, "10.9.0.1")
+        check("学生在管理口令下可注册且标签为「学生」",
+              st == 200 and r.get("ok") and (r.get("user") or {}).get("roleLabel") == "学生", str(r)[:160])
+        student = r.get("token")
+        st, r = _reg("/auth/register", {"name": "测试校管", "pwd": "test123456", "role": "schooladmin"}, "10.9.0.2")
+        check("学校管理员注册需要管理口令（403）", st == 403, str(r)[:120])
+        st, r = _reg("/auth/register", {"name": "测试校管", "pwd": "test123456", "role": "schooladmin", "code": code}, "10.9.0.2")
+        check("学校管理员带口令注册成功且标签正确",
+              st == 200 and (r.get("user") or {}).get("roleLabel") == "学校管理员", str(r)[:160])
+        schooladmin = r.get("token")
+        st, r = _reg("/auth/register", {"name": "测试家长", "pwd": "test123456", "role": "parent"}, "10.9.0.3")
+        check("家长角色别名 parent 归一化为 family",
+              st == 200 and r.get("ok") and (r.get("user") or {}).get("role") == "family", str(r)[:160])
+
+        st, r = call(base, "GET", "/roles")
+        roles = {x["k"]: x for x in (r.get("roles") or [])} if isinstance(r, dict) else {}
+        check("/api/roles 返回九类角色与审核策略",
+              st == 200 and len(roles) == 9
+              and all(k in roles for k in ("admin", "schooladmin", "leader", "bureau", "teacher", "tech", "family", "student", "guest"))
+              and roles.get("admin", {}).get("cn") == "超级管理员" and roles.get("bureau", {}).get("cn") == "教委领导"
+              and (r.get("policy") or {}).get("posts") == "pre", str(r)[:200])
+        check("教委领导默认只读（不可发帖回帖上传协作，可下载检索）",
+              roles.get("bureau", {}).get("caps", {}).get("post") == 0
+              and roles.get("bureau", {}).get("caps", {}).get("reply") == 0
+              and roles.get("bureau", {}).get("caps", {}).get("download") == 1)
+        check("访客默认只读（六项能力全 0）",
+              all(v == 0 for v in (roles.get("guest", {}).get("caps") or {}).values()))
+        check("学生不能发帖 / 上传但可回帖",
+              roles.get("student", {}).get("caps", {}).get("post") == 0
+              and roles.get("student", {}).get("caps", {}).get("reply") == 1
+              and roles.get("student", {}).get("caps", {}).get("attach") == 0)
+
+        st, r = call(base, "POST", "/posts", {"title": "v24待审回归帖", "body": "教师发帖默认先审后发。", "board": "教学研讨"}, teacher)
+        pid1 = ((r.get("post") or {}).get("id") or "") if isinstance(r, dict) else ""
+        check("教师发帖进入待审（pending=True）",
+              st == 200 and r.get("ok") and r.get("pending") is True and bool(pid1), str(r)[:160])
+        st, r = call(base, "GET", "/posts/%s" % pid1)
+        check("匿名读不到待审帖（404）", st == 404, st)
+        st, r = call(base, "GET", "/posts/%s" % pid1, token=teacher)
+        check("作者本人可读待审帖且 modStatus=pending",
+              st == 200 and (r.get("post") or {}).get("modStatus") == "pending", str(r)[:160])
+        st, r = call(base, "GET", "/posts?limit=60")
+        ids = [x.get("id") for x in ((r.get("posts") or []) if isinstance(r, dict) else [])]
+        check("匿名帖子列表不含待审帖", pid1 not in ids, str(ids)[:80])
+        st, r = call(base, "GET", "/mod/queue", token=teacher)
+        check("教师读审核队列被拒 403", st == 403, st)
+        st, r = call(base, "GET", "/mod/queue", token=schooladmin)
+        ql = (r.get("list") or []) if isinstance(r, dict) else []
+        check("学校管理员待审队列含新帖",
+              st == 200 and any(x.get("id") == pid1 and x.get("type") == "legacy_post" for x in ql), str(r)[:160])
+        st, r = call(base, "POST", "/mod/act", {"type": "legacy_post", "id": pid1, "op": "approve"}, schooladmin)
+        check("学校管理员审核通过", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/posts/%s" % pid1)
+        check("通过后匿名可读", st == 200 and (r.get("post") or {}).get("id") == pid1, st)
+
+        st, r = call(base, "POST", "/posts", {"title": "v24退回回归帖", "body": "退回测试。", "board": "德育园地"}, teacher)
+        pid2 = ((r.get("post") or {}).get("id") or "") if isinstance(r, dict) else ""
+        st, r = call(base, "POST", "/mod/act", {"type": "legacy_post", "id": pid2, "op": "reject"}, schooladmin)
+        check("退回不填原因被拒 400", st == 400, str(r)[:120])
+        st, r = call(base, "POST", "/mod/act", {"type": "legacy_post", "id": pid2, "op": "reject", "reason": "请补充活动安全预案"}, schooladmin)
+        check("退回填写原因成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/posts/%s" % pid2, token=teacher)
+        p2 = (r.get("post") or {}) if isinstance(r, dict) else {}
+        check("作者可见退回状态与原因",
+              p2.get("modStatus") == "rejected" and "安全预案" in (p2.get("modReason") or ""), str(p2)[:160])
+        st, r = call(base, "GET", "/posts/%s" % pid2)
+        check("退回帖匿名不可见（404）", st == 404, st)
+        st, r = call(base, "POST", "/mod/act", {"type": "legacy_post", "id": pid2, "op": "takedown", "reason": "违规下架"}, schooladmin)
+        check("已发布内容可下架", st == 200 and r.get("ok"), str(r)[:120])
+
+        st, r = call(base, "POST", "/posts/%s/reply" % pid1, {"body": "教师回帖待审回归"}, teacher)
+        rid1 = ((r.get("reply") or {}).get("id") or "") if isinstance(r, dict) else ""
+        check("教师回帖进入待审（pending=True）",
+              st == 200 and r.get("pending") is True and bool(rid1), str(r)[:160])
+        st, r = call(base, "GET", "/posts/%s" % pid1)
+        reps = (r.get("post") or {}).get("replyList") or []
+        check("待审回帖不对外显示", all(x.get("id") != rid1 for x in reps), str(reps)[:100])
+        st, r = call(base, "GET", "/mod/queue", token=admin)
+        check("审核队列含待审回帖",
+              any(x.get("id") == rid1 and x.get("type") == "legacy_reply" for x in ((r.get("list") or []) if isinstance(r, dict) else [])),
+              str(r)[:120])
+        st, r = call(base, "POST", "/mod/act", {"type": "legacy_reply", "id": rid1, "op": "approve"}, admin)
+        st, r = call(base, "GET", "/posts/%s" % pid1)
+        reps = (r.get("post") or {}).get("replyList") or []
+        check("回帖通过后公开显示", any(x.get("id") == rid1 for x in reps), str(reps)[:100])
+        st, r = call(base, "POST", "/posts/%s/reply" % pid1, {"body": "匿名访客回帖应被拒", "guestName": "访客"})
+        check("未登录访客回帖被拒 403（访客默认只读）", st == 403, st)
+        st, r = call(base, "POST", "/posts/%s/reply" % pid1, {"body": "学生回帖待审"}, student)
+        check("学生可回帖但同样先审后发", st == 200 and r.get("pending") is True, str(r)[:160])
+        st, r = call(base, "POST", "/posts/%s/reply" % pid1, {"body": "访客越权回帖"}, guest)
+        check("访客账号回帖被拒 403", st == 403, st)
+
+        st, r = call(base, "POST", "/kv", {"ns": "social", "k": "post_p_guest_v24",
+                                           "v": {"id": "p_guest_v24", "board": "edu", "zone": "tech", "author": "测试访客",
+                                                 "at": "2026-12-30T10:00:00", "title": "访客越权帖", "body": "x",
+                                                 "tags": [], "likes": [], "reacts": {}, "views": 0}}, guest)
+        check("访客写社区新帖被服务端拒绝 403", st == 403, str(r)[:120])
+        st, r = call(base, "POST", "/kv", {"ns": "social", "k": "post_p_stu_v24",
+                                           "v": {"id": "p_stu_v24", "board": "edu", "zone": "tech", "author": "测试学生",
+                                                 "at": "2026-12-30T10:00:00", "title": "学生越权帖", "body": "x",
+                                                 "tags": [], "likes": [], "reacts": {}, "views": 0}}, student)
+        check("学生写社区新帖被拒绝 403", st == 403, str(r)[:120])
+        st, r = call(base, "POST", "/kv", {"ns": "social", "k": "post_p_tech_v24",
+                                           "v": {"id": "p_tech_v24", "board": "tech", "zone": "tech", "author": "测试教师",
+                                                 "at": "2026-12-30T10:00:00", "title": "v24社区待审帖", "body": "技术区发帖先审。",
+                                                 "tags": [], "likes": [], "reacts": {}, "views": 0, "pinned": False,
+                                                 "essence": False, "locked": False, "deleted": False}}, teacher)
+        check("教师社区发帖成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/kv?ns=social&k=post_p_tech_v24")
+        check("匿名读不到待审社区帖（服务端过滤）",
+              "post_p_tech_v24" not in ((r.get("data") or {}) if isinstance(r, dict) else {}), str(r)[:120])
+        st, r = call(base, "GET", "/kv?ns=social&k=post_p_tech_v24", token=admin)
+        pv = ((r.get("data") or {}).get("post_p_tech_v24") or {}) if isinstance(r, dict) else {}
+        check("管理员可读到待审社区帖且 status=pending", pv.get("status") == "pending", str(pv)[:120])
+        st, r = call(base, "GET", "/mod/queue", token=schooladmin)
+        check("审核队列含社区待审帖",
+              any(x.get("id") == "p_tech_v24" and x.get("type") == "post" for x in ((r.get("list") or []) if isinstance(r, dict) else [])),
+              str(r)[:160])
+        st, r = call(base, "POST", "/mod/act", {"type": "post", "id": "p_tech_v24", "op": "approve"}, schooladmin)
+        st, r = call(base, "GET", "/kv?ns=social&k=post_p_tech_v24")
+        pv = ((r.get("data") or {}).get("post_p_tech_v24") or {}) if isinstance(r, dict) else {}
+        check("社区帖通过后匿名可读", pv.get("status") == "approved", str(pv)[:120])
+
+        st, r = call(base, "GET", "/mod/policy", token=teacher)
+        check("教师可读审核策略（默认先审后发）", st == 200 and (r.get("policy") or {}).get("posts") == "pre", str(r)[:120])
+        st, r = call(base, "POST", "/mod/policy", {"posts": "post", "comments": "pre", "autoPass": 3}, teacher)
+        check("教师改审核策略被拒 403", st == 403, st)
+        st, r = call(base, "POST", "/mod/policy", {"posts": "post", "comments": "pre", "autoPass": 3}, admin)
+        check("超级管理员改审核策略成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/mod/policy", token=admin)
+        check("策略读回 posts=post", st == 200 and (r.get("policy") or {}).get("posts") == "post", str(r)[:120])
+        st, r = call(base, "POST", "/mod/policy", {"posts": "pre", "comments": "pre", "autoPass": 3}, admin)
+        st, r = call(base, "GET", "/mod/policy", token=admin)
+        check("策略可恢复为先审后发", st == 200 and (r.get("policy") or {}).get("posts") == "pre", str(r)[:120])
+
+        st, r = call(base, "GET", "/admin/rows?t=audit&limit=60", token=admin)
+        rows = (r.get("rows") or []) if isinstance(r, dict) else []
+        check("审核操作写入审计日志（审核:通过 / 审核:退回）",
+              any("审核:" in str(x.get("action") or "") for x in rows), str(rows)[:120])
 
         print("== 10. 既有能力回归 ==")
         st, r = call(base, "GET", "/campus", token=teacher)

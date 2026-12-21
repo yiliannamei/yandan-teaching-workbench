@@ -34,9 +34,15 @@
     },
     visitor: {
       key: 'visitor', name: '业余浏览者', short: '访客', icon: 'eye', tone: 'amber',
-      tag: '未登录访客 · 随便逛逛', page: '校园开放日导览', home: 'visitorguide',
-      desc: '先随便逛逛：看学校在做什么、大家在聊什么，再决定要不要参与。',
-      can: ['浏览全部公开话题、影音与帮助文档', '校园开放日导览（推荐路线与精选内容）', '查看社区公约与版主名单', '注册 / 登录后即可回帖、发帖']
+      tag: '未登录访客 · 只读', page: '校园开放日导览', home: 'visitorguide',
+      desc: '只读浏览学校允许公开的新闻、活动、资源和工具说明；不查看学生个人信息、家长留言和内部教学数据。',
+      can: ['浏览公开的新闻、活动、资源与工具说明', '校园开放日导览（推荐路线与精选内容）', '查看社区公约与版主名单', '登录后按角色参与发帖、回帖与协作']
+    },
+    bureau: {
+      key: 'bureau', name: '教委领导', short: '教委领导', icon: 'chart', tone: 'teal',
+      tag: '区教委 / 督导 · 授权范围只读', page: '管理驾驶舱', home: 'leaderdesk',
+      desc: '在授权范围内查看学校公开成果、教学活动、德育活动、安全管理和统计数据；默认只读，不直接修改学校内部数据。',
+      can: ['管理驾驶舱（统计报表只读）', '学校公开成果、教学活动与德育活动', '安全管理与统计数据', '不修改学校内部数据']
     }
   };
 
@@ -45,7 +51,8 @@
     leader:  { visitorguide: 1, roles: 1, reply: 1, post: 1, upload: 1, familyzone: 1, teacherspace: 1, leaderdesk: 1, moderate: 1 },
     teacher: { visitorguide: 1, roles: 1, reply: 1, post: 1, upload: 1, familyzone: 1, teacherspace: 1, leaderdesk: 0, moderate: 0 },
     family:  { visitorguide: 1, roles: 1, reply: 1, post: 0, upload: 1, familyzone: 1, teacherspace: 0, leaderdesk: 0, moderate: 0 },
-    visitor: { visitorguide: 1, roles: 1, reply: 0, post: 0, upload: 0, familyzone: 0, teacherspace: 0, leaderdesk: 0, moderate: 0 }
+    visitor: { visitorguide: 1, roles: 1, reply: 0, post: 0, upload: 0, familyzone: 0, teacherspace: 0, leaderdesk: 0, moderate: 0 },
+    bureau:  { visitorguide: 1, roles: 1, reply: 0, post: 0, upload: 0, familyzone: 0, teacherspace: 0, leaderdesk: 1, moderate: 0 }
   };
 
   var CAP_ROWS = [
@@ -185,8 +192,9 @@
       if(!serverMode()) return 'teacher';   /* 单机 / 单文件演示：按教师视角展示全部页面 */
       var me = window.Net && Net.me;
       if(!me) return 'visitor';
-      if(me.role === 'admin' || (window.Net && Net.isForumAdmin)) return 'leader';
-      if(me.role === 'teacher') return 'teacher';
+      if(me.role === 'admin' || me.role === 'schooladmin' || me.role === 'leader' || (window.Net && Net.isForumAdmin)) return 'leader';
+      if(me.role === 'bureau') return 'bureau';
+      if(me.role === 'teacher' || me.role === 'tech') return 'teacher';
       return 'family';
     },
     current: function(){ return IDS[this.of()]; },

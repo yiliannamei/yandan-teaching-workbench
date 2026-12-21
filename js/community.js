@@ -771,6 +771,13 @@
       return true;
     }).filter(function(p){
       if(!p || p.deleted) return false;
+      /* v24.0：待审 / 退回 / 下架 / 归档内容：仅管理员、学校管理员与作者本人可见（服务端同样过滤） */
+      var _st = String(p.status || 'approved');
+      if(_st !== 'approved' && _st !== ''){
+        var _mm = (window.Net && Net.mode === 'server' && Net.me && ['admin', 'schooladmin'].indexOf(Net.me.role) >= 0);
+        var _mn = (window.Net && Net.me && Net.me.name) || '';
+        if(!_mm && p.author !== _mn) return false;
+      }
       if(Social.isBlocked(p.author)) return false;
       if(C.board !== 'all' && bkey(p.board) !== C.board && !q) return false;
       if(C.board === 'tech' && !q && C.techSub && C.techSub !== 'all' && techSubOf(p) !== C.techSub) return false;
@@ -824,6 +831,9 @@
       +     legacyFlag(p)
       +     (p.pinned ? '<span class="cm-flag pin">置顶</span>' : '')
       +     (p.essence ? '<span class="cm-flag ess">' + (window.icon ? icon('star') : '') + '精华</span>' : '')
+      +     (p.status === 'pending' ? '<span class="cm-flag pend">待审核</span>' : '')
+      +     (p.status === 'rejected' ? '<span class="cm-flag rej" title="' + esc(p.modReason || '') + '">已退回' + (p.modReason ? '：' + esc(String(p.modReason).slice(0, 16)) : '') + '</span>' : '')
+      +     ((p.status === 'taken_down' || p.status === 'archived') ? '<span class="cm-flag rej">已下架</span>' : '')
       +     poll
       +     (best ? '<span class="cm-flag best">' + (window.icon ? icon('check') : '') + '已解决</span>' : '')
       +   '</div>'
@@ -1221,9 +1231,12 @@
     var collapsed = C.collapse[c.id];
     var bestOfPost = Social.bestOf(post.id);
     var isBest = !!(bestOfPost && bestOfPost.cid === c.id);
+    var cst = '';
+    if(c.status === 'pending') cst = '<span class="cm-flag pend">待审核</span> ';
+    else if(c.status === 'rejected') cst = '<span class="cm-flag rej" title="' + esc(c.modReason || '') + '">已退回</span> ';
     var body = c.deleted
       ? '<p class="cm-c-text deleted">这条评论已被删除</p>'
-      : '<div class="cm-c-text">' + textHtml(c.text) + '</div>';
+      : '<div class="cm-c-text">' + cst + textHtml(c.text) + '</div>';
     var ops = '';
     if(!c.deleted){
       ops = '<div class="cm-c-ops">'
@@ -1378,6 +1391,9 @@
       +     (post.pinned ? '<span class="cm-flag pin">置顶</span>' : '')
       +     (post.essence ? '<span class="cm-flag ess">' + (window.icon ? icon('star') : '') + '精华</span>' : '')
       +     (post.locked ? '<span class="cm-flag lock">已锁定</span>' : '')
+      +     (post.status === 'pending' ? '<span class="cm-flag pend">待审核</span>' : '')
+      +     (post.status === 'rejected' ? '<span class="cm-flag rej" title="' + esc(post.modReason || '') + '">已退回' + (post.modReason ? '：' + esc(String(post.modReason).slice(0, 24)) : '') + '</span>' : '')
+      +     ((post.status === 'taken_down' || post.status === 'archived') ? '<span class="cm-flag rej">已下架</span>' : '')
       +     (best ? '<span class="cm-flag best">' + (window.icon ? icon('check') : '') + '已解决</span>' : '') + '</div>'
       +   '<h2 class="cm-d-title">' + esc(post.title) + '</h2>'
       +   '<div class="cm-d-meta">' + avatar(post.author) + '<div><button type="button" class="cm-c-author" data-act="sm-user" data-u="' + esc(post.author) + '">' + esc(post.author) + '</button>'

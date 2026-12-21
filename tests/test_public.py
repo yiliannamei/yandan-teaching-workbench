@@ -105,16 +105,18 @@ def main():
     check("公网回帖成功（登录教师）", st == 200 and isinstance(rp, dict) and rp.get("ok") is True, st)
 
     st, gr = req(base, "/api/posts/%s/reply" % pid, "POST",
-                 {"body": "公网回帖验证：不登录的访客也能回帖。", "guestName": "访客家长"})
-    check("公网回帖成功（未登录访客）", st == 200 and isinstance(gr, dict) and gr.get("ok") is True, st)
+                 {"body": "公网回帖验证：不登录的访客默认只读。", "guestName": "访客家长"})
+    check("未登录访客回帖被拒 403（v24 访客默认只读）", st == 403, st)
+
+    st, rl = req(base, "/api/roles")
+    check("九类角色矩阵可读（v24.0）", st == 200 and isinstance(rl, dict) and len(rl.get("roles") or []) == 9, st)
 
     st, one = req(base, "/api/posts/%s" % pid)
     post = one.get("post") if isinstance(one, dict) else None
     reps = post.get("replyList") if isinstance(post, dict) else None
     check("帖子详情能读到新帖", st == 200 and isinstance(post, dict) and bool(post.get("id")), st)
-    check("回帖已入库（登录 + 访客共 2 条）", isinstance(reps, list) and len(reps) >= 2,
+    check("回帖已入库（登录 1 条）", isinstance(reps, list) and len(reps) >= 1,
           len(reps) if isinstance(reps, list) else reps)
-    check("访客回帖带访客标识", isinstance(reps, list) and any(r.get("guest") for r in reps))
 
     st, v22 = req(base, "/api/v22")
     check("/api/v22 融合模块可读", st == 200 and isinstance(v22, dict) and v22.get("ok") is True, st)

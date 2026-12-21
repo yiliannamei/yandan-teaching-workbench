@@ -169,8 +169,11 @@
     var body = '';
     if(adm){
       var tab = GOV.tab;
-      if(['reports', 'appeals', 'done', 'audit', 'real'].indexOf(tab) < 0) tab = 'reports';
+      if(['pending', 'reports', 'appeals', 'done', 'audit', 'real'].indexOf(tab) < 0) tab = 'reports';
+      var MOD = window.MOD23 || null;
+      if(MOD) MOD.ensure();
       var tabs = [
+        ['pending', '待审内容', (MOD && MOD.total) || 0],
         ['reports', '待处理举报', openRp.length],
         ['appeals', '申诉复核', openAp.length],
         ['done', '已处理举报', doneRp.length],
@@ -180,7 +183,8 @@
       var tabBar = '<div class="gov-tabs" role="tablist">' + tabs.map(function(t){
         return '<button type="button" role="tab" aria-selected="' + (tab === t[0]) + '" class="gov-tab' + (tab === t[0] ? ' on' : '') + '" data-act="gov-tab" data-t="' + t[0] + '">' + t[1] + '<i>' + t[2] + '</i></button>';
       }).join('') + '</div>';
-      if(tab === 'reports') body = openRp.length ? openRp.map(rpRow).join('') : emptyBox('check', '当前没有待处理举报', '新的举报会实时出现在这里；处理动作会自动写入治理日志。');
+      if(tab === 'pending') body = MOD ? MOD.panelHtml() : emptyBox('check', '待审队列需要服务器模式', '请通过 server.py 启动后使用。');
+      else if(tab === 'reports') body = openRp.length ? openRp.map(rpRow).join('') : emptyBox('check', '当前没有待处理举报', '新的举报会实时出现在这里；处理动作会自动写入治理日志。');
       else if(tab === 'appeals') body = openAp.length ? openAp.map(function(a){ return apRow(a, true); }).join('') : emptyBox('check', '没有待复核的申诉', '用户对处理结果有异议时可在「审核与申诉」提交申诉，管理员在这里复核。');
       else if(tab === 'done') body = doneRp.length ? doneRp.map(rpRow).join('') : emptyBox('doc', '还没有处理记录', '处理举报后，记录会保留在这里。');
       else if(tab === 'audit') body = auds.length ? '<div class="gov-timeline">' + auds.slice(0, 120).map(auditRow).join('') + '</div>' : emptyBox('shield', '暂无治理日志', '置顶、加精、锁定、移动板块、删除内容、处理举报、复核申诉等动作都会自动写入这里，只增不改。');
@@ -273,7 +277,7 @@
   }
 
   /* ------------------ 审核页动作 ------------------ */
-  Actions['gov-tab'] = function(ds){ GOV.tab = ds.t || 'reports'; if(ds.t === 'real') setTimeout(loadSsoBox, 60); App.render(); };
+  Actions['gov-tab'] = function(ds){ GOV.tab = ds.t || 'reports'; if(ds.t === 'real') setTimeout(loadSsoBox, 60); if(ds.t === 'pending' && window.MOD23) MOD23.ensure(true); App.render(); };
   Actions['gov-rp-goto'] = function(ds){
     if(App.route !== 'community') location.hash = '#/community';
     setTimeout(function(){ if(window.Actions && Actions['cm-open']) Actions['cm-open']({ id: ds.pid }); }, 120);

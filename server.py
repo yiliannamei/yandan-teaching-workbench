@@ -531,6 +531,16 @@ def _migrate(c):
             c.execute("ALTER TABLE posts ADD COLUMN accepted TEXT DEFAULT ''")
         if t == "replies" and "guest" not in have:
             c.execute("ALTER TABLE replies ADD COLUMN guest INTEGER DEFAULT 0")
+        # v24.0：审核状态（approved / pending / rejected / taken_down / archived）
+        if "mod_status" not in have:
+            c.execute("ALTER TABLE %s ADD COLUMN mod_status TEXT DEFAULT 'approved'" % t)
+        if "mod_reason" not in have:
+            c.execute("ALTER TABLE %s ADD COLUMN mod_reason TEXT DEFAULT ''" % t)
+    try:
+        if "mod_status" not in cols("share_items"):
+            c.execute("ALTER TABLE share_items ADD COLUMN mod_status TEXT DEFAULT 'approved'")
+    except Exception:
+        pass
     # v3.0：岗位权限组（决定发帖/回帖/附件大小等分级能力）
     ucols = cols("users")
     if "perm_group" not in ucols:
@@ -786,15 +796,66 @@ def user_by_token(token):
         ).fetchone()
     if not row or not row["active"]:
         return None
-    return {"id": row["id"], "name": row["name"], "role": row["role"], "subject": row["subject"]}
+    _rr = norm_role(row["role"])
+    return {"id": row["id"], "name": row["name"], "role": _rr, "roleLabel": ROLE_CN.get(_rr, _rr),
+            "subject": row["subject"]}
+
+
+# ===============================================================
+# v24.0 九类角色
+#   admin 超级管理员 / schooladmin 学校管理员 / leader 学校领导 / bureau 教委领导 /
+#   teacher 教师 / family 家长 / student 学生 / tech 技术爱好者（教师用户）/ guest 访客
+#   账号角色存 users.role；兼容旧值与别名（admin 即超级管理员）
+# ===============================================================
+ROLES = ("admin", "schooladmin", "leader", "bureau", "teacher", "tech", "family", "student", "guest")
+ROLE_CN = {
+    "admin": "超级管理员", "schooladmin": "学校管理员", "leader": "学校领导",
+    "bureau": "教委领导", "teacher": "教师", "tech": "技术爱好者",
+    "family": "家长", "student": "学生", "guest": "访客",
+}
+ROLE_DESC = {
+    "admin": "管理全部栏目、用户、权限、内容、评论、文件、工具、系统设置、日志和数据备份",
+    "schooladmin": "审核帖子 / 评论 / 视频 / 图片 / 附件 / 投票 / 工具提交，发布学校通知，管理栏目、班级、教师和学生信息",
+    "leader": "查看全校教学、德育、活动、食堂、家校沟通、技术学习与内容发布情况，查看统计报表，可发布重要通知和批示",
+    "bureau": "在授权范围内查看学校公开成果、教学活动、德育活动、安全管理和统计数据；默认只读，不直接修改学校内部数据",
+    "teacher": "发布教学资源、日常工作材料、德育活动、班级内容、学生作品、技术教程、配色作品和投票问卷，回复家长留言",
+    "family": "查看孩子所在班级的通知、作业、活动、学生作品、食堂信息和家校留言，提交请假、问卷、反馈和经授权的作品",
+    "student": "在教师或家长授权下查看学习资源、参与作品展示、投票和校园活动；不自行注册，不发布未经审核的内容",
+    "tech": "在锅巴专区、电脑技术专区、配色坊发帖、回帖、上传教程和分享工具，发布内容遵守审核规则",
+    "guest": "只能查看学校允许公开的新闻、活动、资源和工具说明，不能查看学生个人信息、家长留言和内部教学数据",
+}
+ROLE_ALIAS = {
+    "superadmin": "admin", "super_admin": "admin", "school_admin": "schooladmin",
+    "principal": "leader", "edu_leader": "bureau", "parent": "family",
+    "visitor": "guest", "technician": "tech", "teacher_tech": "tech",
+    "技术爱好者": "tech", "家长": "family", "学生": "student", "教师": "teacher",
+    "访客": "guest", "超级管理员": "admin", "学校管理员": "schooladmin",
+    "学校领导": "leader", "教委领导": "bureau",
+}
+ADMIN_ROLES = ("admin",)
+SCHOOL_ADMIN_ROLES = ("admin", "schooladmin")
+LEADER_ROLES = ("admin", "schooladmin", "leader")
+STAFF_ROLES = ("admin", "schooladmin", "leader", "teacher", "tech")
+# 技术爱好者可发帖的专区（锅巴专区 / 电脑技术专区 / 配色坊）
+TECH_BOARDS = ("锅巴专区", "电脑技术专区", "配色坊", "tech", "colorlab", "guoba", "电脑技术")
+
+
+def norm_role(r):
+    r = str(r or "").strip()
+    r = ROLE_ALIAS.get(r, r)
+    return r if r in ROLES else "guest"
+
+
+def role_cn(r):
+    return ROLE_CN.get(norm_role(r), "访客")
 
 
 def need(me, roles=("admin",)):
     if not me:
         return "请先登录"
-    if me["role"] not in roles:
-        return "权限不足（需要：" + "/".join(roles) + "）"
-    return None
+    if role_of(me) in roles:
+        return None
+    return "权限不足（需要：" + "/".join(ROLE_CN.get(x, x) for x in roles) + "）"
 
 
 # ===============================================================
@@ -810,9 +871,15 @@ CAP_LABEL = {
     "search": "全站检索",
 }
 DEFAULT_PERMS = {
-    "admin":   {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
-    "teacher": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
-    "guest":   {"post": 0, "reply": 1, "attach": 1, "collab": 0, "download": 1, "search": 0},
+    "admin":      {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "schooladmin": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "leader":     {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "bureau":     {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 1, "search": 1},
+    "teacher":    {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "tech":       {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "family":     {"post": 0, "reply": 1, "attach": 1, "collab": 0, "download": 1, "search": 0},
+    "student":    {"post": 0, "reply": 1, "attach": 0, "collab": 0, "download": 1, "search": 0},
+    "guest":      {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 0, "search": 0},
 }
 
 
@@ -827,7 +894,7 @@ def get_perms():
     except Exception:
         return {k: dict(v) for k, v in DEFAULT_PERMS.items()}
     out = {}
-    for role in ("admin", "teacher", "guest"):
+    for role in ROLES:
         base = dict(DEFAULT_PERMS[role])
         got = raw.get(role) or {}
         for cap in CAPS:
@@ -842,7 +909,7 @@ def get_perms():
 
 def set_perms(raw):
     cur = get_perms()
-    for role in ("admin", "teacher", "guest"):
+    for role in ROLES:
         got = raw.get(role) or {}
         for cap in CAPS:
             if cap in got:
@@ -858,7 +925,7 @@ def set_perms(raw):
 
 def role_of(me):
     """未登录按 guest 处理 —— 这样'访客能不能回帖'是一个可配置项。"""
-    return (me["role"] if me else "guest")
+    return norm_role(me["role"]) if me else "guest"
 
 
 def can(me, cap):
@@ -934,7 +1001,8 @@ def attach_limit(me):
 
 
 def is_forum_admin(me):
-    return bool(me and role_of(me) == "admin")
+    """论坛治理身份：超级管理员 / 学校管理员（审核、下架、置顶、加精等）。"""
+    return bool(me and role_of(me) in ("admin", "schooladmin"))
 
 
 # ===============================================================
@@ -981,10 +1049,17 @@ def h_register(body, me):
         return {"ok": False, "error": "姓名需 2—20 个字"}, 400
     if len(pwd) < 6:
         return {"ok": False, "error": "密码至少 6 位"}, 400
-    if role not in ("admin", "teacher", "guest"):
+    raw_role = str(body.get("role") or "teacher").strip()
+    role = norm_role(raw_role)
+    if raw_role not in ROLES and raw_role not in ROLE_ALIAS:
         role = "teacher"
-    if role == "admin" and code != admin_code():
-        return {"ok": False, "error": "管理口令不对"}, 403
+    if role == "student":
+        # v24.0：学生不能自行注册，须由学校管理员 / 教师用管理口令代为创建
+        if code != admin_code():
+            return {"ok": False, "error": "学生账号不能自行注册：请由学校管理员或教师用管理口令创建"}, 403
+    elif role in ("admin", "schooladmin", "leader", "bureau"):
+        if code != admin_code():
+            return {"ok": False, "error": "管理口令不对"}, 403
     # 注册限速：防止同一台机器批量注册蹭满账号表
     _ip = getattr(_TLS, "ip", "") or "?"
     _now = time.time()
@@ -1003,7 +1078,8 @@ def h_register(body, me):
         audit(c, name, role, "注册", "users", "角色 " + role)
         c.commit()
     return {"ok": True, "token": token,
-            "user": {"id": cur.lastrowid, "name": name, "role": role, "subject": subject}}
+            "user": {"id": cur.lastrowid, "name": name, "role": role, "roleLabel": ROLE_CN.get(role, role),
+                     "subject": subject}}
 
 
 def _fail_key(name):
@@ -1050,8 +1126,9 @@ def h_login(body, me):
         c.execute("UPDATE users SET last_login=? WHERE id=?", (now_iso(), row["id"]))
         audit(c, row["name"], row["role"], "登录")
         c.commit()
+    _r = norm_role(row["role"])
     return {"ok": True, "token": token,
-            "user": {"id": row["id"], "name": row["name"], "role": row["role"],
+            "user": {"id": row["id"], "name": row["name"], "role": _r, "roleLabel": ROLE_CN.get(_r, _r),
                      "subject": row["subject"]}}
 
 
@@ -1064,7 +1141,7 @@ def h_logout(body, me, token=""):
 
 
 def h_users(q, me):
-    err = need(me)
+    err = need(me, ("admin", "schooladmin", "leader"))
     if err:
         return {"ok": False, "error": err}, 403
     args = q or {}
@@ -1145,8 +1222,8 @@ def h_user_role(uid_, body, me):
     active = body.get("active")
     grp = str(body.get("group") or "")
     with _DB_LOCK, conn() as c:
-        if role in ("admin", "teacher", "guest"):
-            c.execute("UPDATE users SET role=? WHERE id=?", (role, uid_))
+        if norm_role(role) in ROLES and (role in ROLES or role in ROLE_ALIAS):
+            c.execute("UPDATE users SET role=? WHERE id=?", (norm_role(role), uid_))
         if grp in PERM_GROUPS:
             c.execute("UPDATE users SET perm_group=? WHERE id=?", (grp, uid_))
         if active is not None:
@@ -1167,6 +1244,8 @@ def post_row(r, replies=0, likes=0, liked=False, marked=False):
             "accepted": (r["accepted"] if "accepted" in r.keys() else "") or "",
             "likes": likes, "liked": bool(liked), "marked": bool(marked),
             "updatedAt": (r["updated_at"] if "updated_at" in r.keys() else "") or "",
+            "modStatus": (r["mod_status"] if "mod_status" in r.keys() else "approved") or "approved",
+            "modReason": (r["mod_reason"] if "mod_reason" in r.keys() else "") or "",
             "attach": _load_attach(r), "replies": replies}
 
 
@@ -1207,6 +1286,13 @@ def h_posts(q, me=None):
            "(SELECT COUNT(*) FROM post_like l WHERE l.post_id=p.id) lc "
            "FROM posts p WHERE p.deleted=0")
     vals = []
+    # v24.0：待审 / 退回 / 下架 / 归档的帖子不进入公开列表（审核人与作者本人可见）
+    if not _is_mod(me):
+        if me:
+            sql += " AND (COALESCE(p.mod_status,'approved')='approved' OR p.author=?)"
+            vals.append(me["name"])
+        else:
+            sql += " AND COALESCE(p.mod_status,'approved')='approved'"
     if board and board != "all":
         sql += " AND p.board=?"
         vals.append(board)
@@ -1290,20 +1376,24 @@ def h_post_new(body, me):
     if isinstance(tags, list):
         tags = ",".join(str(t)[:12] for t in tags)
     pid = uid("p")
+    pend = 0 if _mod_exempt(me, "posts") else 1
     with _DB_LOCK, conn() as c:
         c.execute(
-            "INSERT INTO posts(id,title,body,board,tags,author,uid,created_at,updated_at,attach) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO posts(id,title,body,board,tags,author,uid,created_at,updated_at,attach,mod_status) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (pid, title, text, str(body.get("board") or "教学研讨")[:20],
              (tags or "")[:80], me["name"], me["id"], now_iso(), now_iso(),
-             _attach_list(body)),
+             _attach_list(body), "pending" if pend else "approved"),
         )
         audit(c, me["name"], me["role"], "发帖", "posts#" + pid, title)
         notify_mentions(c, "%s %s" % (title, text), me, "posts#" + pid)
         c.commit()
         r = c.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
     realtime_notice("forum", act="post", pid=pid, title=title, by=me["name"])
-    return {"ok": True, "post": post_row(r, 0)}
+    out = {"ok": True, "post": post_row(r, 0), "pending": bool(pend)}
+    if pend:
+        out["msg"] = "已提交，等待学校管理员审核通过后公开"
+    return out
 
 
 def h_post_one(pid, me=None):
@@ -1311,11 +1401,25 @@ def h_post_one(pid, me=None):
         r = c.execute("SELECT * FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
         if not r:
             return {"ok": False, "error": "帖子不存在或已删除"}, 404
+        _mst = str(r["mod_status"] or "approved") if "mod_status" in r.keys() else "approved"
+        if _mst != "approved" and not _is_mod(me) and not (me and r["uid"] == me["id"]):
+            return {"ok": False, "error": "该内容待审核或已下架"}, 404
         c.execute("UPDATE posts SET views=views+1 WHERE id=?", (pid,))
         c.commit()
-        reps = c.execute(
-            "SELECT * FROM replies WHERE post_id=? AND deleted=0 ORDER BY created_at", (pid,)
-        ).fetchall()
+        if _is_mod(me):
+            reps = c.execute(
+                "SELECT * FROM replies WHERE post_id=? AND deleted=0 ORDER BY created_at", (pid,)
+            ).fetchall()
+        elif me:
+            reps = c.execute(
+                "SELECT * FROM replies WHERE post_id=? AND deleted=0 "
+                "AND (COALESCE(mod_status,'approved')='approved' OR uid=?) ORDER BY created_at",
+                (pid, me["id"])).fetchall()
+        else:
+            reps = c.execute(
+                "SELECT * FROM replies WHERE post_id=? AND deleted=0 "
+                "AND COALESCE(mod_status,'approved')='approved' ORDER BY created_at", (pid,)
+            ).fetchall()
         lc = c.execute("SELECT COUNT(*) n FROM post_like WHERE post_id=?",
                        (pid,)).fetchone()["n"]
         liked, marked = _my_likes(c, me["id"]) if me else (set(), set())
@@ -1324,6 +1428,8 @@ def h_post_one(pid, me=None):
                          "createdAt": x["created_at"],
                          "mine": bool(me and x["uid"] == me["id"]),
                          "guest": bool(x["guest"]) if "guest" in x.keys() else False,
+                         "status": (x["mod_status"] if "mod_status" in x.keys() else "approved") or "approved",
+                         "modReason": (x["mod_reason"] if "mod_reason" in x.keys() else "") or "",
                          "attach": _load_attach(x)} for x in reps]
     return {"ok": True, "post": out}
 
@@ -1361,6 +1467,7 @@ def h_post_reply(pid, body, me):
             return {"ok": False,
                     "error": "访客 1 分钟最多回 10 条，请 %d 秒后再试（登录后不限）" % wait}, 429
         _GUEST_REPLY[ip] = hist + [nowt]
+    rpend = 0 if (me and _mod_exempt(me, "comments")) else 1
     with _DB_LOCK, conn() as c:
         p = c.execute("SELECT locked,title FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
         if not p:
@@ -1369,9 +1476,10 @@ def h_post_reply(pid, body, me):
             return {"ok": False, "error": "该帖已锁定，不能再回复"}, 403
         rid = uid("r")
         c.execute(
-            "INSERT INTO replies(id,post_id,body,author,uid,created_at,attach,guest) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            (rid, pid, text[:4000], who, wuid, now_iso(), _attach_list(body), guest),
+            "INSERT INTO replies(id,post_id,body,author,uid,created_at,attach,guest,mod_status) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (rid, pid, text[:4000], who, wuid, now_iso(), _attach_list(body), guest,
+             "pending" if rpend else "approved"),
         )
         c.execute("UPDATE posts SET updated_at=? WHERE id=?", (now_iso(), pid))
         # 被回复的人收到提醒（自己的帖被别人回）
@@ -1387,9 +1495,13 @@ def h_post_reply(pid, body, me):
         audit(c, who, (me["role"] if me else "guest"), "回帖", "posts#" + pid, text[:60])
         c.commit()
     realtime_notice("forum", act="reply", pid=pid, by=who)
-    return {"ok": True, "reply": {"id": rid, "body": text, "author": who,
+    out = {"ok": True, "reply": {"id": rid, "body": text, "author": who,
                                  "guest": guest, "createdAt": now_iso(),
-                                 "attach": _attach_list(body)}}
+                                 "attach": _attach_list(body), "status": "pending" if rpend else "approved"},
+           "pending": bool(rpend)}
+    if rpend:
+        out["msg"] = "回帖已提交，等待审核通过后公开"
+    return out
 
 
 def h_post_op(pid, body, me):
@@ -1405,22 +1517,22 @@ def h_post_op(pid, body, me):
             return {"ok": False, "error": err}, 403
     with _DB_LOCK, conn() as c:
         if op == "pin":
-            err = need(me)
+            err = need(me, SCHOOL_ADMIN_ROLES)
             if err:
                 return {"ok": False, "error": err}, 403
             c.execute("UPDATE posts SET pinned=1-pinned WHERE id=?", (pid,))
         elif op == "lock":
-            err = need(me)
+            err = need(me, SCHOOL_ADMIN_ROLES)
             if err:
                 return {"ok": False, "error": err}, 403
             c.execute("UPDATE posts SET locked=1-locked WHERE id=?", (pid,))
         elif op == "essence":
-            err = need(me, ("admin", "teacher"))
+            err = need(me, ("admin", "schooladmin", "teacher"))
             if err:
-                return {"ok": False, "error": "只有管理员和会员能标精华"}, 403
+                return {"ok": False, "error": "只有管理员、学校管理员和教师能标精华"}, 403
             c.execute("UPDATE posts SET essence=1-essence WHERE id=?", (pid,))
         elif op == "del":
-            err = need(me)
+            err = need(me, SCHOOL_ADMIN_ROLES)
             if err:
                 return {"ok": False, "error": err}, 403
             c.execute("UPDATE posts SET deleted=1 WHERE id=?", (pid,))
@@ -1428,7 +1540,7 @@ def h_post_op(pid, body, me):
             own = c.execute("SELECT uid FROM posts WHERE id=?", (pid,)).fetchone()
             if not own:
                 return {"ok": False, "error": "帖子不存在"}, 404
-            if me["role"] != "admin" and own["uid"] != me["id"]:
+            if role_of(me) not in ("admin", "schooladmin") and own["uid"] != me["id"]:
                 return {"ok": False, "error": "只能编辑自己的帖子"}, 403
             title = str(body.get("title") or "").strip()[:120]
             text = str(body.get("body") or "").strip()
@@ -1441,7 +1553,7 @@ def h_post_op(pid, body, me):
             owner = c.execute("SELECT uid FROM replies WHERE id=?", (rid,)).fetchone()
             if not owner:
                 return {"ok": False, "error": "回复不存在"}, 404
-            if me["role"] != "admin" and owner["uid"] != me["id"]:
+            if role_of(me) not in ("admin", "schooladmin") and owner["uid"] != me["id"]:
                 return {"ok": False, "error": "只能删自己的回复"}, 403
             c.execute("UPDATE replies SET deleted=1 WHERE id=?", (rid,))
         else:
@@ -1587,11 +1699,25 @@ PERM_GROUPS = {
     "homeroom":      {"name": "班级导师", "order": 4, "attach": 512, "quota": 15360, "manage": 0,
         "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
         "note": "侧重班级日常：考勤、课上表现、学生互评，单文件 512MB / 总空间 15GB"},
-    "guest":         {"name": "家长朋友", "order": 5, "attach": 64, "quota": 1024, "manage": 0,
+    "school_admin":  {"name": "校务管理", "order": 0, "attach": 1024, "quota": 0, "manage": 1,
+        "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+        "note": "审核帖子 / 评论 / 影音 / 工具提交，发布学校通知，管理栏目、班级、教师和学生信息；单文件 1GB"},
+    "bureau_view":   {"name": "教委督导（只读）", "order": 6, "attach": 0, "quota": 0, "manage": 0,
+        "caps": {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 1, "search": 1},
+        "note": "授权范围内查看公开成果、教学活动、德育活动、安全管理与统计数据；默认只读"},
+    "family_member": {"name": "家长", "order": 5, "attach": 64, "quota": 1024, "manage": 0,
         "caps": {"post": 0, "reply": 1, "attach": 1, "collab": 0, "download": 1, "search": 0},
-        "note": "只读与回帖，不可发起新话题、不可全站检索，单文件 64MB / 总空间 1GB"},
+        "note": "查看班级通知、作业、活动、作品、食堂与家校留言；提交请假、问卷、反馈与经授权的作品；单文件 64MB"},
+    "student":       {"name": "学生", "order": 7, "attach": 32, "quota": 512, "manage": 0,
+        "caps": {"post": 0, "reply": 1, "attach": 0, "collab": 0, "download": 1, "search": 0},
+        "note": "在教师或家长授权下查看学习资源、参与作品展示、投票和校园活动；发布内容一律先审后发"},
+    "guest":         {"name": "访客", "order": 8, "attach": 0, "quota": 0, "manage": 0,
+        "caps": {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 0, "search": 0},
+        "note": "只读：查看学校允许公开的新闻、活动、资源和工具说明，不可发帖、回帖、上传或下载附件"},
 }
-ROLE_GROUP = {"admin": "forum_admin", "teacher": "subject_teacher", "guest": "guest"}
+ROLE_GROUP = {"admin": "forum_admin", "schooladmin": "school_admin", "leader": "grade_leader",
+              "bureau": "bureau_view", "teacher": "subject_teacher", "tech": "subject_teacher",
+              "family": "family_member", "student": "student", "guest": "guest"}
 
 
 def get_boards():
@@ -2168,7 +2294,7 @@ def h_report(body, me):
 
 
 def h_admin_reports(q, me):
-    err = need(me)
+    err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
         return {"ok": False, "error": err}, 403
     with _DB_LOCK, conn() as c:
@@ -2242,7 +2368,7 @@ def h_boards(q):
 
 
 def h_admin_board(body, me):
-    err = need(me)
+    err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
         return {"ok": False, "error": err}, 403
     arr = get_boards()
@@ -2604,6 +2730,7 @@ def h_share_push(body, me):
     if not isinstance(items, list):
         items = []
     items = items[:50]          # 单次最多 50 条，防灌库
+    _sst = "approved" if _mod_exempt(me, "posts") else "pending"
     with _DB_LOCK, conn() as c:
         have = {r["id"] for r in c.execute("SELECT id FROM share_items").fetchall()}
         added = 0
@@ -2613,11 +2740,11 @@ def h_share_push(body, me):
             sid = it.get("id") or uid("s")
             if sid in have:
                 continue
-            c.execute("INSERT OR REPLACE INTO share_items(id,title,desc,kind,url,author,created_at) "
-                      "VALUES(?,?,?,?,?,?,?)",
+            c.execute("INSERT OR REPLACE INTO share_items(id,title,desc,kind,url,author,created_at,mod_status) "
+                      "VALUES(?,?,?,?,?,?,?,?)",
                       (sid, str(it.get("title"))[:120], str(it.get("desc") or "")[:500],
                        str(it.get("kind") or "资源"), str(it.get("url") or ""),
-                       str(it.get("author") or (me or {}).get("name") or "匿名"), now_str()))
+                       str(it.get("author") or (me or {}).get("name") or "匿名"), now_str(), _sst))
             have.add(sid)
             added += 1
         audit(c, (me or {}).get("name", "匿名"), (me or {}).get("role", "guest"),
@@ -3002,7 +3129,7 @@ def _x_scope(me):
     if not me:
         return "guest"
     gid = group_of(me)
-    if gid == "forum_admin":
+    if gid in ("forum_admin", "school_admin"):
         return "admin"
     if gid == "grade_leader":
         return "lead"
@@ -3111,7 +3238,7 @@ def _x_eval(c, me, scope, ctx=None):
 def _x_users(c, me, scope, ctx=None):
     # 组配置必须在进锁前取好：_DB_LOCK 不是可重入锁，锁内再查会把自己锁死
     gc = (ctx or {}).get("gc") or group_config()
-    role_cn = {"admin": "管理员", "teacher": "教师", "guest": "访客"}
+    role_cn = ROLE_CN
     out = []
     for r in c.execute("SELECT name,subject,role,perm_group,active,created_at,last_login "
                        "FROM users ORDER BY id").fetchall():
@@ -4113,6 +4240,14 @@ def dispatch(method, path, q, body, me, token):
             return h_perms(q)
         if p == "/admin/users":
             return h_users_admin(q, me)
+        if p == "/roles":
+            return h_roles(q, me)
+        if p == "/mod/queue":
+            return h_mod_queue(q, me)
+        if p == "/mod/policy":
+            if not (me and role_of(me) in ("admin", "schooladmin", "leader", "teacher")):
+                return {"ok": False, "error": "请先登录"}, 403
+            return {"ok": True, "policy": get_modpolicy()}, 200
         if p == "/posts":
             return h_posts(q, me), 200
         if p == "/search":
@@ -4196,7 +4331,12 @@ def dispatch(method, path, q, body, me, token):
                     "files": len(os.listdir(SHARE_FILE_DIR)), "host": socket.gethostname()}, 200
         if p == "/share":
             with _DB_LOCK, conn() as c:
-                rows = c.execute("SELECT * FROM share_items ORDER BY created_at DESC").fetchall()
+                if _is_mod(me):
+                    rows = c.execute("SELECT * FROM share_items ORDER BY created_at DESC").fetchall()
+                else:
+                    rows = c.execute("SELECT * FROM share_items WHERE COALESCE(mod_status,'approved')='approved' "
+                                     "OR author=? ORDER BY created_at DESC",
+                                     ((me or {}).get("name", ""),)).fetchall()
             return {"ok": True, "items": [dict(r) for r in rows],
                     "total": len(rows), "updated": now_str()}, 200
         if p == "/export/meta":
@@ -4256,6 +4396,18 @@ def dispatch(method, path, q, body, me, token):
             return h_perms_set(B, me)
         if p == "/admin/user":
             return h_user_op(B, me)
+        if p == "/mod/act":
+            return h_mod_act(B, me)
+        if p == "/mod/policy":
+            err = need(me)
+            if err:
+                return {"ok": False, "error": err}, 403
+            cur = set_modpolicy(B if isinstance(B, dict) else {})
+            with _DB_LOCK, conn() as c:
+                audit(c, me["name"], me["role"], "改审核策略", "config#modpolicy",
+                      json.dumps(cur, ensure_ascii=False)[:180])
+                c.commit()
+            return {"ok": True, "policy": cur}, 200
         if p == "/report":
             return h_report(B, me)
         if p == "/notices/read":
@@ -4828,7 +4980,8 @@ class Handler(SimpleHTTPRequestHandler):
             _q = parse_qs(_u.query)
             _tok = (self.headers.get("X-Token") or "") or \
                    ((_q.get("t") or [""])[0])
-            if not can(user_by_token(_tok), "download"):
+            _dlme = user_by_token(_tok)
+            if not can(_dlme, "download"):
                 self._json({"ok": False, "error": "当前身份没有下载共享资源的权限"}, 403)
                 return
             name = safe_name(unquote(path[len("/share_files/"):]))
@@ -4836,6 +4989,14 @@ class Handler(SimpleHTTPRequestHandler):
             if not os.path.isfile(fp):
                 self._json({"ok": False, "error": "文件不存在"}, 404)
                 return
+            # v24.0：文件下载写入操作日志（谁、什么身份、下了哪个文件）
+            try:
+                with _DB_LOCK, conn() as _c:
+                    audit(_c, (_dlme or {}).get("name", "访客"), (_dlme or {}).get("role", "guest"),
+                          "下载文件", "share_files#" + name, name)
+                    _c.commit()
+            except Exception:
+                pass
             size = os.path.getsize(fp)
             # 响应头只能是 latin-1，中文文件名必须走 RFC 5987 百分号编码，
             # 另给一个纯 ASCII 的 filename 兜底（老浏览器 / 迅雷这类下载器）
@@ -5489,7 +5650,7 @@ def user_stats(c, uid_):
 
 
 def h_users_admin(q, me):
-    err = need(me)
+    err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
         return {"ok": False, "error": err}, 403
     # 组配置与角色矩阵在锁外预取，避免与下面的 with _DB_LOCK 嵌套自锁
@@ -5524,7 +5685,7 @@ def h_users_admin(q, me):
 
 
 def h_user_op(body, me):
-    err = need(me)
+    err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
         return {"ok": False, "error": err}, 403
     op = str(body.get("op") or "")
@@ -5540,10 +5701,15 @@ def h_user_op(body, me):
             return {"ok": False, "error": "用户不存在"}, 404
         if tid == me["id"] and op in ("role", "disable", "del"):
             return {"ok": False, "error": "不能对自己执行这个操作"}, 400
+        # v24.0：学校管理员不能动超级管理员 / 校领导 / 教委领导账号
+        if role_of(me) == "schooladmin" and norm_role(t["role"]) in ("admin", "schooladmin", "leader", "bureau"):
+            return {"ok": False, "error": "学校管理员不能修改超级管理员或校 / 区级领导账号"}, 403
         if op == "role":
-            role = str(body.get("role") or "")
-            if role not in ("admin", "teacher", "guest"):
+            role = norm_role(body.get("role") or "")
+            if role not in ROLES or not (str(body.get("role") or "").strip() in ROLES or str(body.get("role") or "").strip() in ROLE_ALIAS):
                 return {"ok": False, "error": "角色不合法"}, 400
+            if role_of(me) == "schooladmin" and role in ("admin", "schooladmin", "leader", "bureau"):
+                return {"ok": False, "error": "学校管理员只能设置教师 / 家长 / 学生 / 技术爱好者 / 访客角色"}, 403
             if t["role"] == "admin" and role != "admin":
                 n = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1"
                               ).fetchone()[0]
@@ -6030,7 +6196,7 @@ def h_leaderboard(q, me):
                     badges.append("协作标兵")
                 if likes >= 8:
                     badges.append("人气讲席")
-                if u["role"] == "admin":
+                if norm_role(u["role"]) in ("admin", "schooladmin"):
                     badges.append("社区治理")
                 out.append({"id": uid_, "name": u["name"], "subject": u["subject"] or "",
                             "role": u["role"], "points": pts, "level": lv,
@@ -6603,7 +6769,7 @@ def _ai_view(rec, reviewer=False, owner=False):
 
 
 def _ai_can_review(me):
-    return bool(me and role_of(me) in ("admin", "teacher"))
+    return bool(me and role_of(me) in ("admin", "schooladmin", "teacher"))
 
 
 def _ai_audit(c, me, act, label, qid, title, before, after, detail):
@@ -6882,7 +7048,7 @@ def h_ai_ask(body, me):
         if not _rate_ok("ip:" + _ip, "ai_ask", 5):
             return {"ok": False, "error": "访客提问太频繁了，请稍后再试（每分钟最多 5 次）；登录后每分钟可问 %d 次" % AI_LIMIT_PER_MIN}, 429
     as_ = str(body.get("as") or "parent").strip().lower()
-    if me and role_of(me) in ("teacher", "admin"):
+    if me and role_of(me) in ("teacher", "admin", "schooladmin"):
         as_ = "teacher"
     elif as_ not in ("parent", "student"):
         as_ = "parent"
@@ -7444,7 +7610,7 @@ def h_ai_teach_config(me):
         "wuyu": {"dims": WUYU_DIMS, "prompt": WUYU_PROMPT, "styles": [
             {"k": "warm", "t": "温暖鼓励"}, {"k": "brief", "t": "简洁规范"}]},
         "lesson": {"prompt": LESSON_PROMPT, "errTypes": list(_AI_ERR_TYPES.keys())},
-        "canUse": bool(me and role_of(me) in ("teacher", "admin")),
+        "canUse": bool(me and role_of(me) in ("teacher", "admin", "schooladmin")),
         "teacherName": (me or {}).get("name") or "",
     }, 200
 
@@ -7644,7 +7810,7 @@ def h_ai_lessons_list(q, me):
             continue
         if status not in ("all", "mine") and st != status:
             continue
-        if st != "approved" and not (owner or role_of(me) in ("admin", "teacher")):
+        if st != "approved" and not (owner or role_of(me) in ("admin", "schooladmin", "teacher")):
             continue
         out.append(_ai_lesson_view(r, owner=owner))
         if len(out) >= 60:
@@ -7893,7 +8059,7 @@ def h_ai_voice(body, me):
         return {"ok": False, "error": "提交太频繁了，请稍后再试"}, 429
     role = str(body.get("role") or "").strip().lower()
     if role not in ("teacher", "parent", "student"):
-        role = "teacher" if role_of(me) in ("teacher", "admin") else "parent"
+        role = "teacher" if role_of(me) in ("teacher", "admin", "schooladmin") else "parent"
     text = re.sub(r"\s+", " ", str(body.get("text") or "")).strip()[:200]
     if len(text) < 8:
         return {"ok": False, "error": "请写 8 个字以上的真实感受"}, 400
@@ -8071,11 +8237,11 @@ def _kv_allowed(ns, key, me):
         parts = key.split("|")
         return name in parts[1:]
     if key.startswith("report_"):
-        # v13.0：举报记录仅管理员可读（含举报人、补充说明）
-        return bool(me) and role_of(me) == "admin"
+        # v13.0：举报记录仅管理员 / 学校管理员可读（含举报人、补充说明）
+        return bool(me) and role_of(me) in ("admin", "schooladmin")
     if key.startswith("audit_"):
-        # v17.0：治理审计日志仅管理员可读
-        return bool(me) and role_of(me) == "admin"
+        # v17.0：治理审计日志仅管理员 / 学校管理员可读
+        return bool(me) and role_of(me) in ("admin", "schooladmin")
     if key.startswith("appeal_"):
         # v17.0：申诉记录仅登录用户可读（便于当事人与管理员核对）
         return bool(me)
@@ -8100,6 +8266,10 @@ def h_kv_get(q, me):
             out[r["k"]] = json.loads(r["v"] or "null")
         except Exception:
             out[r["k"]] = r["v"]
+    if ns == "social":
+        out = _mod_filter_social(out, me)
+    elif ns == "multimedia":
+        out = _mod_filter_media(out, me)
     return {"ok": True, "ns": ns, "data": out}, 200
 
 
@@ -8182,7 +8352,7 @@ def _social_check(key, v, me, prev, c=None):
     """校验一次 social 写入。返回 (错误信息, HTTP 状态码)；通过则 (None, 0)。
     c：当前事务连接（可选，用于校验最佳答案引用的帖子与评论是否存在）。"""
     name = me["name"]
-    admin = role_of(me) == "admin"
+    admin = role_of(me) in ("admin", "schooladmin")
     if not isinstance(key, str) or not key:
         return "缺少键名", 400
 
@@ -8629,6 +8799,520 @@ def _social_check(key, v, me, prev, c=None):
     return "不支持的数据类型", 400
 
 
+# ===============================================================
+# v24.0 内容审核：先审后发 + 信誉自动放行 + 审核队列 / 操作
+#   规则（对应用户要求第九条）：
+#     1) 用户提交内容（帖子 / 图片 / 视频 / 音频 / 文档 / 评论 / 回复 / 投票 / 工具链接 / 附件）
+#     2) 学校管理员或栏目负责人审核
+#     3) 审核通过后公开
+#     4) 不通过时填写原因并退回修改
+#     5) 已发布内容可编辑 / 下架 / 置顶 / 加精 / 归档 / 删除
+#     6) 评论可先审后发，也可按用户信誉自动放行
+#     7) 审核、删除、置顶、编辑、权限变更、文件下载都写操作日志
+# ===============================================================
+MOD_POLICY_DEFAULT = {"posts": "pre", "comments": "pre", "autoPass": 3}
+MOD_STATUS = ("approved", "pending", "rejected", "taken_down", "archived")
+_MOD_OPS = ("approve", "reject", "takedown", "restore", "pin", "unpin", "essence", "archive", "delete", "edit")
+_MOD_OP_CN = {"approve": "审核通过", "reject": "审核退回", "takedown": "下架", "restore": "恢复发布",
+              "pin": "置顶", "unpin": "取消置顶", "essence": "加精", "archive": "归档",
+              "delete": "删除", "edit": "编辑"}
+
+
+def get_modpolicy():
+    out = dict(MOD_POLICY_DEFAULT)
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM config WHERE k='modpolicy'").fetchone()
+        if row and row["v"]:
+            raw = json.loads(row["v"])
+            if isinstance(raw, dict):
+                for kk in ("posts", "comments"):
+                    if raw.get(kk) in ("pre", "post"):
+                        out[kk] = raw[kk]
+                if "autoPass" in raw:
+                    out["autoPass"] = max(0, min(50, int(raw.get("autoPass") or 0)))
+    except Exception:
+        pass
+    return out
+
+
+def set_modpolicy(raw):
+    cur = get_modpolicy()
+    if isinstance(raw, dict):
+        for kk in ("posts", "comments"):
+            if raw.get(kk) in ("pre", "post"):
+                cur[kk] = raw[kk]
+        if "autoPass" in raw:
+            try:
+                cur["autoPass"] = max(0, min(50, int(raw.get("autoPass") or 0)))
+            except Exception:
+                pass
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO config(k,v) VALUES('modpolicy',?) "
+                  "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(cur, ensure_ascii=False),))
+        c.commit()
+    return cur
+
+
+def _is_mod(me):
+    """审核人：超级管理员 / 学校管理员（栏目负责人由版主机制叠加）。"""
+    return bool(me and role_of(me) in ("admin", "schooladmin"))
+
+
+def _reputation(c, name):
+    """信誉分 = 该用户已通过审核的帖子数 + 评论数（未删除）。"""
+    n = 0
+    for r in c.execute("SELECT v FROM kv WHERE ns='social' AND (k LIKE 'post_%' OR k LIKE 'cmt_%')").fetchall():
+        try:
+            v = json.loads(r["v"] or "null")
+        except Exception:
+            continue
+        if isinstance(v, dict):
+            if (str(v.get("author") or "") == name and str(v.get("status") or "approved") == "approved"
+                    and not v.get("deleted")):
+                n += 1
+        elif isinstance(v, list):
+            for x in v:
+                if (isinstance(x, dict) and str(x.get("author") or "") == name
+                        and str(x.get("status") or "approved") == "approved" and not x.get("deleted")):
+                    n += 1
+    return n
+
+
+def _mod_exempt(me, kind="posts"):
+    """是否免于先审后发：
+       超级管理员 / 学校管理员直接发布；访客 / 教委领导 / 学生不免审；
+       教师 / 技术爱好者 / 家长 / 学校领导：策略为「先发后审」时直接发布，
+       否则信誉分达到 autoPass 阈值后自动放行。"""
+    if not me:
+        return False
+    r = role_of(me)
+    if r in ("admin", "schooladmin"):
+        return True
+    if r in ("guest", "bureau", "student"):
+        return False
+    pol = get_modpolicy()
+    if str(pol.get(kind) or "pre") == "post":
+        return True
+    th = int(pol.get("autoPass") or 0)
+    if th > 0:
+        try:
+            with _DB_LOCK, conn() as c:
+                if _reputation(c, me["name"]) >= th:
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def _mod_stamp_post(v, me, pid):
+    """写入帖子前打审核状态：非免审用户的新帖 / 改帖 → pending。"""
+    if not isinstance(v, dict):
+        return v
+    st = str(v.get("status") or "")
+    if _is_mod(me):
+        if not st:
+            v["status"] = "approved"
+        return v
+    prev = None
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("post_" + pid,)).fetchone()
+        if row:
+            prev = json.loads(row["v"] or "null")
+    except Exception:
+        prev = None
+    if prev is None:
+        if _mod_exempt(me, "posts"):
+            v["status"] = "approved"
+        else:
+            v["status"] = "pending"
+            v["modReason"] = ""
+            v["modBy"] = ""
+            v["modAt"] = ""
+    else:
+        pst = str((prev or {}).get("status") or "approved") if isinstance(prev, dict) else "approved"
+        if pst == "approved" and not _mod_exempt(me, "posts"):
+            v["status"] = "pending"
+            v["modReason"] = ""
+            v["modBy"] = ""
+            v["modAt"] = ""
+        elif not st:
+            v["status"] = pst
+    return v
+
+
+def _mod_stamp_comments(v, me, pid):
+    """写入评论数组前打审核状态：新增的评论按策略标记 pending / approved。"""
+    if not isinstance(v, list):
+        return v
+    prev_ids = set()
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("cmt_" + pid,)).fetchone()
+        if row:
+            for x in (json.loads(row["v"] or "[]") or []):
+                if isinstance(x, dict) and x.get("id"):
+                    prev_ids.add(str(x["id"]))
+    except Exception:
+        pass
+    my = me["name"] if me else ""
+    mod = _is_mod(me)
+    exempt = _mod_exempt(me, "comments") if me else False
+    out = []
+    for x in v:
+        if not isinstance(x, dict):
+            out.append(x)
+            continue
+        cid = str(x.get("id") or "")
+        if cid and cid not in prev_ids:
+            if mod:
+                x.setdefault("status", "approved")
+            elif str(x.get("author") or "") == my:
+                x["status"] = "approved" if exempt else "pending"
+                if x["status"] == "pending":
+                    x["modReason"] = ""
+            else:
+                x.setdefault("status", "approved")
+        else:
+            x.setdefault("status", "approved")
+        out.append(x)
+    return out
+
+
+def _mod_stamp_media(v, me):
+    """影音条目：非免审用户新发 / 改标题 → pending。"""
+    if not isinstance(v, dict):
+        return v
+    if _is_mod(me):
+        v.setdefault("status", "approved")
+        return v
+    prev_st = None
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k=?",
+                            ("item_" + str(v.get("id") or ""),)).fetchone()
+        if row:
+            prev_st = (json.loads(row["v"] or "null") or {}).get("status")
+    except Exception:
+        pass
+    if prev_st is None:
+        v["status"] = "approved" if _mod_exempt(me, "posts") else "pending"
+    elif prev_st == "approved" and not _mod_exempt(me, "posts"):
+        v["status"] = "pending"
+    return v
+
+
+def _mod_filter_social(out, me):
+    """读取过滤：待审 / 退回 / 下架 / 归档的内容只有管理员、学校管理员和作者本人能看到。"""
+    mod = _is_mod(me)
+    my = me["name"] if me else ""
+    for k in list(out.keys()):
+        v = out[k]
+        if k.startswith("post_") and isinstance(v, dict):
+            st = str(v.get("status") or "approved")
+            if st in ("pending", "rejected", "taken_down", "archived") and not mod and str(v.get("author") or "") != my:
+                out.pop(k, None)
+        elif k.startswith("cmt_") and isinstance(v, list):
+            if mod:
+                continue
+            arr = []
+            for x in v:
+                if not isinstance(x, dict):
+                    arr.append(x)
+                    continue
+                st = str(x.get("status") or "approved")
+                if st in ("pending", "rejected", "taken_down") and str(x.get("author") or "") != my:
+                    continue
+                arr.append(x)
+            out[k] = arr
+    return out
+
+
+def _mod_filter_media(out, me):
+    mod = _is_mod(me)
+    my = me["name"] if me else ""
+    for k in list(out.keys()):
+        v = out[k]
+        if k.startswith("item_") and isinstance(v, dict):
+            st = str(v.get("status") or "approved")
+            if st in ("pending", "rejected", "taken_down") and not mod and str(v.get("author") or "") != my:
+                out.pop(k, None)
+    return out
+
+
+def _social_perm_gate(k, v, me):
+    """v24.0 服务端强制：发帖 / 回帖按角色矩阵 + 岗位权限组校验；
+       技术爱好者仅可在锅巴专区 / 电脑技术专区 / 配色坊发帖。返回错误信息或 None。"""
+    if not isinstance(k, str):
+        return None
+    if k.startswith("post_"):
+        exists = False
+        try:
+            with _DB_LOCK, conn() as c:
+                exists = bool(c.execute("SELECT 1 FROM kv WHERE ns='social' AND k=?", (k,)).fetchone())
+        except Exception:
+            exists = False
+        if exists:
+            return None
+        if not can(me, "post"):
+            return need_cap(me, "post") or "当前身份不能发帖"
+        if me and role_of(me) == "tech" and isinstance(v, dict):
+            _b = str(v.get("board") or "") + " " + str(v.get("zone") or "")
+            _okb = any(w in _b for w in ("电脑", "技术", "锅巴", "配色", "WorkBuddy", "资源", "工具", "tech", "wb", "colorlab", "officehub"))
+            if not _okb:
+                return "技术爱好者仅可在锅巴专区、电脑技术专区、配色坊发帖"
+        return None
+    if k.startswith("cmt_"):
+        prev_ids = set()
+        try:
+            with _DB_LOCK, conn() as c:
+                row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (k,)).fetchone()
+            if row:
+                for x in (json.loads(row["v"] or "[]") or []):
+                    if isinstance(x, dict) and x.get("id"):
+                        prev_ids.add(str(x["id"]))
+        except Exception:
+            pass
+        for x in (v or []):
+            if isinstance(x, dict) and str(x.get("id") or "") not in prev_ids:
+                if str(x.get("author") or "") == (me["name"] if me else ""):
+                    if not can(me, "reply"):
+                        return need_cap(me, "reply") or "当前身份不能回帖"
+                break
+        return None
+    return None
+
+
+def h_mod_queue(q, me):
+    """待审队列：帖子 / 评论 / 影音 / 旧版帖子与回复 / 共享工具。仅超级管理员与学校管理员可读。"""
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    pol = get_modpolicy()
+    items = []
+    with _DB_LOCK, conn() as c:
+        for r in c.execute("SELECT k,v,updated_at FROM kv WHERE ns='social' ORDER BY updated_at DESC").fetchall():
+            try:
+                v = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if r["k"].startswith("post_") and isinstance(v, dict):
+                if str(v.get("status") or "approved") == "pending" and not v.get("deleted"):
+                    items.append({"type": "post", "id": v.get("id") or r["k"][5:], "title": v.get("title") or "",
+                                  "author": v.get("author") or "", "at": v.get("at") or r["updated_at"] or "",
+                                  "zone": v.get("zone") or v.get("board") or "",
+                                  "text": str(v.get("body") or "")[:300]})
+            elif r["k"].startswith("cmt_") and isinstance(v, list):
+                pid = r["k"][4:]
+                for x in v:
+                    if isinstance(x, dict) and str(x.get("status") or "approved") == "pending" and not x.get("deleted"):
+                        items.append({"type": "comment", "id": x.get("id") or "", "pid": pid,
+                                      "title": "回帖", "author": x.get("author") or "",
+                                      "at": x.get("at") or "", "zone": "",
+                                      "text": str(x.get("text") or "")[:300]})
+        for r in c.execute("SELECT k,v,updated_at FROM kv WHERE ns='multimedia'").fetchall():
+            try:
+                v = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if r["k"].startswith("item_") and isinstance(v, dict) and str(v.get("status") or "approved") == "pending":
+                items.append({"type": "media", "id": v.get("id") or r["k"][5:], "title": v.get("title") or "",
+                              "author": v.get("author") or "", "at": v.get("at") or r["updated_at"] or "",
+                              "zone": v.get("kind") or "", "text": str(v.get("desc") or "")[:300]})
+        try:
+            for r in c.execute("SELECT id,title,author,board,created_at FROM posts "
+                               "WHERE deleted=0 AND COALESCE(mod_status,'approved')='pending'").fetchall():
+                items.append({"type": "legacy_post", "id": r["id"], "title": r["title"] or "",
+                              "author": r["author"] or "", "at": r["created_at"] or "",
+                              "zone": r["board"] or "", "text": ""})
+            for r in c.execute("SELECT r.id,r.post_id,r.author,r.created_at,r.body,p.title FROM replies r "
+                               "LEFT JOIN posts p ON p.id=r.post_id WHERE r.deleted=0 "
+                               "AND COALESCE(r.mod_status,'approved')='pending'").fetchall():
+                items.append({"type": "legacy_reply", "id": r["id"], "pid": r["post_id"],
+                              "title": (r["title"] or "")[:60], "author": r["author"] or "",
+                              "at": r["created_at"] or "", "zone": "",
+                              "text": str(r["body"] or "")[:300]})
+        except Exception:
+            pass
+        try:
+            for r in c.execute("SELECT id,title,desc,author,created_at FROM share_items "
+                               "WHERE COALESCE(mod_status,'approved')='pending'").fetchall():
+                items.append({"type": "share", "id": r["id"], "title": r["title"] or "",
+                              "author": r["author"] or "", "at": r["created_at"] or "",
+                              "zone": "共享工具", "text": str(r["desc"] or "")[:300]})
+        except Exception:
+            pass
+    items.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
+    counts = {}
+    for it in items:
+        counts[it["type"]] = counts.get(it["type"], 0) + 1
+    return {"ok": True, "list": items[:300], "total": len(items), "counts": counts, "policy": pol}, 200
+
+
+def h_mod_act(body, me):
+    """审核操作：通过 / 退回（必填原因）/ 下架 / 恢复 / 置顶 / 取消置顶 / 加精 / 归档 / 删除 / 编辑。"""
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    typ = str(body.get("type") or "post")
+    op = str(body.get("op") or "")
+    iid = str(body.get("id") or "").strip()
+    pid = str(body.get("pid") or "").strip()
+    reason = str(body.get("reason") or "").strip()[:200]
+    if op not in _MOD_OPS:
+        return {"ok": False, "error": "未知审核操作"}, 400
+    if not iid:
+        return {"ok": False, "error": "缺少内容编号"}, 400
+    if op == "reject" and not reason:
+        return {"ok": False, "error": "退回修改必须填写原因"}, 400
+    now = now_iso()
+    st_map = {"approve": "approved", "reject": "rejected", "takedown": "taken_down",
+              "restore": "approved", "archive": "archived"}
+    done = None
+    author = ""
+    with _DB_LOCK, conn() as c:
+        if typ in ("post", "comment", "media"):
+            if typ == "media":
+                key = "item_" + iid
+                row = c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k=?", (key,)).fetchone()
+            elif typ == "post":
+                key = "post_" + iid
+                row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (key,)).fetchone()
+            else:
+                if not pid:
+                    return {"ok": False, "error": "缺少所属话题编号"}, 400
+                key = "cmt_" + pid
+                row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (key,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "内容不存在"}, 404
+            v = json.loads(row["v"] or "null")
+            if typ == "comment":
+                arr = v if isinstance(v, list) else []
+                hit = None
+                for x in arr:
+                    if isinstance(x, dict) and str(x.get("id") or "") == iid:
+                        hit = x
+                        break
+                if hit is None:
+                    return {"ok": False, "error": "回帖不存在"}, 404
+                author = str(hit.get("author") or "")
+                if op in st_map:
+                    hit["status"] = st_map[op]
+                    hit["modReason"] = reason if op == "reject" else ""
+                    hit["modBy"] = me["name"]
+                    hit["modAt"] = now
+                elif op == "delete":
+                    hit["deleted"] = True
+                    hit["status"] = "taken_down"
+                    hit["modBy"] = me["name"]
+                    hit["modAt"] = now
+                v = arr
+            else:
+                if not isinstance(v, dict):
+                    return {"ok": False, "error": "内容格式不正确"}, 400
+                author = str(v.get("author") or "")
+                if op in st_map:
+                    v["status"] = st_map[op]
+                    v["modReason"] = reason if op == "reject" else ""
+                    v["modBy"] = me["name"]
+                    v["modAt"] = now
+                elif op == "pin":
+                    v["pinned"] = True
+                elif op == "unpin":
+                    v["pinned"] = False
+                elif op == "essence":
+                    v["essence"] = True
+                elif op == "delete":
+                    v["deleted"] = True
+                    v["status"] = "taken_down"
+                    v["modBy"] = me["name"]
+                    v["modAt"] = now
+                elif op == "edit":
+                    nt = str(body.get("title") or "").strip()
+                    nb = str(body.get("text") or "").strip()
+                    if nt:
+                        v["title"] = nt[:120]
+                    if nb:
+                        v["body" if typ == "post" else "desc"] = nb[:20000]
+                    v["modBy"] = me["name"]
+                    v["modAt"] = now
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, by_name=excluded.by_name",
+                      ("multimedia" if typ == "media" else "social", key,
+                       json.dumps(v, ensure_ascii=False), now, me["name"]))
+            done = {"id": iid}
+        elif typ in ("legacy_post", "legacy_reply"):
+            tbl = "posts" if typ == "legacy_post" else "replies"
+            row = c.execute("SELECT * FROM %s WHERE id=?" % tbl, (iid,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "内容不存在"}, 404
+            author = str(row["author"] or "")
+            if op in st_map:
+                c.execute("UPDATE %s SET mod_status=?, mod_reason=? WHERE id=?" % tbl,
+                          (st_map[op], reason if op == "reject" else "", iid))
+            elif op in ("pin", "unpin") and tbl == "posts":
+                c.execute("UPDATE posts SET pinned=? WHERE id=?", (1 if op == "pin" else 0, iid))
+            elif op == "essence" and tbl == "posts":
+                c.execute("UPDATE posts SET essence=1 WHERE id=?", (iid,))
+            elif op == "delete":
+                c.execute("UPDATE %s SET deleted=1, mod_status='taken_down' WHERE id=?" % tbl, (iid,))
+            elif op == "edit":
+                nt = str(body.get("title") or "").strip()
+                nb = str(body.get("text") or "").strip()
+                if tbl == "posts":
+                    if nt:
+                        c.execute("UPDATE posts SET title=? WHERE id=?", (nt[:120], iid))
+                    if nb:
+                        c.execute("UPDATE posts SET body=? WHERE id=?", (nb[:20000], iid))
+                else:
+                    if nb:
+                        c.execute("UPDATE replies SET body=? WHERE id=?", (nb[:4000], iid))
+            done = {"id": iid}
+        elif typ == "share":
+            row = c.execute("SELECT * FROM share_items WHERE id=?", (iid,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "共享条目不存在"}, 404
+            author = str(row["author"] or "")
+            if op in st_map:
+                c.execute("UPDATE share_items SET mod_status=? WHERE id=?", (st_map[op], iid))
+            elif op == "delete":
+                c.execute("DELETE FROM share_items WHERE id=?", (iid,))
+            done = {"id": iid}
+        else:
+            return {"ok": False, "error": "不支持的内容类型"}, 400
+        audit(c, me["name"], role_of(me), "审核:" + _MOD_OP_CN.get(op, op), "%s#%s" % (typ, iid),
+              (reason or "")[:160])
+        # 通知作者（审核通过 / 退回 / 下架 / 删除 / 归档）
+        try:
+            if author and author != me["name"]:
+                msg = {"approve": "你的内容已通过审核并公开", "restore": "你的内容已恢复发布",
+                       "reject": "你的内容未通过审核：" + reason, "takedown": "你的内容已下架：" + reason,
+                       "delete": "你的内容已被删除", "archive": "你的内容已归档"}.get(op)
+                if msg:
+                    ur = c.execute("SELECT id FROM users WHERE name=?", (author,)).fetchone()
+                    if ur:
+                        notify(c, ur["id"], "mod", msg, "mod#" + iid)
+        except Exception:
+            pass
+        c.commit()
+    try:
+        realtime_notice("kv", ns="social", k=("post_" + iid) if typ == "post" else ("cmt_" + (pid or iid)),
+                        by=me["name"])
+    except Exception:
+        pass
+    return {"ok": True, "type": typ, "id": iid, "op": op, "author": author}, 200
+
+
+def h_roles(q, me=None):
+    """九类角色与能力矩阵（公开只读，供身份门户 / 审核中心展示）。"""
+    return {"ok": True, "roles": [
+        {"k": r, "cn": ROLE_CN[r], "desc": ROLE_DESC[r], "group": ROLE_GROUP.get(r, "guest"),
+         "caps": DEFAULT_PERMS.get(r, {})} for r in ROLES],
+        "caps": CAPS, "labels": CAP_LABEL, "policy": get_modpolicy()}, 200
+
+
 def h_kv_set(body, me):
     if not me:
         return {"ok": False, "error": "请先登录再保存"}, 403
@@ -8647,8 +9331,8 @@ def h_kv_set(body, me):
         return {"ok": True, "ns": ns, "k": k, "deleted": True}
     if ns == "board" and k in ("mods", "perm_matrix"):
         # v17.1：版主名单与身份权限矩阵为治理配置，仅管理员可写（读公开）
-        if not (is_forum_admin(me) or (me and role_of(me) == "admin")):
-            return {"ok": False, "error": "仅管理员可修改版主名单与权限矩阵"}, 403
+        if not (me and role_of(me) == "admin"):
+            return {"ok": False, "error": "仅超级管理员可修改版主名单与权限矩阵"}, 403
         if k == "mods":
             if not isinstance(v_raw, dict) or len(v_raw) > 4:
                 return {"ok": False, "error": "版主名单格式不正确"}, 400
@@ -8710,6 +9394,22 @@ def h_kv_set(body, me):
                 if _v in (0, 1, "0", "1", "true", "false", "True", "False", None, ""):
                     v_raw = dict(v_raw)
                     v_raw[_f] = bool(_v) if _v not in (None, "", "0", "false", "False") else False
+    # v24.0：先按角色矩阵 + 岗位权限组做服务端强制校验（访客 / 学生不能发帖，访客不能回帖）
+    if ns == "social":
+        _gerr = _social_perm_gate(k, v_raw, me)
+        if _gerr:
+            return {"ok": False, "error": _gerr}, 403
+    elif ns == "multimedia" and k.startswith("item_"):
+        if not can(me, "post"):
+            return {"ok": False, "error": need_cap(me, "post") or "当前身份不能发布影音"}, 403
+    # v24.0：先审后发 —— 非免审角色新发的帖子 / 评论 / 影音默认进入待审核
+    if ns == "social":
+        if k.startswith("post_") and isinstance(v_raw, dict):
+            v_raw = _mod_stamp_post(v_raw, me, k[5:])
+        elif k.startswith("cmt_") and isinstance(v_raw, list):
+            v_raw = _mod_stamp_comments(v_raw, me, k[4:])
+    elif ns == "multimedia" and k.startswith("item_") and isinstance(v_raw, dict):
+        v_raw = _mod_stamp_media(v_raw, me)
     v = json.dumps(v_raw, ensure_ascii=False)
     if len(v) > 200000:
         return {"ok": False, "error": "单条数据过大"}, 400

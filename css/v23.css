@@ -551,3 +551,56 @@ html[data-theme="dark"] .cd-editor{background:var(--paper)}
 .cd-hero h1{line-height:1.35}
 .fm-ai-btn{border:1px dashed var(--ai-line)!important;color:var(--ai)!important;font-weight:650}
 .fm-ai-btn:hover{background:var(--ai-soft)!important}
+
+/* ==========================================================
+   v24.0 九类角色 · 先审后发（审核队列 / 待审标识 / 角色矩阵）
+   ========================================================== */
+.cm-flag.pend{background:var(--gold-soft);color:var(--gold);border:1px solid rgba(138,90,18,.28);font-weight:650}
+.cm-flag.rej{background:var(--danger-soft);color:var(--danger);border:1px solid rgba(179,38,30,.25);font-weight:650}
+html[data-theme="dark"] .cm-flag.pend{background:rgba(243,196,107,.14);color:#F3C46B;border-color:rgba(243,196,107,.3)}
+html[data-theme="dark"] .cm-flag.rej{background:rgba(255,138,128,.12);color:#FF9E96;border-color:rgba(255,138,128,.3)}
+
+.mod-policy{padding:14px 16px;margin-bottom:12px;border-radius:16px}
+.mod-policy-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.mod-policy-h svg{width:18px;height:18px;color:var(--primary-d)}
+.mod-policy-h b{font-size:14.5px;color:var(--ink)}
+.mod-policy-h span{font-size:12.5px;color:var(--ink2)}
+.mod-policy-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.mod-policy-row label{display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink2)}
+.mod-policy-row select,.mod-policy-row input{height:32px;padding:0 8px;border-radius:9px;border:1px solid var(--line);background:var(--paper);color:var(--ink);font-size:13px}
+.mod-policy-row input[type="number"]{width:70px;text-align:center}
+.mod-policy-tip{margin-top:8px;font-size:12.5px;line-height:1.7;color:var(--ink2)}
+
+.mod-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.mod-chip{display:inline-flex;align-items:center;gap:5px;height:32px;padding:0 12px;border-radius:999px;border:1px solid var(--line);background:var(--paper);color:var(--ink2);font-size:13px;cursor:pointer;transition:transform .18s var(--sp-bounce),border-color .18s ease,background .18s ease,color .18s ease}
+.mod-chip i{font-style:normal;font-size:11.5px;font-weight:700;color:var(--primary-d);background:var(--primary-soft);border-radius:999px;padding:1px 7px}
+.mod-chip:hover{transform:translateY(-1px);border-color:var(--primary)}
+.mod-chip.on{background:var(--primary);color:#fff;border-color:var(--primary)}
+.mod-chip.on i{background:rgba(255,255,255,.22);color:#fff}
+.mod-bar-sp{flex:1}
+
+.mod-list{display:flex;flex-direction:column;gap:10px}
+.mod-item{padding:13px 15px;border-radius:16px;display:flex;flex-direction:column;gap:8px}
+.mod-item-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.mod-item-h b{font-size:14.5px;color:var(--ink)}
+.mod-type{display:inline-flex;align-items:center;height:22px;padding:0 8px;border-radius:7px;font-size:11.5px;font-weight:700;background:var(--surface-2);color:var(--primary-d);border:1px solid var(--line)}
+.mod-type.t-comment,.mod-type.t-legacy_reply{background:var(--ai-soft);color:var(--ai-deep);border-color:var(--ai-line)}
+.mod-type.t-media{background:var(--violet-soft);color:var(--violet);border-color:rgba(90,58,153,.25)}
+.mod-type.t-share{background:var(--gold-soft);color:var(--gold);border-color:rgba(138,90,18,.25)}
+.mod-meta{font-size:12px;color:var(--ink2)}
+.mod-item-b{margin:0;font-size:13px;line-height:1.7;color:var(--ink2);white-space:pre-wrap;word-break:break-word}
+.mod-item-ops{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.mod-empty{display:flex;align-items:flex-start;gap:10px;padding:18px 16px;border-radius:16px}
+.mod-empty svg{width:20px;height:20px;color:var(--primary-d);flex:none;margin-top:2px}
+.mod-empty b{display:block;font-size:14px;color:var(--ink)}
+.mod-empty span{display:block;font-size:12.5px;color:var(--ink2);line-height:1.7;margin-top:2px}
+
+.v24-roles .idn-table td{vertical-align:middle}
+.v24-roles .v24-desc{font-size:12.5px;line-height:1.65;color:var(--ink2);max-width:360px}
+.v24-roles .idn-table th{white-space:nowrap}
+@media (max-width:720px){
+  .mod-policy-row{gap:8px}
+  .mod-policy-row label{font-size:12px}
+  .mod-item-ops .btn{font-size:12px}
+  .v24-roles .v24-desc{max-width:220px}
+}
