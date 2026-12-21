@@ -37,6 +37,12 @@
 - 数据库：`data/workbench.db`（SQLite，含 10 个账号、13 篇示范帖、166 条 KV、审核与日志）；`python build_full_package.py` 前会 `PRAGMA wal_checkpoint(TRUNCATE)` 并把最新库打进 `完整包.zip`；`build_github_package.py` 自动剔除 `data/*.db`、`data/admin_code.txt`、`backups/`、`share_files/`（密钥与数据不进仓库）。
 - 本机与公网隧道访问的是**同一个库**：浏览器里注册、发帖、审核、改权限、上传附件都即时落库；后台「校务管理 → 维护备份」可一键备份 / 下载整库；「数据中台」可筛选 / 脱敏 / 导出 CSV·Excel·JSON。
 
+> **已上线地址（v24.3）**
+> - GitHub 仓库：https://github.com/yiliannamei/yandan-teaching-workbench
+> - GitHub Pages（静态演示，自动降级本地演示模式）：https://yiliannamei.github.io/yandan-teaching-workbench/
+> - Render 一键部署：仓库根目录已有 `render.yaml`，New → Blueprint 选该仓库即可
+> - 本机公网隧道（动态论坛，含真实数据库）：https://cdc5hl-ip-111-202-248-77.tunnelmole.net
+
 **二、GitHub 上传（三步，仓库已备好 CI）**
 
 ```bash
