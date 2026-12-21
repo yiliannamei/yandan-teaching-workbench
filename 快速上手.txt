@@ -8,6 +8,12 @@
   全程不访问外网：新能力只连本站 /api/*，断网机房、校园内网照常使用。
 
 一、先看这里 · 启动与账号
+  在线访问（动态论坛，电脑开着 + 隧道窗口开着就有效）：
+    https://cdc5hl-ip-111-202-248-77.tunnelmole.net
+    管理员：管理员 / YD-3L5JNR（口令见 data\admin_code.txt）；地址变了看 data\公网地址.txt
+  GitHub 仓库：https://github.com/yiliannamei/yandan-teaching-workbench
+  GitHub Pages 静态演示：https://yiliannamei.github.io/yandan-teaching-workbench/
+  （详细入口与部署方式见 交付\先看这里-访问入口.txt / 公网访问凭据.txt）
   本地三步启动（需要 Python 3.8 及以上）：
     1. 把 zip 解压到任意目录（路径尽量不含中文和空格更稳）。
     2. Windows 双击 start.bat；或在本目录打开命令行执行：
