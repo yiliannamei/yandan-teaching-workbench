@@ -1,0 +1,24 @@
+# 部署工具本地状态（不入镜像）
+.lagecli
+# 本地数据、备份、上传附件一律不进镜像（线上用持久化卷）
+data
+backups
+share_files
+*.bak
+*.db
+*.db-wal
+*.db-shm
+# 版本库与生成物
+.git
+.gitignore
+*.zip
+*.bundle
+__pycache__
+*.pyc
+# 本地打包/说明脚本与文档
+build_single.py
+build_github_package.py
+README.md
+快速上手.txt
+单文件演示版.html
+start.bat

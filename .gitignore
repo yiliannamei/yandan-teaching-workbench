@@ -1,0 +1,38 @@
+# 数据库与运行期文件：不进仓库（每台机器首次运行自动生成）
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/admin_code.txt
+data/port.txt
+
+# 上传附件与备份
+share_files/
+backups/
+
+# 生成物
+单文件演示版.html
+*.zip
+__pycache__/
+*.pyc
+
+# 本地发布/验证目录
+.lagecli/
+.deploy-web/
+.deploy-creds.txt
+.verify-*/
+.test-*/
+.uicheck-live/node_modules/
+.uicheck-live/*.log
+
+# 公网访问：隧道程序与运行期地址
+tools/
+data/tunnel.log
+data/公网地址.txt
+data/port.txt
+data/known_hosts
+
+# 固定隧道凭据（切勿提交）
+data/cloudflare_token.txt
+data/ngrok_token.txt
+data/ngrok_domain.txt
+data/固定地址.txt

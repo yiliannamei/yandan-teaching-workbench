@@ -1,0 +1,166 @@
+/* ==========================================================
+   v26.css · 附件中心页面样式（沿用 v23 樱雾·青瓷设计令牌）
+   无障碍：正文对比度 ≥4.5:1、点击区 ≥44px、状态不只靠颜色。
+   ========================================================== */
+
+/* ---------- 讨论区发帖附件选择区 ---------- */
+.fa-picker{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:2px 0 6px}
+.fa-picker .dz-tip{margin:0;flex:1 1 220px;font-size:12px;line-height:1.6;color:var(--ink2)}
+#dz-f-slot:empty,#cm-f-slot:empty,#cm-c-slot:empty{display:none}
+
+/* ---------- 外链卡片 / 待审态 ---------- */
+.fa-external .fa-doc-ico b{font-size:11px}
+.fa-external.is-pending{opacity:.72;border-style:dashed}
+.fa-external.is-pending .fa-doc-meta span::after{content:' · 待审核';color:var(--warn)}
+
+/* ---------- 附件管理页 ---------- */
+.att-page .idn-hero-acts{display:flex;gap:8px;flex-wrap:wrap}
+.att-filters{display:flex;gap:10px;flex-wrap:wrap;align-items:center;padding:12px 14px;margin-bottom:14px;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-s)}
+.att-filters input[type=search]{flex:1 1 240px;min-width:180px;padding:9px 12px;border:1px solid var(--line);
+  border-radius:10px;background:var(--paper);color:var(--ink);font-size:13px}
+.att-filters select{padding:9px 10px;border:1px solid var(--line);border-radius:10px;
+  background:var(--paper);color:var(--ink);font-size:13px;min-height:40px}
+.att-chk{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink2);min-height:40px;cursor:pointer}
+.att-chk input{width:16px;height:16px}
+
+.att-list{display:flex;flex-direction:column;gap:10px}
+.att-row{display:grid;grid-template-columns:64px 1fr auto;gap:12px;align-items:center;
+  padding:12px 14px;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius-s);
+  transition:border-color .18s ease,box-shadow .18s ease}
+.att-row:hover{border-color:var(--primary);box-shadow:var(--shadow)}
+.att-preview{width:64px;height:64px;border-radius:10px;background:var(--surface-2);
+  display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:26px;color:var(--ink2)}
+.att-thumb{width:64px;height:64px;object-fit:cover}
+.att-meta{display:flex;flex-direction:column;gap:3px;min-width:0}
+.att-meta b{font-size:13.5px;color:var(--ink);word-break:break-all}
+.att-meta span{font-size:12px;color:var(--ink2)}
+.att-links{color:var(--ai)!important}
+.att-reason{color:var(--danger)!important}
+.att-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.att-status{font-size:11.5px;padding:4px 9px;border-radius:999px;font-weight:650;white-space:nowrap;
+  border:1px solid var(--line);background:var(--surface-2);color:var(--ink2)}
+.att-status.s-approved{background:var(--mint-soft);color:var(--mint);border-color:transparent}
+.att-status.s-pending{background:var(--gold-soft);color:var(--gold);border-color:transparent}
+.att-status.s-rejected,.att-status.s-taken_down{background:var(--danger-soft);color:var(--danger);border-color:transparent}
+.att-status.s-deleted{opacity:.7}
+.att-pager{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:16px;font-size:12.5px;color:var(--ink2)}
+
+.att-note{display:flex;gap:12px;align-items:flex-start;padding:14px 16px;margin-bottom:14px;
+  background:var(--ai-soft);border:1px solid var(--ai-line);border-radius:var(--radius-s)}
+.att-note svg,.att-note i{flex:0 0 auto;color:var(--ai)}
+.att-note b{display:block;font-size:13px;color:var(--ink);margin-bottom:3px}
+.att-note span{font-size:12.5px;color:var(--ink2);line-height:1.6}
+
+.att-cats{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:12px}
+.att-cat{display:flex;flex-direction:column;gap:6px;padding:16px;background:var(--paper);
+  border:1px solid var(--line);border-radius:var(--radius-s);text-align:center}
+.att-cat-ic{font-size:26px;color:var(--primary)}
+.att-cat b{font-size:13.5px;color:var(--ink)}
+.att-cat span{font-size:12px;color:var(--ink2)}
+
+.att-cleanup,.att-config{display:flex;flex-direction:column;gap:14px;padding:18px}
+.att-field{display:flex;flex-direction:column;gap:6px}
+.att-field label{font-size:12.5px;font-weight:650;color:var(--ink2)}
+.att-field input,.att-field textarea{padding:9px 11px;border:1px solid var(--line);border-radius:10px;
+  background:var(--paper);color:var(--ink);font-size:13px;min-height:44px}
+.att-field textarea{line-height:1.6;resize:vertical}
+.att-cleanup-btns,.att-config .att-actions{justify-content:flex-start}
+.att-preview-box{padding:14px;background:var(--gold-soft);border:1px solid var(--gold);border-radius:var(--radius-s)}
+.att-preview-box b{font-size:13px;color:var(--gold)}
+.att-preview-box ul{margin:8px 0 0;padding-left:20px;font-size:12px;color:var(--ink2);line-height:1.8}
+
+.att-stats{display:flex;flex-direction:column;gap:14px}
+.att-stat-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.att-stat{display:flex;flex-direction:column;gap:4px;padding:14px;background:var(--paper);
+  border:1px solid var(--line);border-radius:var(--radius-s);text-align:center}
+.att-stat b{font-size:18px;color:var(--primary)}
+.att-stat.big b{font-size:24px}
+.att-stat span{font-size:12px;color:var(--ink2)}
+.att-stat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(110px,1fr));gap:10px}
+.att-stats .card h3{font-size:14px;color:var(--ink);margin:0 0 12px}
+.att-run{font-size:12.5px;color:var(--ink2);padding:6px 0;border-bottom:1px dashed var(--line)}
+
+.att-detail p{font-size:13px;line-height:1.8;color:var(--ink2);margin:6px 0}
+.att-detail b{color:var(--ink)}
+.att-detail h4{font-size:13px;color:var(--ink);margin:14px 0 6px}
+.att-detail ul{margin:0;padding-left:20px;font-size:12.5px;color:var(--ink2);line-height:1.8}
+.att-detail .att-actions{margin-top:16px;justify-content:flex-start}
+
+@media (max-width:640px){
+  .att-row{grid-template-columns:48px 1fr;gap:10px}
+  .att-preview{width:48px;height:48px}
+  .att-thumb{width:48px;height:48px}
+  .att-actions{grid-column:1 / -1;justify-content:flex-start}
+}
+@media (prefers-reduced-motion:reduce){
+  .att-row{transition:none}
+}
+
+/* ==========================================================
+   v26.1 德育与校园活动
+   ========================================================== */
+.moral-tools{display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 10px}
+.moral-chip{border:1px solid var(--line);background:var(--paper);color:var(--ink2);
+  border-radius:999px;padding:7px 14px;font-size:12.5px;cursor:pointer;min-height:34px;transition:.15s}
+.moral-chip:hover{border-color:var(--primary);color:var(--primary)}
+.moral-chip.on{background:var(--primary);border-color:var(--primary);color:#fff}
+.moral-filters{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:0 0 16px}
+.moral-filter{display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink2)}
+.moral-filter select,.moral-filter input{border:1px solid var(--line);border-radius:8px;
+  padding:7px 10px;font-size:12.5px;color:var(--ink);background:var(--paper);min-height:34px}
+.moral-filter input{min-width:200px}
+.moral-count{margin-left:auto;font-size:12px;color:var(--mute)}
+.moral-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:16px}
+.moral-card{background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  display:flex;flex-direction:column;transition:.18s}
+.moral-card:hover{box-shadow:0 6px 20px rgba(0,0,0,.06);transform:translateY(-2px)}
+.moral-cover{height:130px;background:var(--surface-2);overflow:hidden;display:flex;align-items:center;justify-content:center}
+.moral-cover img{width:100%;height:100%;object-fit:cover}
+.moral-cover.noimg svg{width:48px;height:48px;opacity:.45;color:var(--primary)}
+.moral-card-b{padding:14px;display:flex;flex-direction:column;gap:6px;flex:1}
+.moral-card-top{display:flex;align-items:center;justify-content:space-between}
+.moral-cat{display:inline-block;background:var(--primary-soft);color:var(--primary);
+  border-radius:6px;padding:3px 9px;font-size:11.5px;font-weight:500}
+.moral-badge{font-size:11px;border-radius:6px;padding:2px 8px}
+.moral-badge.wait{background:#FFF3E0;color:#B26A00}
+.moral-badge.rej{background:#FDE8EC;color:#C0392B}
+.moral-card-title{font-size:15px;font-weight:500;color:var(--ink);margin:2px 0;line-height:1.4}
+.moral-meta{font-size:12px;color:var(--ink2)}
+.moral-att{font-size:11.5px;color:var(--ai)}
+.moral-card-foot{margin-top:auto;display:flex;gap:8px;flex-wrap:wrap;padding-top:8px}
+.moral-card-acts{display:flex;gap:6px}
+.btn.sm.danger{color:#C0392B}
+.moral-stat-cards{margin:16px 0}
+.moral-stats-card{padding:18px;margin-bottom:14px}
+.moral-stats-card h3{font-size:14px;color:var(--ink);margin:0 0 14px}
+.moral-bar-row{display:flex;align-items:center;gap:12px;margin:9px 0;font-size:12.5px}
+.moral-bar-l{width:76px;color:var(--ink2);flex-shrink:0}
+.moral-bar-track{flex:1;height:10px;background:var(--surface-2);border-radius:6px;overflow:hidden}
+.moral-bar-fill{height:100%;background:var(--primary);border-radius:6px;min-width:2px}
+.moral-bar-n{width:28px;text-align:right;color:var(--ink2)}
+.moral-grade-lines{font-size:13px;color:var(--ink2);line-height:1.8}
+.moral-stats-back{display:flex;gap:10px;margin-top:8px}
+.moral-form .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mf-f{display:flex;flex-direction:column;gap:5px;font-size:12.5px;color:var(--ink2)}
+.mf-f.span2{grid-column:1 / -1}
+.mf-f b{color:#C0392B}
+.mf-f input,.mf-f select,.mf-f textarea{border:1px solid var(--line);border-radius:8px;
+  padding:9px 10px;font-size:13px;color:var(--ink);background:var(--paper);font-family:inherit;resize:vertical}
+.moral-detail{display:flex;flex-direction:column;gap:14px;padding:4px 2px}
+.moral-d-tags{display:flex;gap:10px;flex-wrap:wrap;align-items:center;font-size:12.5px;color:var(--ink2)}
+.moral-d-gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.moral-d-gallery img{width:100%;height:140px;object-fit:cover;border-radius:10px;border:1px solid var(--line)}
+.moral-d-files{display:flex;flex-wrap:wrap;gap:8px}
+.moral-d-file{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);
+  border-radius:8px;padding:8px 12px;font-size:12.5px;color:var(--ink);text-decoration:none}
+.moral-d-file:hover{border-color:var(--primary);color:var(--primary)}
+.moral-detail section h4{font-size:13.5px;color:var(--ink);margin:0 0 6px;
+  padding-left:9px;border-left:3px solid var(--primary)}
+.moral-detail section p{font-size:13px;color:var(--ink2);line-height:1.85;white-space:pre-wrap;margin:0}
+.moral-d-by{font-size:11.5px;color:var(--mute);text-align:right}
+@media (max-width:640px){
+  .moral-grid{grid-template-columns:1fr}
+  .moral-form .form-grid{grid-template-columns:1fr}
+  .moral-filter input{min-width:140px}
+}

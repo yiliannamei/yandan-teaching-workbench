@@ -1,0 +1,47 @@
+燕丹学校 · 教学工作台 —— 固定公网地址配置模板（v26.0）
+================================================================
+说明：现有「公网访问.py」已内置 Cloudflare 命名隧道与 ngrok 固定域名两种通道。
+      把下面对应的凭据文件填好后，双击「公网访问.bat」即自动优先使用固定地址，
+      地址永久不变，不再每次随机。本文件只是模板，不会被执行。
+
+【方案 A · Cloudflare 命名隧道（推荐，免费，需自有域名）】
+----------------------------------------------------------------
+1. 准备：一个自己的域名（如 yandan.example.com），在 Cloudflare 免费账号接入（改 DNS 等生效）。
+2. 控制台 → Zero Trust → Networks → Tunnels → Create a tunnel → 选 Cloudflared → 命名 yandan-school → 复制 token。
+3. 该隧道 Public Hostname：Subdomain 填 jiaoxue，Domain 选你的域名，Service 选 HTTP，填 127.0.0.1:5173，保存。
+4. 在 data\ 目录新建两个文件（用记事本，一行一个值，别带空格）：
+
+   data\cloudflare_token.txt
+     → 内容：第 2 步复制的 tunnel token（一长串）
+
+   data\固定地址.txt
+     → 内容：https://jiaoxue.你的域名
+
+5. 首次会自动下载 tools\cloudflared.exe（约 56MB）。之后双击「公网访问.bat」，
+   检测到这两个文件就自动走命名隧道，地址固定不变。
+
+【方案 B · ngrok 免费固定域名（不想买域名就用这个）】
+----------------------------------------------------------------
+1. 打开 https://dashboard.ngrok.com/signup 注册免费账号（邮箱即可）。
+2. 复制 Your Authtoken；在 Domains 里领一个免费固定域名（形如 yandan-xxx.ngrok-free.app）。
+3. 在 data\ 目录新建两个文件（一行一个值）：
+
+   data\ngrok_token.txt
+     → 内容：Your Authtoken
+
+   data\ngrok_domain.txt
+     → 内容：yandan-xxx.ngrok-free.app（不要带 https://）
+
+4. 双击「公网访问.bat」，首次自动下载 tools\ngrok.exe，之后地址固定不变。
+
+【上传 / 请求体上限说明】
+----------------------------------------------------------------
+· 论坛单附件硬顶 100MB，分片上传每片 4MB，经隧道稳定传输。
+· Cloudflare 免费隧道请求体上限约 100MB，故单文件不得超过 100MB；
+  超过 100MB 的音视频 / 课件请传网盘或对象存储，把分享链接贴进正文（外链需审核）。
+· 超限文件均不在本论坛直接上传。
+
+【不想配固定地址】
+----------------------------------------------------------------
+什么都不填，双击「公网访问.bat」会自动用 Tunnelmole 等临时通道（本次会话内地址不换，
+电脑关机 / 关窗口后失效）。详见「公网访问说明.html」。

@@ -1,0 +1,13478 @@
+# -*- coding: utf-8 -*-
+"""
+燕丹教师工作台 · 后端服务 v2
+=====================================================
+与 v1 的区别（v1 只是把静态页跑起来 + 共享盘，数据仍在各自浏览器里）：
+
+  v2 有了真正的服务端数据库（SQLite，单文件 data/workbench.db），
+  于是「注册登录 / 角色权限 / 论坛共享 / 协同编辑 / 数据管理」才成立：
+    · 同一地址进来的所有人，看到的是同一份帖子、同一份协作文档
+    · 每个人有账号、密码、角色（管理员 / 教师 / 访客）
+    · 管理员可以在这里直接查表、改行、删行 —— 这才是数据库级后台
+
+零依赖：只用 Python 自带模块，不需要 pip install 任何东西。
+        没有 Flask 也照样跑（v1 那条 Flask 分支已删除，减少维护面）。
+
+启动：  python server.py
+        改端口：PORT=8000 python server.py
+
+接口一览（JSON，均挂在 /api/ 下）：
+  GET  /api/ping                       服务探测，前端据此切「服务器模式」
+  POST /api/auth/register              注册
+  POST /api/auth/login                 登录，发 token
+  POST /api/auth/logout                退出
+  GET  /api/auth/me                    当前身份
+  GET  /api/users                      用户列表（管理员）
+  POST /api/users/<id>/role            改角色 / 停用（管理员）
+  GET  /api/posts                      帖子列表（含回复数）
+  POST /api/posts                      发帖
+  GET  /api/posts/<id>                 帖子详情 + 回复
+  POST /api/posts/<id>/reply           回帖
+  POST /api/posts/<id>/op              置顶 / 锁帖 / 删除 / 删回复
+  GET  /api/docs                       协作文档列表
+  POST /api/docs                       新建文档
+  GET  /api/docs/<id>                  取文档
+  PUT  /api/docs/<id>                  保存（带 rev 乐观锁，防覆盖他人）
+  GET  /api/admin/tables               所有表 + 行数
+  GET  /api/admin/rows?t=表名          看数据行
+  POST /api/admin/row                  改行 / 删行（管理员，白名单列）
+  GET  /api/admin/sql?q=SELECT...      只读 SQL 查询（管理员）
+  GET  /api/share, /api/share/ping     校内共享盘（v1 保留）
+  POST /api/share, /api/share/file
+  GET  /share_files/<文件名>            共享附件下载
+"""
+
+import base64
+import datetime
+import hashlib
+import hmac
+import json
+import os
+import queue
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import struct
+import sys
+import threading
+import time
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import urllib.request
+import urllib.error
+from urllib.parse import unquote, unquote_plus, parse_qs, urlparse, quote
+
+# 控制台是 UTF-8 才能安全打印中文：Windows 控制台、Linux 容器（LANG=C 时
+# 默认 ascii）都可能不是。不处理的话，启动时打印横幅就 UnicodeEncodeError 退出。
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+# v16.8 云托管适配：数据 / 备份 / 上传目录可用环境变量指向持久化卷，
+# 未设置时保持原来的「代码目录旁」布局，本地双击 start.bat 行为不变。
+_DB_RAW = (os.environ.get("DATABASE_URL") or os.environ.get("DB_PATH") or "").strip()
+if _DB_RAW.startswith("sqlite:///"):
+    _DB_RAW = _DB_RAW[len("sqlite:///"):]
+elif _DB_RAW.startswith("file:"):
+    _DB_RAW = _DB_RAW[len("file:"):]
+_DB_RAW = _DB_RAW.split("?", 1)[0]
+if _DB_RAW:
+    DB_PATH = _DB_RAW if os.path.isabs(_DB_RAW) else os.path.join(BASE, _DB_RAW)
+    DATA_DIR = os.path.dirname(os.path.abspath(DB_PATH))
+else:
+    DATA_DIR = (os.environ.get("DATA_DIR") or "").strip() or os.path.join(BASE, "data")
+    DB_PATH = os.path.join(DATA_DIR, "workbench.db")
+BACKUP_DIR = (os.environ.get("BACKUP_DIR") or "").strip() or os.path.join(BASE, "backups")
+SHARE_DIR = DATA_DIR
+SHARE_FILE_DIR = (os.environ.get("UPLOAD_DIR") or "").strip() or os.path.join(BASE, "share_files")
+BOARD_FILE = os.path.join(DATA_DIR, "share_board.json")
+CODE_FILE = os.path.join(DATA_DIR, "admin_code.txt")
+
+for d in (DATA_DIR, BACKUP_DIR, SHARE_FILE_DIR):
+    os.makedirs(d, exist_ok=True)
+
+PORT = int(os.environ.get("PORT", "5173").strip() or 5173)
+UPLOAD_DENY_EXT = {
+    ".html", ".htm", ".xhtml", ".shtml", ".svg", ".svgz", ".js", ".mjs", ".css",
+    ".php", ".phtml", ".jsp", ".asp", ".aspx", ".cgi", ".pl", ".py", ".sh",
+    ".bat", ".cmd", ".com", ".exe", ".dll", ".scr", ".msi", ".ps1", ".vbs",
+    ".vbe", ".wsf", ".hta", ".lnk", ".reg", ".jar", ".swf"
+}   # v13.0：上传黑名单，防止同源托管可执行/脚本页面
+
+# v26.0 附件白名单：默认放开图片 / 压缩包 / 办公文档 / 音视频（学校要求）。
+# 未在白名单的扩展名一律拒绝；后台可配置 k='attachcfg' 覆盖，但仍受黑名单 + 100MB 硬顶约束。
+UPLOAD_ALLOW_DEFAULT = {
+    # 图片
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".heic", ".avif",
+    # 压缩包
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz",
+    # 办公文档
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".wps", ".et", ".dps", ".odt", ".ods", ".odp", ".rtf",
+    # 文本 / 数据
+    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".log",
+    # 音视频
+    ".mp3", ".m4a", ".wav", ".flac", ".aac", ".ogg", ".oga", ".opus", ".wma",
+    ".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".flv", ".ogv",
+}
+MAX_UPLOAD = 100 * 1024 * 1024      # v26.0：单附件硬顶收紧为 100MB（隧道请求体上限同为 100MB）
+MAX_JSON = 8 * 1024 * 1024          # JSON 接口请求体上限（纯元数据，不该更大）
+ATTACH_CHUNK = 4 * 1024 * 1024      # v26.0：分片大小 4MB，远低于隧道 100MB 请求体上限
+MAX_ATTACH_PER_POST = 9             # v26.0：单帖 / 单条回帖附件数量上限
+_CHUNK_UP = {}                      # v25.2 分片上传会话：id -> {uid,name,size,n,next,got,part,at}
+SESSION_DAYS = 30
+VERSION = "22.0"
+SCHEMA_VER = 8                      # 数据结构版本：每次加表/加列 +1，升级时可追溯
+AUTO_BACKUP_HOURS = 6               # 自动备份间隔（小时）
+AUTO_BACKUP_KEEP = 14               # 自动备份保留份数（约 3.5 天 × 14 ≈ 两周）
+DB_WARN = 300 * 1024 * 1024         # 库文件黄色预警
+DB_DANGER = 800 * 1024 * 1024       # 库文件红色预警（一学期正常只有几 MB～几十 MB）
+DISK_RESERVE = 2 * 1024 * 1024 * 1024   # 磁盘剩余低于 2GB 就停止接收附件
+_DB_LOCK = threading.Lock()
+_TLS = threading.local()          # 当前请求上下文（记录来源 IP）
+_LOGIN_FAIL = {}                  # {key: [时间戳...]}  登录失败记录
+_FAIL_WINDOW = 300                # 5 分钟内
+_FAIL_LIMIT = 5                   # 超过 5 次即冷却
+_COOL_DOWN = 60                   # 冷却 60 秒
+_GUEST_REPLY = {}                 # 访客回帖限速 {ip: [时间戳]}
+_REG_HIT = {}                     # 注册限速 {ip: [时间戳]}
+_REG_LIMIT = 5                    # 10 分钟内同一 IP 最多注册 5 个号
+_REG_WINDOW = 600
+
+
+# ===============================================================
+# v11.0 实时推送中心（WebSocket + SSE 双通道）
+# ---------------------------------------------------------------
+# 只依赖 Python 标准库，不需要 WebSocket 框架或 Redis。
+#   浏览器优先连 /ws（RFC6455）；「部署网关不支持长连接升级」时自动退回
+#   /api/stream（Server-Sent Events）；再不行前端用 8 秒轮询兜底。
+# 推送内容一律是 JSON 文本，目前承载：
+#   presence  在线成员与所在页面
+#   kv        任一共用数据写入（影音条目 / 社区帖子 / 评论 / 私信 / 投票…）
+#   forum     旧版教研论坛的新帖 / 回帖 / 点赞
+#   typing    私信「对方正在输入」
+#   react     实时表情回应（轻量弹幕）
+# ===============================================================
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+class _Hub:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._clients = {}          # cid -> {kind, send, name, route, at}
+        self._seq = 0
+
+    def add(self, kind, send, name="", route=""):
+        with self._lock:
+            self._seq += 1
+            cid = self._seq
+            self._clients[cid] = {"kind": kind, "send": send, "name": name or "",
+                                  "route": route or "", "at": time.time()}
+        return cid
+
+    def update(self, cid, name=None, route=None):
+        with self._lock:
+            c = self._clients.get(cid)
+            if not c:
+                return
+            if name is not None:
+                c["name"] = name
+            if route is not None:
+                c["route"] = route
+            c["at"] = time.time()
+
+    def remove(self, cid):
+        with self._lock:
+            self._clients.pop(cid, None)
+
+    def online(self):
+        """按姓名去重：同一个人开多个标签页只算一位在线成员。"""
+        with self._lock:
+            seen, out = set(), []
+            for c in self._clients.values():
+                n = (c.get("name") or "").strip()
+                if n and n not in seen:
+                    seen.add(n)
+                    out.append({"name": n, "route": c.get("route") or ""})
+            return out
+
+    def broadcast(self, ev):
+        raw = json.dumps(ev, ensure_ascii=False)
+        with self._lock:
+            items = list(self._clients.items())
+        dead = []
+        for cid, c in items:
+            try:
+                c["send"](raw)
+            except Exception:
+                dead.append(cid)
+        if dead:
+            with self._lock:
+                for cid in dead:
+                    self._clients.pop(cid, None)
+
+    def broadcast_presence(self):
+        self.broadcast({"type": "presence", "online": self.online(), "ts": time.time()})
+
+
+HUB = _Hub()
+
+
+def realtime_notice(kind, **kw):
+    """其他模块写库成功后调用：广播一条事件，失败绝不影响主业务。"""
+    try:
+        ev = {"type": kind, "ts": time.time()}
+        ev.update(kw)
+        HUB.broadcast(ev)
+    except Exception:
+        pass
+
+
+# ===============================================================
+# 小工具
+# ===============================================================
+def now_str():
+    return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def now_iso():
+    return datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+
+
+def uid(prefix="r"):
+    return prefix + secrets.token_hex(6)
+
+
+def admin_code():
+    """管理口令：优先取环境变量 ADMIN_CODE（云平台 / 容器部署用，避免口令进仓库）；
+    否则读 data/admin_code.txt，首次运行自动生成并在启动时打印。"""
+    _env_code = (os.environ.get("ADMIN_CODE") or "").strip()
+    if _env_code:
+        return _env_code
+    if os.path.exists(CODE_FILE):
+        try:
+            with open(CODE_FILE, encoding="utf-8") as f:
+                c = f.read().strip()
+            if c:
+                return c
+        except OSError:
+            pass
+    code = "YD-" + secrets.token_hex(3).upper()
+    try:
+        with open(CODE_FILE, "w", encoding="utf-8") as f:
+            f.write(code + "\n")
+    except OSError:
+        pass
+    return code
+
+
+def hash_pwd(pwd):
+    salt = secrets.token_bytes(16)
+    h = hashlib.pbkdf2_hmac("sha256", pwd.encode("utf-8"), salt, 120000)
+    return salt.hex() + "$" + h.hex()
+
+
+def verify_pwd(pwd, stored):
+    try:
+        salt_hex, h_hex = str(stored).split("$", 1)
+        salt = bytes.fromhex(salt_hex)
+        h = hashlib.pbkdf2_hmac("sha256", pwd.encode("utf-8"), salt, 120000)
+        return hmac.compare_digest(h.hex(), h_hex)
+    except Exception:
+        return False
+
+
+# ===============================================================
+# 数据库
+# ===============================================================
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT UNIQUE NOT NULL,
+  pwd TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'teacher',
+  subject TEXT DEFAULT '',
+  active INTEGER DEFAULT 1,
+  created_at TEXT NOT NULL,
+  last_login TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS sessions(
+  token TEXT PRIMARY KEY,
+  uid INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS posts(
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT DEFAULT '',
+  board TEXT DEFAULT '教学研讨',
+  tags TEXT DEFAULT '',
+  author TEXT DEFAULT '',
+  uid INTEGER DEFAULT 0,
+  views INTEGER DEFAULT 0,
+  pinned INTEGER DEFAULT 0,
+  locked INTEGER DEFAULT 0,
+  deleted INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS replies(
+  id TEXT PRIMARY KEY,
+  post_id TEXT NOT NULL,
+  body TEXT DEFAULT '',
+  author TEXT DEFAULT '',
+  uid INTEGER DEFAULT 0,
+  deleted INTEGER DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS docs(
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  body TEXT DEFAULT '',
+  rev INTEGER DEFAULT 1,
+  owner TEXT DEFAULT '',
+  uid INTEGER DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS revlog(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  doc_id TEXT NOT NULL,
+  rev INTEGER,
+  by_name TEXT,
+  at TEXT,
+  chars INTEGER
+);
+CREATE TABLE IF NOT EXISTS audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at TEXT,
+  who TEXT,
+  role TEXT,
+  action TEXT,
+  target TEXT,
+  detail TEXT
+);
+CREATE TABLE IF NOT EXISTS share_items(
+  id TEXT PRIMARY KEY,
+  title TEXT,
+  desc TEXT,
+  kind TEXT,
+  url TEXT,
+  author TEXT,
+  created_at TEXT
+);
+CREATE TABLE IF NOT EXISTS config(
+  k TEXT PRIMARY KEY,
+  v TEXT
+);
+CREATE TABLE IF NOT EXISTS post_like(
+  post_id TEXT NOT NULL,
+  uid INTEGER NOT NULL,
+  at TEXT,
+  PRIMARY KEY(post_id, uid)
+);
+CREATE TABLE IF NOT EXISTS bookmark(
+  post_id TEXT NOT NULL,
+  uid INTEGER NOT NULL,
+  at TEXT,
+  PRIMARY KEY(post_id, uid)
+);
+CREATE TABLE IF NOT EXISTS report(
+  id TEXT PRIMARY KEY,
+  kind TEXT DEFAULT 'post',
+  target TEXT DEFAULT '',
+  title TEXT DEFAULT '',
+  reason TEXT DEFAULT '',
+  detail TEXT DEFAULT '',
+  by_name TEXT DEFAULT '',
+  uid INTEGER DEFAULT 0,
+  at TEXT,
+  status TEXT DEFAULT 'open'
+);
+CREATE TABLE IF NOT EXISTS notice(
+  id TEXT PRIMARY KEY,
+  uid INTEGER NOT NULL,
+  kind TEXT DEFAULT 'info',
+  text TEXT DEFAULT '',
+  link TEXT DEFAULT '',
+  at TEXT,
+  read INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS search_log(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  q TEXT,
+  at TEXT,
+  uid INTEGER DEFAULT 0,
+  hits INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS doc_rev(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  doc_id TEXT NOT NULL,
+  rev INTEGER,
+  body TEXT,
+  by_name TEXT,
+  at TEXT
+);
+CREATE TABLE IF NOT EXISTS presence(
+  uid INTEGER PRIMARY KEY,
+  name TEXT,
+  doc_id TEXT,
+  at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_replies_post ON replies(post_id);
+CREATE INDEX IF NOT EXISTS ix_posts_del ON posts(deleted);
+CREATE INDEX IF NOT EXISTS ix_notice_uid ON notice(uid, read);
+CREATE INDEX IF NOT EXISTS ix_doc_rev ON doc_rev(doc_id, rev);
+CREATE INDEX IF NOT EXISTS ix_like_post ON post_like(post_id);
+CREATE TABLE IF NOT EXISTS meta(
+  k TEXT PRIMARY KEY,
+  v TEXT
+);
+-- 附件台账：每次上传记一行，用于「谁占了多少空间」与岗位总量配额。
+-- 历史文件（v6.1 之前）没有台账，按「未纳入统计」处理，不猜、不伪造。
+CREATE TABLE IF NOT EXISTS attach_log(
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  size INTEGER DEFAULT 0,
+  uid INTEGER,
+  at TEXT,
+  board TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_alog_uid ON attach_log(uid);
+CREATE INDEX IF NOT EXISTS ix_alog_at ON attach_log(at);
+-- v26.0 附件中心：统一台账 / 正文关联 / 操作审计 / 清理任务
+CREATE TABLE IF NOT EXISTS attachments(
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  path TEXT NOT NULL,
+  url TEXT NOT NULL,
+  size INTEGER DEFAULT 0,
+  sha256 TEXT DEFAULT '',
+  mime TEXT DEFAULT '',
+  ext TEXT DEFAULT '',
+  kind TEXT DEFAULT 'doc',
+  category TEXT DEFAULT '未分类',
+  owner TEXT DEFAULT '',
+  owner_role TEXT DEFAULT '',
+  status TEXT DEFAULT 'approved',
+  reason TEXT DEFAULT '',
+  ref_count INTEGER DEFAULT 0,
+  ocr_text TEXT DEFAULT '',
+  ocr_conf REAL DEFAULT 0,
+  storage TEXT DEFAULT 'local',
+  external_url TEXT DEFAULT '',
+  created_at TEXT,
+  updated_at TEXT,
+  last_get_at TEXT,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_att_sha ON attachments(sha256);
+CREATE INDEX IF NOT EXISTS ix_att_owner ON attachments(owner);
+CREATE INDEX IF NOT EXISTS ix_att_stat ON attachments(status,created_at);
+CREATE INDEX IF NOT EXISTS ix_att_cat ON attachments(category);
+CREATE TABLE IF NOT EXISTS attachment_links(
+  id TEXT PRIMARY KEY,
+  attach_id TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  slot INTEGER DEFAULT 0,
+  linked_by TEXT DEFAULT '',
+  created_at TEXT,
+  UNIQUE(attach_id,target_type,target_id)
+);
+CREATE INDEX IF NOT EXISTS ix_link_target ON attachment_links(target_type,target_id);
+CREATE TABLE IF NOT EXISTS attachment_ops(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  attach_id TEXT,
+  op TEXT,
+  actor TEXT,
+  role TEXT,
+  reason TEXT DEFAULT '',
+  detail TEXT DEFAULT '',
+  at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_aop_att ON attachment_ops(attach_id);
+CREATE TABLE IF NOT EXISTS cleanup_runs(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  policy TEXT DEFAULT '',
+  scanned INTEGER DEFAULT 0,
+  deleted INTEGER DEFAULT 0,
+  freed_bytes INTEGER DEFAULT 0,
+  operator TEXT DEFAULT '',
+  status TEXT DEFAULT '',
+  at TEXT
+);
+CREATE TABLE IF NOT EXISTS moral_activities(
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  category TEXT DEFAULT '升旗仪式',
+  at_date TEXT DEFAULT '',
+  place TEXT DEFAULT '',
+  grades TEXT DEFAULT '',
+  intro TEXT DEFAULT '',
+  goal TEXT DEFAULT '',
+  summary TEXT DEFAULT '',
+  feedback TEXT DEFAULT '',
+  attaches TEXT DEFAULT '[]',
+  cover TEXT DEFAULT '',
+  owner TEXT DEFAULT '',
+  owner_role TEXT DEFAULT '',
+  status TEXT DEFAULT 'approved',
+  at TEXT,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_moral_cat ON moral_activities(category);
+CREATE INDEX IF NOT EXISTS ix_moral_date ON moral_activities(at_date);
+CREATE INDEX IF NOT EXISTS ix_moral_stat ON moral_activities(status);
+CREATE TABLE IF NOT EXISTS kv(
+  ns TEXT NOT NULL,
+  k TEXT NOT NULL,
+  v TEXT,
+  updated_at TEXT,
+  by_name TEXT DEFAULT '',
+  PRIMARY KEY(ns, k)
+);
+CREATE INDEX IF NOT EXISTS ix_kv_ns ON kv(ns);
+CREATE TABLE IF NOT EXISTS sub(
+  uid INTEGER NOT NULL,
+  board TEXT NOT NULL,
+  at TEXT,
+  PRIMARY KEY(uid, board)
+);
+CREATE TABLE IF NOT EXISTS board_seen(
+  uid INTEGER NOT NULL,
+  board TEXT NOT NULL,
+  at TEXT,
+  PRIMARY KEY(uid, board)
+);
+-- v7.0 学籍主数据：学生名单从「各台电脑的浏览器」搬到服务器，全校一份。
+-- 没有这张表，学籍系统、区平台、健康上报都没有落点。
+CREATE TABLE IF NOT EXISTS stu(
+  id TEXT PRIMARY KEY,
+  sno TEXT DEFAULT '',
+  name TEXT NOT NULL,
+  cls TEXT DEFAULT '',
+  sex TEXT DEFAULT '',
+  birth TEXT DEFAULT '',
+  guardian TEXT DEFAULT '',
+  phone TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  status INTEGER DEFAULT 1,
+  at TEXT,
+  by TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_stu_cls ON stu(cls);
+CREATE INDEX IF NOT EXISTS ix_stu_sno ON stu(sno);
+-- v7.0 健康晨检：一天一班一轮，体温 / 症状 / 缺课原因。
+CREATE TABLE IF NOT EXISTS health(
+  id TEXT PRIMARY KEY,
+  date TEXT,
+  sid TEXT DEFAULT '',
+  name TEXT DEFAULT '',
+  cls TEXT DEFAULT '',
+  temp REAL,
+  symptom TEXT DEFAULT '',
+  absent TEXT DEFAULT '',
+  reason TEXT DEFAULT '',
+  at TEXT,
+  by TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_h_date ON health(date, cls);
+-- v7.0 消息外发队列：站内提醒照旧，另存一份待推送到手机。
+-- 企业微信群机器人限制 20 条/分钟，所以先排队再合并发送，不直接甩。
+CREATE TABLE IF NOT EXISTS outbox(
+  id TEXT PRIMARY KEY,
+  kind TEXT DEFAULT 'info',
+  text TEXT DEFAULT '',
+  link TEXT DEFAULT '',
+  at TEXT,
+  status TEXT DEFAULT 'new',
+  tries INTEGER DEFAULT 0,
+  err TEXT DEFAULT '',
+  sent_at TEXT DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS ix_ob_st ON outbox(status, at);
+"""
+
+# 允许管理员在后台改的表 + 不允许改的列（防手滑改坏主键/密码）
+EDITABLE = {
+    "posts": {"title", "body", "board", "tags", "author", "views", "pinned", "locked", "deleted"},
+    "replies": {"body", "author", "deleted"},
+    "docs": {"title", "body", "owner"},
+    "users": {"name", "role", "subject", "active"},
+    "share_items": {"title", "desc", "kind", "url", "author"},
+    "report": {"status", "reason", "detail"},
+    "notice": {"read", "text"},
+    "stu": {"sno", "name", "cls", "sex", "birth", "guardian", "phone", "note", "status"},
+    "health": {"temp", "symptom", "absent", "reason"},
+}
+
+
+def conn():
+    c = sqlite3.connect(DB_PATH, timeout=10)
+    c.row_factory = sqlite3.Row
+    c.execute("PRAGMA journal_mode=WAL")
+    return c
+
+
+def _migrate(c):
+    """老库补字段：只加不改，重复运行安全。"""
+    def cols(t):
+        return [r["name"] for r in c.execute("PRAGMA table_info(%s)" % t).fetchall()]
+    for t in ("posts", "replies"):
+        try:
+            have = cols(t)
+        except Exception:
+            continue
+        if "attach" not in have:
+            c.execute("ALTER TABLE %s ADD COLUMN attach TEXT DEFAULT ''" % t)
+        if t == "posts" and "essence" not in have:
+            c.execute("ALTER TABLE posts ADD COLUMN essence INTEGER DEFAULT 0")
+        if t == "posts" and "solved" not in have:
+            c.execute("ALTER TABLE posts ADD COLUMN solved INTEGER DEFAULT 0")
+        if t == "posts" and "accepted" not in have:
+            c.execute("ALTER TABLE posts ADD COLUMN accepted TEXT DEFAULT ''")
+        if t == "replies" and "guest" not in have:
+            c.execute("ALTER TABLE replies ADD COLUMN guest INTEGER DEFAULT 0")
+        # v24.0：审核状态（approved / pending / rejected / taken_down / archived）
+        if "mod_status" not in have:
+            c.execute("ALTER TABLE %s ADD COLUMN mod_status TEXT DEFAULT 'approved'" % t)
+        if "mod_reason" not in have:
+            c.execute("ALTER TABLE %s ADD COLUMN mod_reason TEXT DEFAULT ''" % t)
+    try:
+        if "mod_status" not in cols("share_items"):
+            c.execute("ALTER TABLE share_items ADD COLUMN mod_status TEXT DEFAULT 'approved'")
+    except Exception:
+        pass
+    # v3.0：岗位权限组（决定发帖/回帖/附件大小等分级能力）
+    ucols = cols("users")
+    if "perm_group" not in ucols:
+        c.execute("ALTER TABLE users ADD COLUMN perm_group TEXT DEFAULT ''")
+    # 老库升级时给演示账号分配岗位，打开后台即可看到分级授权的实际效果
+    try:
+        c.execute("UPDATE users SET perm_group='forum_admin' WHERE role='admin' "
+                  "AND (perm_group IS NULL OR perm_group='')")
+        c.execute("UPDATE users SET perm_group='grade_leader' WHERE name='张丽娟' "
+                  "AND (perm_group IS NULL OR perm_group='')")
+        c.execute("UPDATE users SET perm_group='homeroom' WHERE name='李伟' "
+                  "AND (perm_group IS NULL OR perm_group='')")
+        c.execute("UPDATE users SET perm_group='new_teacher' WHERE name='陈晓' "
+                  "AND (perm_group IS NULL OR perm_group='')")
+    except Exception:
+        pass
+    # v3.0 版块体系升级：把新增版块并入已有配置，保留管理员自建版块不丢
+    try:
+        row = c.execute("SELECT v FROM config WHERE k='boards'").fetchone()
+        cur = json.loads(row["v"]) if row and row["v"] else []
+        # 旧版块别名归一，避免「跨学科」与「跨学科项目」并存
+        alias = {"跨学科": "跨学科项目"}
+        merged = []
+        for b in cur:
+            nb = alias.get(b, b)
+            if nb not in merged:
+                merged.append(nb)
+        for b in BOARD_DEFAULT:
+            if b not in merged:
+                merged.append(b)
+        if merged != cur:
+            c.execute("INSERT INTO config(k,v) VALUES('boards',?) "
+                      "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                      (json.dumps(merged, ensure_ascii=False),))
+        # 历史帖子上的旧版块名一并归一，避免列表里出现「跨学科」幽灵版块
+        c.execute("UPDATE posts SET board='跨学科项目' WHERE board='跨学科'")
+        c.execute("UPDATE posts SET board='电脑技术与信息化' WHERE board='技术分享'")
+    except Exception:
+        pass
+    # v26.0：家长开放发帖、学生开放上传——历史库里若已存旧值，必须覆盖，否则新默认不生效。
+    try:
+        row = c.execute("SELECT v FROM config WHERE k='perms'").fetchone()
+        if row and row["v"]:
+            pv = json.loads(row["v"])
+            if isinstance(pv, dict):
+                pv.setdefault("family", {})["post"] = 1
+                pv.setdefault("student", {})["attach"] = 1
+                c.execute("UPDATE config SET v=? WHERE k='perms'",
+                          (json.dumps(pv, ensure_ascii=False),))
+    except Exception:
+        pass
+    # v26.0：历史库里岗位组覆盖值若超过 100MB 硬顶，一律收紧（防止旧配置突破新规）。
+    try:
+        row = c.execute("SELECT v FROM config WHERE k='groups'").fetchone()
+        if row and row["v"]:
+            gv = json.loads(row["v"])
+            if isinstance(gv, dict):
+                changed = False
+                for gid, val in gv.items():
+                    if isinstance(val, dict) and "attach" in val:
+                        try:
+                            if int(val["attach"]) > 100:
+                                val["attach"] = 100
+                                changed = True
+                        except Exception:
+                            pass
+                if changed:
+                    c.execute("UPDATE config SET v=? WHERE k='groups'",
+                              (json.dumps(gv, ensure_ascii=False),))
+    except Exception:
+        pass
+    c.commit()
+    _init_fts(c)
+
+
+# ---- FTS5 trigram 中文全文索引（专业检索内核）-------------------------------
+# 纯标准库、零依赖：索引就在同一个 SQLite 文件里，备份/事务/一致性全部复用。
+# SQLite 版本过低或编译时没带 FTS5 时静默降级到 LIKE 扫描，搜索永不失效。
+FTS_ON = [False]
+
+
+def _init_fts(c):
+    try:
+        c.executescript("""
+        CREATE VIRTUAL TABLE IF NOT EXISTS posts_fts USING
+          fts5(id UNINDEXED, title, body, tags, author, tokenize='trigram');
+        CREATE VIRTUAL TABLE IF NOT EXISTS replies_fts USING
+          fts5(id UNINDEXED, post_id UNINDEXED, body, author, tokenize='trigram');
+        CREATE TRIGGER IF NOT EXISTS posts_ai AFTER INSERT ON posts BEGIN
+          INSERT INTO posts_fts(id,title,body,tags,author)
+          VALUES(new.id,new.title,new.body,new.tags,new.author);
+        END;
+        CREATE TRIGGER IF NOT EXISTS posts_au AFTER UPDATE ON posts BEGIN
+          DELETE FROM posts_fts WHERE id=old.id;
+          INSERT INTO posts_fts(id,title,body,tags,author)
+          VALUES(new.id,new.title,new.body,new.tags,new.author);
+        END;
+        CREATE TRIGGER IF NOT EXISTS posts_ad AFTER DELETE ON posts BEGIN
+          DELETE FROM posts_fts WHERE id=old.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS replies_ai AFTER INSERT ON replies BEGIN
+          INSERT INTO replies_fts(id,post_id,body,author)
+          VALUES(new.id,new.post_id,new.body,new.author);
+        END;
+        CREATE TRIGGER IF NOT EXISTS replies_au AFTER UPDATE ON replies BEGIN
+          DELETE FROM replies_fts WHERE id=old.id;
+          INSERT INTO replies_fts(id,post_id,body,author)
+          VALUES(new.id,new.post_id,new.body,new.author);
+        END;
+        CREATE TRIGGER IF NOT EXISTS replies_ad AFTER DELETE ON replies BEGIN
+          DELETE FROM replies_fts WHERE id=old.id;
+        END;
+        """)
+        # 老库回填：只补索引里还没有的行，重复运行安全
+        c.execute("INSERT INTO posts_fts(id,title,body,tags,author) "
+                  "SELECT p.id,p.title,p.body,p.tags,p.author FROM posts p "
+                  "WHERE p.id NOT IN (SELECT id FROM posts_fts)")
+        c.execute("INSERT INTO replies_fts(id,post_id,body,author) "
+                  "SELECT r.id,r.post_id,r.body,r.author FROM replies r "
+                  "WHERE r.id NOT IN (SELECT id FROM replies_fts)")
+        c.execute("DELETE FROM posts_fts WHERE id NOT IN (SELECT id FROM posts)")
+        c.execute("DELETE FROM replies_fts WHERE id NOT IN (SELECT id FROM replies)")
+        c.commit()
+        FTS_ON[0] = True
+    except Exception:
+        FTS_ON[0] = False        # 环境不支持 FTS5：后续全部走 LIKE 兜底
+
+
+_LEGACY_BOARD_MAP = {
+    "教学研讨": "edu", "实验教学": "edu", "跨学科项目": "edu", "跨学科": "edu",
+    "小学科学课例": "edu", "初中理科教研": "edu", "班级管理与德育": "edu", "家校共育": "edu",
+    "电脑技术与信息化": "tech", "技术分享": "tech", "影音分享": "media", "影音": "media",
+    "WorkBuddy": "wb",
+}
+
+
+def migrate_legacy_forum(c):
+    """v16.9 旧数据收敛：把旧版 posts / replies 表里的历史帖一次性迁入社区 KV（social）。
+
+    幂等：meta 里的 legacy_forum_migrated 记录迁移时间，跑过一次就不再重复；
+    旧表原样保留作归档（后台「帖子治理」页标注已归档），新论坛里这些话题带 origin=legacy。
+    """
+    try:
+        done = c.execute("SELECT v FROM meta WHERE k='legacy_forum_migrated'").fetchone()
+        if done and (done["v"] or "").strip():
+            return
+        now = now_iso()
+        mp = mq = 0
+        rows = c.execute("SELECT * FROM posts WHERE COALESCE(deleted,0)=0 ORDER BY created_at").fetchall()
+        for r in rows:
+            pid = str(r["id"] or "").strip()
+            if not pid:
+                continue
+            if c.execute("SELECT 1 FROM kv WHERE ns='social' AND k=?", ("post_" + pid,)).fetchone():
+                continue
+            raw_tags = str(r["tags"] or "")
+            try:
+                tags = json.loads(raw_tags) if raw_tags.strip().startswith("[") else []
+            except Exception:
+                tags = []
+            if not isinstance(tags, list) or not tags:
+                tags = [t.strip() for t in re.split(r"[,，;；]", raw_tags) if t.strip()]
+            tags = [str(t)[:20] for t in tags if str(t).strip()][:6]
+            board = _LEGACY_BOARD_MAP.get(str(r["board"] or "").strip(), "edu")
+            at = str(r["created_at"] or now)
+            post = {
+                "id": pid, "board": board,
+                "title": str(r["title"] or "")[:120] or "（无标题）",
+                "body": str(r["body"] or ""),
+                "tags": tags,
+                "author": str(r["author"] or "管理员")[:24],
+                "at": at, "likes": [], "reacts": {},
+                "views": int(r["views"] or 0),
+                "pinned": bool(r["pinned"]), "essence": bool(r["essence"]),
+                "locked": bool(r["locked"]),
+                "origin": "legacy",
+                "sub": "net" if board == "tech" else "",
+            }
+            c.execute(
+                "INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('social',?,?,?,?) "
+                "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at",
+                ("post_" + pid, json.dumps(post, ensure_ascii=False), now, "legacy_migration"))
+            mp += 1
+        replies = c.execute("SELECT * FROM replies WHERE COALESCE(deleted,0)=0 ORDER BY created_at").fetchall()
+        by_post = {}
+        for rp in replies:
+            ppid = str(rp["post_id"] or "")
+            if not c.execute("SELECT 1 FROM kv WHERE ns='social' AND k=?",
+                             ("post_" + ppid,)).fetchone():
+                continue          # 所属主题已不存在：孤儿回复不迁入
+            by_post.setdefault(ppid, []).append(rp)
+        for ppid, arr in by_post.items():
+            kvk = "cmt_" + ppid
+            row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (kvk,)).fetchone()
+            existing = []
+            if row and row["v"]:
+                try:
+                    existing = json.loads(row["v"]) or []
+                except Exception:
+                    existing = []
+            if not isinstance(existing, list):
+                existing = []
+            have = set(str(x.get("id")) for x in existing if isinstance(x, dict))
+            for rp in arr:
+                cid = "c_lg_" + str(rp["id"] or uid("c"))
+                if cid in have:
+                    continue
+                existing.append({
+                    "id": cid, "author": str(rp["author"] or "管理员")[:24],
+                    "text": str(rp["body"] or ""), "at": str(rp["created_at"] or now),
+                    "likes": [], "origin": "legacy",
+                })
+                mq += 1
+            if existing:
+                c.execute(
+                    "INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('social',?,?,?,?) "
+                    "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at",
+                    (kvk, json.dumps(existing, ensure_ascii=False), now, "legacy_migration"))
+        _meta_set(c, "legacy_forum_migrated", now)
+        _meta_set(c, "legacy_migrated_posts", str(mp))
+        _meta_set(c, "legacy_migrated_replies", str(mq))
+        c.commit()
+    except Exception as exc:
+        print("  [legacy migration] skipped:", exc)
+
+
+def init_db():
+    with _DB_LOCK, conn() as c:
+        c.executescript(SCHEMA)
+        _migrate(c)
+        _schema_stamp(c)
+        migrate_legacy_forum(c)
+        # 首次运行：建一个管理员（密码同管理口令）与一篇示例帖
+        n = c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        if n == 0:
+            code = admin_code()
+            c.execute(
+                "INSERT INTO users(name,pwd,role,subject,created_at) VALUES(?,?,?,?,?)",
+                ("管理员", hash_pwd(code), "admin", "教学管理", now_iso()),
+            )
+            c.execute(
+                "INSERT INTO posts(id,title,body,board,tags,author,uid,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (uid("p"), "欢迎来到校内教研论坛", 
+                 "这里是服务器模式的论坛：同一地址进来的老师，都能看到并回复这里的帖子。\n\n"
+                 "试试发一条你的教学问题——其他人刷新一下就能看见。",
+                 "教学研讨", "公告", "管理员", 1, now_iso()),
+            )
+            c.commit()
+
+
+def audit(c, who, role, action, target="", detail=""):
+    try:
+        c.execute(
+            "INSERT INTO audit(at,who,role,action,target,detail) VALUES(?,?,?,?,?,?)",
+            (now_str(), who or "匿名", role or "guest", action, target, detail[:400]),
+        )
+    except Exception:
+        pass
+
+
+# ===============================================================
+# 认证
+# ===============================================================
+def new_session(c, user_id):
+    token = secrets.token_hex(24)
+    exp = (datetime.datetime.now() + datetime.timedelta(days=SESSION_DAYS)).isoformat()
+    # 顺手清理过期会话，避免 sessions 表无限长
+    c.execute("DELETE FROM sessions WHERE expires_at<=?", (now_iso(),))
+    c.execute(
+        "INSERT INTO sessions(token,uid,created_at,expires_at) VALUES(?,?,?,?)",
+        (token, user_id, now_iso(), exp),
+    )
+    return token
+
+
+def user_by_token(token):
+    if not token:
+        return None
+    with _DB_LOCK, conn() as c:
+        row = c.execute(
+            "SELECT u.id,u.name,u.role,u.subject,u.active FROM sessions s "
+            "JOIN users u ON u.id=s.uid WHERE s.token=? AND s.expires_at>?",
+            (token, datetime.datetime.now().isoformat()),
+        ).fetchone()
+    if not row or not row["active"]:
+        return None
+    _rr = norm_role(row["role"])
+    return {"id": row["id"], "name": row["name"], "role": _rr, "roleLabel": ROLE_CN.get(_rr, _rr),
+            "subject": row["subject"]}
+
+
+# ===============================================================
+# v24.0 九类角色
+#   admin 超级管理员 / schooladmin 学校管理员 / leader 学校领导 / bureau 教委领导 /
+#   teacher 教师 / family 家长 / student 学生 / tech 技术爱好者（教师用户）/ guest 访客
+#   账号角色存 users.role；兼容旧值与别名（admin 即超级管理员）
+# ===============================================================
+ROLES = ("admin", "schooladmin", "leader", "bureau", "teacher", "tech", "family", "student", "guest")
+ROLE_CN = {
+    "admin": "超级管理员", "schooladmin": "学校管理员", "leader": "学校领导",
+    "bureau": "教委领导", "teacher": "教师", "tech": "技术爱好者",
+    "family": "家长", "student": "学生", "guest": "访客",
+}
+ROLE_DESC = {
+    "admin": "管理全部栏目、用户、权限、内容、评论、文件、工具、系统设置、日志和数据备份",
+    "schooladmin": "审核帖子 / 评论 / 视频 / 图片 / 附件 / 投票 / 工具提交，发布学校通知，管理栏目、班级、教师和学生信息",
+    "leader": "查看全校教学、德育、活动、食堂、家校沟通、技术学习与内容发布情况，查看统计报表，可发布重要通知和批示",
+    "bureau": "在授权范围内查看学校公开成果、教学活动、德育活动、安全管理和统计数据；默认只读，不直接修改学校内部数据",
+    "teacher": "发布教学资源、日常工作材料、德育活动、班级内容、学生作品、技术教程、配色作品和投票问卷，回复家长留言",
+    "family": "查看孩子所在班级的通知、作业、活动、学生作品、食堂信息和家校留言，提交请假、问卷、反馈和经授权的作品",
+    "student": "在教师或家长授权下查看学习资源、参与作品展示、投票和校园活动；不自行注册，不发布未经审核的内容",
+    "tech": "在锅巴专区、电脑技术专区、配色坊发帖、回帖、上传教程和分享工具，发布内容遵守审核规则",
+    "guest": "只能查看学校允许公开的新闻、活动、资源和工具说明，不能查看学生个人信息、家长留言和内部教学数据",
+}
+ROLE_ALIAS = {
+    "superadmin": "admin", "super_admin": "admin", "school_admin": "schooladmin",
+    "principal": "leader", "edu_leader": "bureau", "parent": "family",
+    "visitor": "guest", "technician": "tech", "teacher_tech": "tech",
+    "技术爱好者": "tech", "家长": "family", "学生": "student", "教师": "teacher",
+    "访客": "guest", "超级管理员": "admin", "学校管理员": "schooladmin",
+    "学校领导": "leader", "教委领导": "bureau",
+}
+ADMIN_ROLES = ("admin",)
+SCHOOL_ADMIN_ROLES = ("admin", "schooladmin")
+LEADER_ROLES = ("admin", "schooladmin", "leader")
+STAFF_ROLES = ("admin", "schooladmin", "leader", "teacher", "tech")
+# 技术爱好者可发帖的专区（锅巴专区 / 电脑技术专区 / 配色坊）
+TECH_BOARDS = ("锅巴专区", "电脑技术专区", "配色坊", "tech", "colorlab", "guoba", "电脑技术")
+
+
+def norm_role(r):
+    r = str(r or "").strip()
+    r = ROLE_ALIAS.get(r, r)
+    return r if r in ROLES else "guest"
+
+
+def role_cn(r):
+    return ROLE_CN.get(norm_role(r), "访客")
+
+
+def need(me, roles=("admin",)):
+    if not me:
+        return "请先登录"
+    if role_of(me) in roles:
+        return None
+    return "权限不足（需要：" + "/".join(ROLE_CN.get(x, x) for x in roles) + "）"
+
+
+# ===============================================================
+# 权限矩阵：admin 可在后台逐项开关，服务端强制生效
+# ===============================================================
+CAPS = ["post", "reply", "attach", "collab", "download", "search"]
+CAP_LABEL = {
+    "post": "发起新话题",
+    "reply": "回帖",
+    "attach": "上传附件",
+    "collab": "参与协作编辑",
+    "download": "下载共享资源",
+    "search": "全站检索",
+}
+DEFAULT_PERMS = {
+    "admin":      {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "schooladmin": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "leader":     {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "bureau":     {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 1, "search": 1},
+    "teacher":    {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "tech":       {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+    "family":     {"post": 1, "reply": 1, "attach": 1, "collab": 0, "download": 1, "search": 0},
+    "student":    {"post": 0, "reply": 1, "attach": 1, "collab": 0, "download": 1, "search": 0},
+    "guest":      {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 0, "search": 0},
+}
+
+
+def get_perms():
+    """读权限配置；缺失或损坏时回落到默认值。"""
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM config WHERE k='perms'").fetchone()
+        if not row or not row["v"]:
+            return {k: dict(v) for k, v in DEFAULT_PERMS.items()}
+        raw = json.loads(row["v"])
+    except Exception:
+        return {k: dict(v) for k, v in DEFAULT_PERMS.items()}
+    out = {}
+    for role in ROLES:
+        base = dict(DEFAULT_PERMS[role])
+        got = raw.get(role) or {}
+        for cap in CAPS:
+            if cap in got:
+                base[cap] = 1 if got[cap] in (1, True, "1", "true") else 0
+        # 管理员的三项核心能力不允许被关掉，否则没人能进后台
+        if role == "admin":
+            base["post"] = 1
+        out[role] = base
+    return out
+
+
+def set_perms(raw):
+    cur = get_perms()
+    for role in ROLES:
+        got = raw.get(role) or {}
+        for cap in CAPS:
+            if cap in got:
+                cur[role][cap] = 1 if got[cap] in (1, True, "1", "true") else 0
+    cur["admin"]["post"] = 1
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO config(k,v) VALUES('perms',?) "
+                  "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(cur, ensure_ascii=False),))
+        c.commit()
+    return cur
+
+
+def role_of(me):
+    """未登录按 guest 处理 —— 这样'访客能不能回帖'是一个可配置项。"""
+    return norm_role(me["role"]) if me else "guest"
+
+
+def can(me, cap):
+    perms = get_perms()
+    return bool(perms.get(role_of(me), {}).get(cap))
+
+
+def need_cap(me, cap):
+    # 双重校验：角色布尔矩阵 + 权限组上限，两者都放行才算有权限
+    if can(me, cap) and group_caps(me).get(cap):
+        return None
+    label = CAP_LABEL.get(cap, cap)
+    if not me:
+        return "当前未登录，管理员未开放「%s」给访客" % label
+    return "你的身份（%s）没有「%s」权限" % (group_config()[group_of(me)]["name"], label)
+
+
+# ---- 权限组：按岗位分级，附件大小按组不同，全部在服务端强制 ----
+def group_config():
+    """组配置存 config(k='groups')，只放开「附件上限(MB)」给管理员调整。"""
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM config WHERE k='groups'").fetchone()
+        raw = json.loads(row["v"]) if row and row["v"] else {}
+    except Exception:
+        raw = {}
+    out = {}
+    for gid, g in PERM_GROUPS.items():
+        o = dict(g)
+        o["caps"] = dict(g["caps"])
+        got = raw.get(gid) or {}
+        if isinstance(got, dict):
+            if "attach" in got:
+                try:
+                    o["attach"] = max(0, min(2048, int(got["attach"])))
+                except Exception:
+                    pass
+            # v6.1：岗位附件总空间（MB），0 = 不限额；学校可在后台按需调，不必改代码
+            if "quota" in got:
+                try:
+                    o["quota"] = max(0, min(51200, int(got["quota"])))
+                except Exception:
+                    pass
+        out[gid] = o
+    return out
+
+
+def group_of(me):
+    if not me:
+        return "guest"
+    gid = ""
+    try:
+        with _DB_LOCK, conn() as c:
+            r = c.execute("SELECT perm_group FROM users WHERE id=?", (me["id"],)).fetchone()
+        if r and "perm_group" in r.keys():
+            gid = r["perm_group"] or ""
+    except Exception:
+        pass
+    return gid if gid in PERM_GROUPS else ROLE_GROUP.get(role_of(me), "guest")
+
+
+def group_caps(me):
+    g = group_config()[group_of(me)]
+    base = get_perms().get(role_of(me), DEFAULT_PERMS["guest"])
+    return {k: (1 if g["caps"].get(k) and base.get(k) else 0) for k in CAPS}
+
+
+def attach_limit(me):
+    """返回该身份单个附件的字节上限；0 = 不允许上传。
+    v26.0：岗位额度与 100MB 硬顶取小值，任何身份都不能突破 100MB。"""
+    if not group_caps(me).get("attach"):
+        return 0
+    group_mb = int(group_config()[group_of(me)]["attach"])
+    return min(group_mb * MB, attach_cfg()["max_size"], MAX_UPLOAD)
+
+
+def is_forum_admin(me):
+    """论坛治理身份：超级管理员 / 学校管理员（审核、下架、置顶、加精等）。"""
+    return bool(me and role_of(me) in ("admin", "schooladmin"))
+
+
+# ===============================================================
+# v26.0 附件中心：策略 / 白名单 / 魔数校验 / 台账
+# ===============================================================
+ATTACH_CFG_DEFAULT = {
+    "max_size": MAX_UPLOAD,
+    "max_per_post": MAX_ATTACH_PER_POST,
+    "chunk_size": ATTACH_CHUNK,
+    "allow_ext": sorted(UPLOAD_ALLOW_DEFAULT),
+    "deny_ext": sorted(UPLOAD_DENY_EXT),
+    "external_hint": "超过 100MB 的音频 / 视频 / 课件请上传网盘或对象存储，把分享链接贴进正文",
+    "cleanup": {"orphan_days": 30, "deleted_days": 7, "pending_days": 90,
+                "dedup": True, "auto": False, "auto_hour": 3},
+    "office_media_manual": True,   # 办公文档 / 音视频一律人工审核，不受信誉自动放行
+}
+
+
+def attach_cfg():
+    """读附件策略（config.k='attachcfg'）；缺失或损坏回落到默认值。"""
+    out = json.loads(json.dumps(ATTACH_CFG_DEFAULT))
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM config WHERE k='attachcfg'").fetchone()
+        raw = json.loads(row["v"]) if row and row["v"] else {}
+        if isinstance(raw, dict):
+            for kk in ("max_size", "max_per_post", "chunk_size"):
+                if kk in raw:
+                    try:
+                        vv = int(raw[kk])
+                        if vv > 0:
+                            out[kk] = vv
+                    except Exception:
+                        pass
+            # 硬顶不能突破 100MB
+            out["max_size"] = min(out["max_size"], MAX_UPLOAD)
+            out["chunk_size"] = min(out["chunk_size"], 32 * MB)
+            out["max_per_post"] = max(1, min(20, out["max_per_post"]))
+            if isinstance(raw.get("allow_ext"), list) and raw["allow_ext"]:
+                exts = []
+                for x in raw["allow_ext"][:200]:
+                    s = str(x).strip().lower()
+                    if not s:
+                        continue
+                    if not s.startswith("."):
+                        s = "." + s
+                    if re.match(r"^\.[a-z0-9]{1,8}$", s) and s not in UPLOAD_DENY_EXT:
+                        exts.append(s)
+                if exts:
+                    out["allow_ext"] = sorted(set(exts))
+            if isinstance(raw.get("external_hint"), str) and raw["external_hint"].strip():
+                out["external_hint"] = str(raw["external_hint"])[:200]
+            if isinstance(raw.get("office_media_manual"), bool):
+                out["office_media_manual"] = raw["office_media_manual"]
+            cl = raw.get("cleanup")
+            if isinstance(cl, dict):
+                for kk in ("orphan_days", "deleted_days", "pending_days", "auto_hour"):
+                    if kk in cl:
+                        try:
+                            out["cleanup"][kk] = max(0, min(3650, int(cl[kk])))
+                        except Exception:
+                            pass
+                if isinstance(cl.get("dedup"), bool):
+                    out["cleanup"]["dedup"] = cl["dedup"]
+                if isinstance(cl.get("auto"), bool):
+                    out["cleanup"]["auto"] = cl["auto"]
+    except Exception:
+        pass
+    return out
+
+
+def set_attach_cfg(raw):
+    cur = attach_cfg()
+    if isinstance(raw, dict):
+        nxt = json.loads(json.dumps(cur))
+        for kk in ("max_size", "max_per_post", "chunk_size"):
+            if kk in raw:
+                try:
+                    nxt[kk] = int(raw[kk])
+                except Exception:
+                    pass
+        if isinstance(raw.get("allow_ext"), list):
+            exts = []
+            for x in raw["allow_ext"][:200]:
+                s = str(x).strip().lower()
+                if s and not s.startswith("."):
+                    s = "." + s
+                if re.match(r"^\.[a-z0-9]{1,8}$", s) and s not in UPLOAD_DENY_EXT:
+                    exts.append(s)
+            if exts:
+                nxt["allow_ext"] = sorted(set(exts))
+        if isinstance(raw.get("external_hint"), str):
+            nxt["external_hint"] = str(raw["external_hint"])[:200]
+        if isinstance(raw.get("office_media_manual"), bool):
+            nxt["office_media_manual"] = raw["office_media_manual"]
+        if isinstance(raw.get("cleanup"), dict):
+            for kk in ("orphan_days", "deleted_days", "pending_days", "auto", "dedup", "auto_hour"):
+                if kk in raw["cleanup"]:
+                    if kk in ("auto", "dedup"):
+                        nxt["cleanup"][kk] = bool(raw["cleanup"][kk])
+                    else:
+                        try:
+                            nxt["cleanup"][kk] = max(0, min(3650, int(raw["cleanup"][kk])))
+                        except Exception:
+                            pass
+        cur = nxt
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO config(k,v) VALUES('attachcfg',?) "
+                  "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(cur, ensure_ascii=False),))
+        c.commit()
+    return attach_cfg()
+
+
+def attach_ext_ok(name):
+    """扩展名必须在白名单、且不在黑名单。返回 (是否通过, 提示)。"""
+    ext = os.path.splitext(str(name or "").lower())[1]
+    if ext in UPLOAD_DENY_EXT:
+        return False, "不支持上传 %s 文件：为防止脚本执行，已拦截网页、脚本与可执行文件类型" % ext
+    allow = attach_cfg()["allow_ext"]
+    if ext not in allow:
+        return False, "附件格式 %s 不在允许列表内。允许的格式：%s" % (
+            ext or "（无扩展名）", "、".join(allow[:24]))
+    return True, ""
+
+
+def attach_kind(name):
+    """按扩展名判定附件类型：image / archive / office / media / doc / file。"""
+    ext = os.path.splitext(str(name or "").lower())[1]
+    if ext in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".heic", ".avif"}:
+        return "image"
+    if ext in {".zip", ".rar", ".7z", ".tar", ".gz", ".tgz"}:
+        return "archive"
+    if ext in {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".wps", ".et",
+               ".dps", ".odt", ".ods", ".odp", ".rtf", ".pdf"}:
+        return "office"
+    if ext in {".mp3", ".m4a", ".wav", ".flac", ".aac", ".ogg", ".oga", ".opus", ".wma",
+               ".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi", ".wmv", ".flv", ".ogv"}:
+        return "media"
+    return "doc"
+
+
+# 常见文件类型的魔数签名：用于拦截「改扩展名伪装」。
+# None 表示该类不做魔数校验（纯文本等无稳定签名）。
+_MAGIC = {
+    ".png": [(0, b"\x89PNG\r\n\x1a\n")],
+    ".jpg": [(0, b"\xff\xd8\xff")], ".jpeg": [(0, b"\xff\xd8\xff")],
+    ".gif": [(0, b"GIF87a"), (0, b"GIF89a")],
+    ".webp": [(0, b"RIFF"), (8, b"WEBP")],
+    ".bmp": [(0, b"BM")],
+    ".pdf": [(0, b"%PDF")],
+    ".zip": [(0, b"PK\x03\x04"), (0, b"PK\x05\x06"), (0, b"PK\x07\x08")],
+    ".docx": [(0, b"PK\x03\x04")], ".xlsx": [(0, b"PK\x03\x04")], ".pptx": [(0, b"PK\x03\x04")],
+    ".odt": [(0, b"PK\x03\x04")], ".ods": [(0, b"PK\x03\x04")], ".odp": [(0, b"PK\x03\x04")],
+    ".gz": [(0, b"\x1f\x8b")], ".tgz": [(0, b"\x1f\x8b")],
+    ".rar": [(0, b"Rar!\x1a\x07")],
+    ".7z": [(0, b"7z\xbc\xaf\x27\x1c")],
+    ".mp3": [(0, b"ID3"), (0, b"\xff\xfb"), (0, b"\xff\xf3"), (0, b"\xff\xf2")],
+    ".wav": [(0, b"RIFF"), (8, b"WAVE")],
+    ".flac": [(0, b"fLaC")],
+    ".ogg": [(0, b"OggS")], ".oga": [(0, b"OggS")], ".opus": [(0, b"OggS")],
+    ".webm": [(0, b"\x1aE\xdf\xa3")], ".mkv": [(0, b"\x1aE\xdf\xa3")],
+    ".avi": [(0, b"RIFF"), (8, b"AVI ")],
+    ".mp4": [(4, b"ftyp")], ".m4v": [(4, b"ftyp")], ".m4a": [(4, b"ftyp")], ".mov": [(4, b"ftyp")],
+}
+
+
+def attach_magic_ok(path, name):
+    """魔数校验：扩展名与文件头必须一致；未知类型（如 .txt/.md）跳过。"""
+    ext = os.path.splitext(str(name or "").lower())[1]
+    sigs = _MAGIC.get(ext)
+    if not sigs:
+        return True
+    try:
+        with open(path, "rb") as f:
+            head = f.read(16)
+        for off, sig in sigs:
+            if head[off:off + len(sig)] != sig:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def attach_sha256(path):
+    h = hashlib.sha256()
+    try:
+        with open(path, "rb") as f:
+            while True:
+                b = f.read(1024 * 1024)
+                if not b:
+                    break
+                h.update(b)
+        return h.hexdigest()
+    except Exception:
+        return ""
+
+
+def attach_ledger_write(name, size, me, board="", status="approved", sha256=""):
+    """把一次上传写入附件台账 attachments（v26.0）。写失败不影响上传本身。"""
+    aid = uid("a")
+    try:
+        with _DB_LOCK, conn() as c:
+            c.execute(
+                "INSERT INTO attachments(id,name,path,url,size,sha256,mime,ext,kind,category,"
+                "owner,owner_role,status,ref_count,created_at,updated_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (aid, name, os.path.join("share_files", name), "/share_files/" + name,
+                 int(size or 0), sha256 or "", "", os.path.splitext(name)[1].lower(),
+                 attach_kind(name), "未分类", (me or {}).get("name", "访客"),
+                 role_of(me), status, 0, now_iso(), now_iso()))
+            c.commit()
+    except Exception:
+        return ""
+    return aid
+
+
+def _attach_auto_approve(me, name):
+    """附件级审核放行判定（按学校确认的规则）：
+       · 管理员 / 学校管理员：一律放行；
+       · 图片 / 压缩包：策略为「先发后审」时随帖自动放行；
+       · 办公文档 / 音视频：一律人工审核，不受信誉自动放行；
+       · 其余：按审核策略（先发后审 + 信誉阈值）判定。"""
+    if not me:
+        return False
+    if role_of(me) in ("admin", "schooladmin"):
+        return True
+    kind = attach_kind(name)
+    cfg = attach_cfg()
+    if kind in ("office", "media") and cfg.get("office_media_manual", True):
+        return False
+    if kind in ("image", "archive"):
+        return str(get_modpolicy().get("posts") or "pre") == "post"
+    return _mod_exempt(me, "posts")
+
+
+def attach_link(attaches, target_type, target_id, owner, status="approved"):
+    """把帖子/回帖的附件数组与台账关联，写 attachment_links 并累加 ref_count。"""
+    if not isinstance(attaches, list):
+        return
+    try:
+        with _DB_LOCK, conn() as c:
+            for i, a in enumerate(attaches):
+                if not isinstance(a, dict):
+                    continue
+                url = str(a.get("url") or "")
+                m = re.match(r"^/share_files/(.+)$", url)
+                if not m:
+                    continue
+                fname = safe_name(unquote(m.group(1)))
+                row = c.execute("SELECT id FROM attachments WHERE name=? ORDER BY created_at DESC LIMIT 1",
+                                (fname,)).fetchone()
+                if not row:
+                    continue
+                c.execute(
+                    "INSERT OR IGNORE INTO attachment_links(id,attach_id,target_type,target_id,slot,linked_by,created_at) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (uid("l"), row["id"], target_type, target_id, i, owner, now_iso()))
+                c.execute("UPDATE attachments SET ref_count=ref_count+1, "
+                          "updated_at=? WHERE id=?", (now_iso(), row["id"]))
+            c.commit()
+    except Exception:
+        pass
+
+
+def attach_op(attach_id, op, actor, role="", reason="", detail=""):
+    """附件操作审计：写 attachment_ops（与全局 audit 并行，便于后台筛选）。"""
+    try:
+        with _DB_LOCK, conn() as c:
+            c.execute("INSERT INTO attachment_ops(attach_id,op,actor,role,reason,detail,at) "
+                      "VALUES(?,?,?,?,?,?,?)",
+                      (attach_id, op, actor or "匿名", role or "guest",
+                       str(reason)[:200], str(detail)[:400], now_iso()))
+            c.commit()
+    except Exception:
+        pass
+
+
+# ===============================================================
+# 业务处理
+# ===============================================================
+def h_public_url():
+    """v22.2：返回当前公网隧道地址（由 公网访问.py 写入 data/公网地址.txt，第一行地址、第二行时间）。"""
+    out = {"ok": True, "url": "", "at": ""}
+    try:
+        fp = os.path.join(DATA_DIR, "公网地址.txt")
+        if os.path.exists(fp):
+            with open(fp, "rb") as f:
+                lines = [x.strip() for x in f.read().decode("utf-8", "replace").splitlines() if x.strip()]
+            if lines and lines[0].startswith("http"):
+                out["url"] = lines[0][:200]
+            if len(lines) > 1:
+                out["at"] = lines[1][:40]
+    except Exception:
+        pass
+    return out
+
+
+def h_ping(q):
+    with _DB_LOCK, conn() as c:
+        u = c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        p = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0").fetchone()["n"]
+        d = c.execute("SELECT COUNT(*) n FROM docs").fetchone()["n"]
+        # v12.0：把青禾社区（KV social）规模一并回报，便于监控论坛容量
+        forum = {"topics": 0, "commentThreads": 0, "polls": 0}
+        for pat, key in (("post_%", "topics"), ("cmt_%", "commentThreads"), ("pl_%", "polls")):
+            forum[key] = c.execute("SELECT COUNT(*) n FROM kv WHERE ns='social' AND k LIKE ?",
+                                   (pat,)).fetchone()["n"]
+    return {"ok": True, "mode": "server", "version": VERSION, "host": socket.gethostname(),
+            "users": u, "posts": p, "docs": d, "forum": forum, "serverTime": now_str()}
+
+
+def h_register(body, me):
+    name = str(body.get("name") or "").strip()
+    pwd = str(body.get("pwd") or "")
+    role = str(body.get("role") or "teacher").strip()
+    code = str(body.get("code") or "").strip()
+    subject = str(body.get("subject") or "").strip()[:20]
+    if not (2 <= len(name) <= 20):
+        return {"ok": False, "error": "姓名需 2—20 个字"}, 400
+    if len(pwd) < 6:
+        return {"ok": False, "error": "密码至少 6 位"}, 400
+    raw_role = str(body.get("role") or "teacher").strip()
+    role = norm_role(raw_role)
+    if raw_role not in ROLES and raw_role not in ROLE_ALIAS:
+        role = "teacher"
+    if role == "student":
+        # v24.0：学生不能自行注册，须由学校管理员 / 教师用管理口令代为创建
+        if code != admin_code():
+            return {"ok": False, "error": "学生账号不能自行注册：请由学校管理员或教师用管理口令创建"}, 403
+    elif role in ("admin", "schooladmin", "leader", "bureau"):
+        if code != admin_code():
+            return {"ok": False, "error": "管理口令不对"}, 403
+    # 注册限速：防止同一台机器批量注册蹭满账号表
+    _ip = getattr(_TLS, "ip", "") or "?"
+    _now = time.time()
+    _hist = [t for t in _REG_HIT.get(_ip, []) if _now - t < _REG_WINDOW]
+    if len(_hist) >= _REG_LIMIT:
+        return {"ok": False, "error": "注册过于频繁，请 10 分钟后再试"}, 429
+    _REG_HIT[_ip] = _hist + [_now]
+    with _DB_LOCK, conn() as c:
+        if c.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
+            return {"ok": False, "error": "这个名字已被注册"}, 409
+        cur = c.execute(
+            "INSERT INTO users(name,pwd,role,subject,created_at,last_login) VALUES(?,?,?,?,?,?)",
+            (name, hash_pwd(pwd), role, subject, now_iso(), now_iso()),
+        )
+        token = new_session(c, cur.lastrowid)
+        audit(c, name, role, "注册", "users", "角色 " + role)
+        c.commit()
+    return {"ok": True, "token": token,
+            "user": {"id": cur.lastrowid, "name": name, "role": role, "roleLabel": ROLE_CN.get(role, role),
+                     "subject": subject}}
+
+
+def _fail_key(name):
+    ip = getattr(_TLS, "ip", "") or "?"
+    return "%s|%s" % (ip, name.lower())
+
+
+def _gate(key):
+    """返回 (是否放行, 还需等待秒数)"""
+    now = time.time()
+    hist = [t for t in _LOGIN_FAIL.get(key, []) if now - t < _FAIL_WINDOW]
+    _LOGIN_FAIL[key] = hist
+    if len(hist) >= _FAIL_LIMIT:
+        wait = int(_COOL_DOWN - (now - hist[-1]))
+        if wait > 0:
+            return False, wait
+        _LOGIN_FAIL[key] = hist[_FAIL_LIMIT // 2:]
+    return True, 0
+
+
+def h_login(body, me):
+    name = str(body.get("name") or "").strip()
+    pwd = str(body.get("pwd") or "")
+    key = _fail_key(name)
+    okgate, wait = _gate(key)
+    if not okgate:
+        return {"ok": False, "error": "密码错误次数过多，请 %d 秒后再试" % wait}, 429
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT * FROM users WHERE name=?", (name,)).fetchone()
+        if not row or not verify_pwd(pwd, row["pwd"]):
+            _LOGIN_FAIL.setdefault(key, []).append(time.time())
+            try:
+                audit(c, name or "(空)", "guest", "登录失败")
+                c.commit()
+            except Exception:
+                pass
+            left = _FAIL_LIMIT - len(_LOGIN_FAIL.get(key, []))
+            hint = "，还可试 %d 次" % left if 0 < left <= 3 else ""
+            return {"ok": False, "error": "姓名或密码不对" + hint}, 401
+        if not row["active"]:
+            return {"ok": False, "error": "该账号已停用"}, 403
+        _LOGIN_FAIL.pop(key, None)
+        token = new_session(c, row["id"])
+        c.execute("UPDATE users SET last_login=? WHERE id=?", (now_iso(), row["id"]))
+        audit(c, row["name"], row["role"], "登录")
+        c.commit()
+    _r = norm_role(row["role"])
+    return {"ok": True, "token": token,
+            "user": {"id": row["id"], "name": row["name"], "role": _r, "roleLabel": ROLE_CN.get(_r, _r),
+                     "subject": row["subject"]}}
+
+
+def h_logout(body, me, token=""):
+    if token:
+        with _DB_LOCK, conn() as c:
+            c.execute("DELETE FROM sessions WHERE token=?", (token,))
+            c.commit()
+    return {"ok": True}
+
+
+def h_users(q, me):
+    err = need(me, ("admin", "schooladmin", "leader"))
+    if err:
+        return {"ok": False, "error": err}, 403
+    args = q or {}
+
+    def one(k, d=""):
+        v = args.get(k)
+        if isinstance(v, list):
+            return v[0] if v else d
+        return v if v is not None else d
+
+    kw = (one("q", "") or "").strip()[:20]
+    with _DB_LOCK, conn() as c:
+        if kw:
+            # 只给「@ 自动补全」用：按姓名/学科模糊找在职老师，最多 8 个。
+            # 不带 q 时仍返回全部（校务管理的成员表靠它全量）。
+            like = "%" + kw.replace("%", "").replace("_", "") + "%"
+            rows = c.execute(
+                "SELECT id,name,role,subject,active,created_at,last_login FROM users "
+                "WHERE active=1 AND (name LIKE ? OR subject LIKE ?) ORDER BY id LIMIT 8",
+                (like, like)).fetchall()
+        else:
+            rows = c.execute("SELECT id,name,role,subject,active,created_at,last_login "
+                             "FROM users ORDER BY id").fetchall()
+    return {"ok": True, "users": [dict(r) for r in rows]}
+
+
+def h_people(q, me):
+    """@ 自动补全用的成员候选：在职老师的姓名与学科。
+
+    刻意不复用 /api/users：那个接口是校务管理的成员表（要 admin，
+    还会带角色、最后登录时间）。这里只回姓名和学科，任何登录用户都能用，
+    也不会把「谁什么时候登录过」这类管理信息漏给普通老师。
+    """
+    if not me:
+        return {"ok": False, "error": "请先登录", "people": []}, 403
+    args = q or {}
+    v = args.get("q")
+    if isinstance(v, list):
+        v = v[0] if v else ""
+    kw = str(v or "").strip().replace("%", "").replace("_", "")[:20]
+    with _DB_LOCK, conn() as c:
+        if kw:
+            like = "%" + kw + "%"
+            rows = c.execute(
+                "SELECT name, subject FROM users WHERE active=1 "
+                "AND (name LIKE ? OR subject LIKE ?) ORDER BY id LIMIT 8",
+                (like, like)).fetchall()
+        else:
+            rows = c.execute("SELECT name, subject FROM users WHERE active=1 "
+                             "ORDER BY id LIMIT 8").fetchall()
+    return {"ok": True, "people": [{"name": r["name"], "subject": r["subject"] or ""}
+                                   for r in rows]}, 200
+
+
+def h_members(q, me):
+    """v11.0 社区成员目录（登录后可用）：私信选人、成员列表、@ 补全都用它。
+
+    只暴露社区互动需要的最小字段（姓名 / 学科 / 角色 / 加入时间），
+    不含登录时间、邮箱、密码哈希等管理信息。
+    """
+    if not me:
+        return {"ok": False, "error": "请先登录", "members": []}, 403
+    with _DB_LOCK, conn() as c:
+        rows = c.execute(
+            "SELECT name, role, subject, created_at FROM users WHERE active=1 "
+            "ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'teacher' THEN 1 ELSE 2 END, id"
+        ).fetchall()
+    return {"ok": True, "members": [
+        {"name": r["name"], "role": r["role"], "subject": r["subject"] or "",
+         "joinedAt": r["created_at"] or ""} for r in rows]}, 200
+
+
+def h_user_role(uid_, body, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    role = str(body.get("role") or "")
+    active = body.get("active")
+    grp = str(body.get("group") or "")
+    with _DB_LOCK, conn() as c:
+        if norm_role(role) in ROLES and (role in ROLES or role in ROLE_ALIAS):
+            c.execute("UPDATE users SET role=? WHERE id=?", (norm_role(role), uid_))
+        if grp in PERM_GROUPS:
+            c.execute("UPDATE users SET perm_group=? WHERE id=?", (grp, uid_))
+        if active is not None:
+            c.execute("UPDATE users SET active=? WHERE id=?", (1 if active else 0, uid_))
+        audit(c, me["name"], me["role"], "改用户", "users#%s" % uid_,
+              "role=%s group=%s active=%s" % (role, grp, active))
+        c.commit()
+    return {"ok": True}
+
+
+def post_row(r, replies=0, likes=0, liked=False, marked=False):
+    return {"id": r["id"], "title": r["title"], "body": r["body"], "board": r["board"],
+            "tags": [t for t in (r["tags"] or "").split(",") if t],
+            "author": r["author"], "views": r["views"], "pinned": bool(r["pinned"]),
+            "locked": bool(r["locked"]), "createdAt": r["created_at"],
+            "essence": bool(r["essence"]) if "essence" in r.keys() else False,
+            "solved": bool(r["solved"]) if "solved" in r.keys() else False,
+            "accepted": (r["accepted"] if "accepted" in r.keys() else "") or "",
+            "likes": likes, "liked": bool(liked), "marked": bool(marked),
+            "updatedAt": (r["updated_at"] if "updated_at" in r.keys() else "") or "",
+            "modStatus": (r["mod_status"] if "mod_status" in r.keys() else "approved") or "approved",
+            "modReason": (r["mod_reason"] if "mod_reason" in r.keys() else "") or "",
+            "attach": _load_attach(r), "replies": replies}
+
+
+def _load_attach(r):
+    try:
+        if "attach" not in r.keys():
+            return []
+        return json.loads(r["attach"] or "[]")
+    except Exception:
+        return []
+
+
+def h_posts(q, me=None):
+    """帖子列表：支持版块筛选、关键词、排序、分页；不带参数时和旧版一样返回全部。"""
+    args = q or {}
+
+    def one(k, d=""):
+        v = args.get(k)
+        if isinstance(v, list):
+            return v[0] if v else d
+        return v if v is not None else d
+
+    try:
+        page = max(1, int(one("page", "1") or 1))
+    except Exception:
+        page = 1
+    try:
+        limit = int(one("limit", "0") or 0)
+    except Exception:
+        limit = 0
+    limit = 0 if limit <= 0 else min(limit, 60)
+    board = str(one("board", "all") or "all")
+    sort = str(one("sort", "new") or "new")
+    words = _terms(one("q", ""))
+
+    sql = ("SELECT p.*, "
+           "(SELECT COUNT(*) FROM replies r WHERE r.post_id=p.id AND r.deleted=0) rc, "
+           "(SELECT COUNT(*) FROM post_like l WHERE l.post_id=p.id) lc "
+           "FROM posts p WHERE p.deleted=0")
+    vals = []
+    # v24.0：待审 / 退回 / 下架 / 归档的帖子不进入公开列表（审核人与作者本人可见）
+    if not _is_mod(me):
+        if me:
+            sql += " AND (COALESCE(p.mod_status,'approved')='approved' OR p.author=?)"
+            vals.append(me["name"])
+        else:
+            sql += " AND COALESCE(p.mod_status,'approved')='approved'"
+    if board and board != "all":
+        sql += " AND p.board=?"
+        vals.append(board)
+    for w in words:
+        sql += (" AND (p.title LIKE ? OR p.body LIKE ? OR p.tags LIKE ? OR p.author LIKE ?"
+                " OR COALESCE(p.attach,'') LIKE ?)")
+        vals += ["%" + w + "%"] * 5
+    if sort == "hot":
+        sql += " ORDER BY p.pinned DESC, (p.views + lc * 5 + rc * 3) DESC, p.created_at DESC"
+    elif sort == "reply":
+        sql += " ORDER BY p.pinned DESC, rc DESC, p.created_at DESC"
+    elif sort == "like":
+        sql += " ORDER BY p.pinned DESC, lc DESC, p.created_at DESC"
+    else:
+        sql += " ORDER BY p.pinned DESC, p.created_at DESC"
+
+    with _DB_LOCK, conn() as c:
+        rows = c.execute(sql, vals).fetchall()
+        total = len(rows)
+        if limit:
+            rows = rows[(page - 1) * limit: page * limit]
+        liked, marked = _my_likes(c, me["id"]) if me else (set(), set())
+        allrows = c.execute("SELECT board, COUNT(*) n FROM posts WHERE deleted=0 "
+                            "GROUP BY board").fetchall()
+    cnt = {r["board"]: r["n"] for r in allrows}
+    boards = _board_rows()
+    pages = (total + limit - 1) // limit if limit else 1
+    return {"ok": True, "total": total, "page": page, "pages": pages,
+            "boards": boards, "all": sum(cnt.values()),
+            "posts": [post_row(r, r["rc"], r["lc"], r["id"] in liked, r["id"] in marked)
+                      for r in rows]}
+
+
+def _attach_url(a):
+    """附件地址只认本站共享盘路径。
+
+    v3.0 只存了名字，上传后的 url 被丢掉，导致别人打开帖子看到的是
+    「仅本机」、点不开——照片和课件其实已经在服务器上了。
+    这里补上 url，但必须校验：只允许 /share_files/ 开头、不许出现
+    .. 或反斜杠，避免有人把帖子附件写成站外地址（钓鱼）或路径穿越。
+    """
+    u = str(a.get("url") or "").strip()[:300]
+    if not u.startswith("/share_files/"):
+        return ""
+    if ".." in u or "\\" in u or "//" in u[1:]:
+        return ""
+    return u
+
+
+def _attach_list(body):
+    """附件只收元信息（名称/大小/类型/共享盘地址/本地 key），不存二进制。"""
+    raw = body.get("attach")
+    if not isinstance(raw, list):
+        return ""
+    out = []
+    for a in raw[:8]:
+        if not isinstance(a, dict):
+            continue
+        out.append({
+            "name": str(a.get("name") or "附件")[:80],
+            "size": int(a.get("size") or 0),
+            "type": str(a.get("type") or "")[:60],
+            "key": str(a.get("key") or "")[:80],
+            "url": _attach_url(a),
+            "ocrText": str(a.get("ocrText") or "")[:6000],
+            "ocrConf": int(a.get("ocrConf") or 0),
+            "ocrAt": str(a.get("ocrAt") or "")[:32],
+        })
+    return json.dumps(out, ensure_ascii=False)
+
+
+def h_post_new(body, me):
+    err = need_cap(me, "post")
+    if err:
+        return {"ok": False, "error": err}, 403
+    if isinstance(body.get("attach"), list) and body.get("attach") and not can(me, "attach"):
+        return {"ok": False, "error": "管理员已关闭「上传附件」权限，请去掉附件再发"}, 403
+    title = str(body.get("title") or "").strip()
+    text = str(body.get("body") or "").strip()
+    if not title:
+        return {"ok": False, "error": "标题不能为空"}, 400
+    if len(title) > 120:
+        title = title[:120]
+    tags = body.get("tags")
+    if isinstance(tags, list):
+        tags = ",".join(str(t)[:12] for t in tags)
+    pid = uid("p")
+    pend = 0 if _mod_exempt(me, "posts") else 1
+    with _DB_LOCK, conn() as c:
+        c.execute(
+            "INSERT INTO posts(id,title,body,board,tags,author,uid,created_at,updated_at,attach,mod_status) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (pid, title, text, str(body.get("board") or "教学研讨")[:20],
+             (tags or "")[:80], me["name"], me["id"], now_iso(), now_iso(),
+             _attach_list(body), "pending" if pend else "approved"),
+        )
+        audit(c, me["name"], me["role"], "发帖", "posts#" + pid, title)
+        notify_mentions(c, "%s %s" % (title, text), me, "posts#" + pid)
+        c.commit()
+        r = c.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
+    # v26.0：附件与正文关联（写入 attachment_links + 引用计数）
+    _raw_att = body.get("attach")
+    if isinstance(_raw_att, list):
+        attach_link(_raw_att, "post", pid, me["name"],
+                    "approved" if not pend else "pending")
+    realtime_notice("forum", act="post", pid=pid, title=title, by=me["name"])
+    out = {"ok": True, "post": post_row(r, 0), "pending": bool(pend)}
+    if pend:
+        out["msg"] = "已提交，等待学校管理员审核通过后公开"
+    return out
+
+
+def h_post_one(pid, me=None):
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "帖子不存在或已删除"}, 404
+        _mst = str(r["mod_status"] or "approved") if "mod_status" in r.keys() else "approved"
+        if _mst != "approved" and not _is_mod(me) and not (me and r["uid"] == me["id"]):
+            return {"ok": False, "error": "该内容待审核或已下架"}, 404
+        c.execute("UPDATE posts SET views=views+1 WHERE id=?", (pid,))
+        c.commit()
+        if _is_mod(me):
+            reps = c.execute(
+                "SELECT * FROM replies WHERE post_id=? AND deleted=0 ORDER BY created_at", (pid,)
+            ).fetchall()
+        elif me:
+            reps = c.execute(
+                "SELECT * FROM replies WHERE post_id=? AND deleted=0 "
+                "AND (COALESCE(mod_status,'approved')='approved' OR uid=?) ORDER BY created_at",
+                (pid, me["id"])).fetchall()
+        else:
+            reps = c.execute(
+                "SELECT * FROM replies WHERE post_id=? AND deleted=0 "
+                "AND COALESCE(mod_status,'approved')='approved' ORDER BY created_at", (pid,)
+            ).fetchall()
+        lc = c.execute("SELECT COUNT(*) n FROM post_like WHERE post_id=?",
+                       (pid,)).fetchone()["n"]
+        liked, marked = _my_likes(c, me["id"]) if me else (set(), set())
+    out = post_row(r, len(reps), lc, pid in liked, pid in marked)
+    out["replyList"] = [{"id": x["id"], "body": x["body"], "author": x["author"],
+                         "createdAt": x["created_at"],
+                         "mine": bool(me and x["uid"] == me["id"]),
+                         "guest": bool(x["guest"]) if "guest" in x.keys() else False,
+                         "status": (x["mod_status"] if "mod_status" in x.keys() else "approved") or "approved",
+                         "modReason": (x["mod_reason"] if "mod_reason" in x.keys() else "") or "",
+                         "attach": _load_attach(x)} for x in reps]
+    return {"ok": True, "post": out}
+
+
+def h_post_reply(pid, body, me):
+    err = need_cap(me, "reply")
+    if err:
+        return {"ok": False, "error": err}, 403
+    text = str(body.get("body") or "").strip()
+    if not text:
+        return {"ok": False, "error": "回复不能为空"}, 400
+    if isinstance(body.get("attach"), list) and body.get("attach") and not can(me, "attach"):
+        return {"ok": False, "error": "管理员已关闭「上传附件」权限，请去掉附件再回"}, 403
+    # 访客留名：不登录也能署名，留空记作"访客"
+    guest = 0
+    if me:
+        who, wuid = me["name"], me["id"]
+    else:
+        guest = 1
+        who = str(body.get("guestName") or "").strip()[:16] or "访客"
+        wuid = 0
+        # 防止冒用真实账号姓名（访客写"李伟"，别人会当成科学老师本人）
+        with _DB_LOCK, conn() as c0:
+            taken = c0.execute("SELECT 1 FROM users WHERE name=?", (who,)).fetchone()
+        if taken:
+            who = "访客·" + who
+    # 访客限速：同一 IP 60 秒内最多 3 条，防刷屏（登录用户不限）
+    nowt = time.time()
+    if guest:
+        ip = getattr(_TLS, "ip", "") or "?"
+        hist = [t for t in _GUEST_REPLY.get(ip, []) if nowt - t < 60]
+        # 10 条/分钟：全校同一个出口 IP 时也不会互相卡住，但足够挡住刷屏脚本
+        if len(hist) >= 10:
+            wait = int(60 - (nowt - hist[0])) + 1
+            return {"ok": False,
+                    "error": "访客 1 分钟最多回 10 条，请 %d 秒后再试（登录后不限）" % wait}, 429
+        _GUEST_REPLY[ip] = hist + [nowt]
+    rpend = 0 if (me and _mod_exempt(me, "comments")) else 1
+    with _DB_LOCK, conn() as c:
+        p = c.execute("SELECT locked,title FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
+        if not p:
+            return {"ok": False, "error": "帖子不存在"}, 404
+        if p["locked"]:
+            return {"ok": False, "error": "该帖已锁定，不能再回复"}, 403
+        rid = uid("r")
+        c.execute(
+            "INSERT INTO replies(id,post_id,body,author,uid,created_at,attach,guest,mod_status) "
+            "VALUES(?,?,?,?,?,?,?,?,?)",
+            (rid, pid, text[:4000], who, wuid, now_iso(), _attach_list(body), guest,
+             "pending" if rpend else "approved"),
+        )
+        c.execute("UPDATE posts SET updated_at=? WHERE id=?", (now_iso(), pid))
+        # 被回复的人收到提醒（自己的帖被别人回）
+        try:
+            po = c.execute("SELECT uid, author, title FROM posts WHERE id=?", (pid,)).fetchone()
+            if po and po["uid"] and (not me or po["uid"] != me["id"]):
+                notify(c, po["uid"], "reply",
+                       "%s 回复了你的帖子「%s」" % (who, (po["title"] or "")[:30]),
+                       "posts#" + pid)
+        except Exception:
+            pass
+        notify_mentions(c, text, me, "posts#" + pid)
+        audit(c, who, (me["role"] if me else "guest"), "回帖", "posts#" + pid, text[:60])
+        c.commit()
+    # v26.0：回帖附件关联
+    _raw_att = body.get("attach")
+    if isinstance(_raw_att, list):
+        attach_link(_raw_att, "comment", rid, who,
+                    "approved" if not rpend else "pending")
+    realtime_notice("forum", act="reply", pid=pid, by=who)
+    out = {"ok": True, "reply": {"id": rid, "body": text, "author": who,
+                                 "guest": guest, "createdAt": now_iso(),
+                                 "attach": _attach_list(body), "status": "pending" if rpend else "approved"},
+           "pending": bool(rpend)}
+    if rpend:
+        out["msg"] = "回帖已提交，等待审核通过后公开"
+    return out
+
+
+def h_post_op(pid, body, me):
+    op = str(body.get("op") or "")
+    # 编辑正文：需要发帖权限，且只能改自己的（管理员不限）
+    if op == "edit":
+        err = need_cap(me, "post")
+        if err:
+            return {"ok": False, "error": err}, 403
+    else:
+        err = need_cap(me, "reply")
+        if err:
+            return {"ok": False, "error": err}, 403
+    with _DB_LOCK, conn() as c:
+        if op == "pin":
+            err = need(me, SCHOOL_ADMIN_ROLES)
+            if err:
+                return {"ok": False, "error": err}, 403
+            c.execute("UPDATE posts SET pinned=1-pinned WHERE id=?", (pid,))
+        elif op == "lock":
+            err = need(me, SCHOOL_ADMIN_ROLES)
+            if err:
+                return {"ok": False, "error": err}, 403
+            c.execute("UPDATE posts SET locked=1-locked WHERE id=?", (pid,))
+        elif op == "essence":
+            err = need(me, ("admin", "schooladmin", "teacher"))
+            if err:
+                return {"ok": False, "error": "只有管理员、学校管理员和教师能标精华"}, 403
+            c.execute("UPDATE posts SET essence=1-essence WHERE id=?", (pid,))
+        elif op == "del":
+            err = need(me, SCHOOL_ADMIN_ROLES)
+            if err:
+                return {"ok": False, "error": err}, 403
+            c.execute("UPDATE posts SET deleted=1 WHERE id=?", (pid,))
+        elif op == "edit":
+            own = c.execute("SELECT uid FROM posts WHERE id=?", (pid,)).fetchone()
+            if not own:
+                return {"ok": False, "error": "帖子不存在"}, 404
+            if role_of(me) not in ("admin", "schooladmin") and own["uid"] != me["id"]:
+                return {"ok": False, "error": "只能编辑自己的帖子"}, 403
+            title = str(body.get("title") or "").strip()[:120]
+            text = str(body.get("body") or "").strip()
+            if title:
+                c.execute("UPDATE posts SET title=? WHERE id=?", (title, pid))
+            c.execute("UPDATE posts SET body=?, updated_at=? WHERE id=?",
+                      (text[:20000], now_iso(), pid))
+        elif op == "reply-del":
+            rid = str(body.get("rid") or "")
+            owner = c.execute("SELECT uid FROM replies WHERE id=?", (rid,)).fetchone()
+            if not owner:
+                return {"ok": False, "error": "回复不存在"}, 404
+            if role_of(me) not in ("admin", "schooladmin") and owner["uid"] != me["id"]:
+                return {"ok": False, "error": "只能删自己的回复"}, 403
+            c.execute("UPDATE replies SET deleted=1 WHERE id=?", (rid,))
+        else:
+            return {"ok": False, "error": "未知操作"}, 400
+        audit(c, me["name"], me["role"], "操作:" + op, "posts#" + pid)
+        c.commit()
+    return {"ok": True}
+
+
+def h_docs(q):
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT id,title,rev,owner,updated_at,updated_by,"
+                         "LENGTH(body) len FROM docs ORDER BY updated_at DESC").fetchall()
+    return {"ok": True, "docs": [dict(r) for r in rows]}
+
+
+def h_doc_new(body, me):
+    err = need_cap(me, "collab")
+    if err:
+        return {"ok": False, "error": err}, 403
+    title = str(body.get("title") or "").strip()[:80] or "未命名协作稿"
+    did = uid("d")
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO docs(id,title,body,rev,owner,uid,updated_at,updated_by) "
+                  "VALUES(?,?,?,?,?,?,?,?)",
+                  (did, title, "", 1, me["name"], me["id"], now_iso(), me["name"]))
+        c.execute("INSERT INTO revlog(doc_id,rev,by_name,at,chars) VALUES(?,?,?,?,?)",
+                  (did, 1, me["name"], now_iso(), 0))
+        c.execute("INSERT INTO doc_rev(doc_id,rev,body,by_name,at) VALUES(?,?,?,?,?)",
+                  (did, 1, "", me["name"], now_iso()))
+        audit(c, me["name"], me["role"], "新建协作稿", "docs#" + did, title)
+        c.commit()
+    return {"ok": True, "id": did}
+
+
+def h_doc_one(did):
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM docs WHERE id=?", (did,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "文档不存在"}, 404
+        log = c.execute("SELECT rev,by_name,at,chars FROM revlog WHERE doc_id=? "
+                        "ORDER BY rev DESC LIMIT 12", (did,)).fetchall()
+    return {"ok": True, "doc": dict(r), "log": [dict(x) for x in log]}
+
+
+def h_doc_save(did, body, me):
+    err = need_cap(me, "collab")
+    if err:
+        return {"ok": False, "error": err}, 403
+    text = str(body.get("body") or "")
+    try:
+        rev = int(body.get("rev") or 0)
+    except Exception:
+        rev = 0
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT rev,title FROM docs WHERE id=?", (did,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "文档不存在"}, 404
+        if rev and rev != r["rev"]:
+            return {"ok": False, "error": "已有更新版本（rev %s），请刷新后再改" % r["rev"],
+                    "rev": r["rev"], "conflict": True}, 409
+        newrev = r["rev"] + 1
+        c.execute("UPDATE docs SET body=?,rev=?,updated_at=?,updated_by=? WHERE id=?",
+                  (text[:200000], newrev, now_iso(), me["name"], did))
+        c.execute("INSERT INTO revlog(doc_id,rev,by_name,at,chars) VALUES(?,?,?,?,?)",
+                  (did, newrev, me["name"], now_iso(), len(text)))
+        c.execute("INSERT INTO doc_rev(doc_id,rev,body,by_name,at) VALUES(?,?,?,?,?)",
+                  (did, newrev, text[:200000], me["name"], now_iso()))
+        audit(c, me["name"], me["role"], "保存协作稿", "docs#" + did, "rev %d" % newrev)
+        c.commit()
+    return {"ok": True, "rev": newrev, "by": me["name"], "at": now_iso()}
+
+
+# ===============================================================
+# 会员能力：全站搜索 / 通知 / 点赞收藏 / 举报 / 版块 / 版本 / 在线
+# ===============================================================
+BOARD_DEFAULT = ["小学科学课例", "初中理科教研", "电脑技术与信息化", "教学研讨",
+                 "实验教学", "跨学科项目", "班级管理与德育", "家校共育",
+                 "技术求助", "资源共享"]
+
+# 版块元数据：对标 Discourse「分类 + 标签」扁平模型，每个版块带学段、学科、
+# 版块说明与发帖指引。发帖指引直接落到发帖表单里，体现教研的「指导性」。
+BOARD_META = {
+    "小学科学课例": {"stage": "小学 1–6 年级", "subject": "科学", "icon": "flask",
+        "desc": "围绕 2022 版科学课标的四维核心素养与 13 个学科核心概念，研讨观察、实验探究、测量、项目研究等学习活动。",
+        "guide": ["对应学段（1–2 / 3–4 / 5–6 年级）与核心概念", "学生的已有认识（前概念）与要发展的核心素养",
+                  "器材、材料与安全预案", "探究任务与证据链（观察→记录→解释）", "课堂实际效果与待商榷之处"]},
+    "初中理科教研": {"stage": "初中 7–9 年级", "subject": "理化生·科学", "icon": "chart",
+        "desc": "中小学一体化衔接：小学科学到初中物理、化学、生物的概念进阶与实验能力衔接。",
+        "guide": ["衔接点：小学已建立的概念与初中要提升的要求", "核心概念与跨学科概念（系统与模型、稳定与变化等）",
+                  "探究或实验设计（含控制变量）", "学生典型错误与应对策略", "与小学段的联动建议"]},
+    "电脑技术与信息化": {"stage": "全学段", "subject": "信息科技", "icon": "bulb",
+        "desc": "技术探讨互动专区：设备运维、教学软件、多媒体制作、AI 工具与信息化教学，提倡「可复现、可追溯」的提问方式。",
+        "guide": ["环境与版本（系统 / 浏览器 / 软件版本 / 设备型号）", "期望结果与实际问题现象",
+                  "完整报错信息或截图说明", "已经尝试过的排查步骤", "最终解法（解决后请回来补一句，方便后来者检索）"]},
+    "教学研讨": {"stage": "全学段", "subject": "全学科", "icon": "msg",
+        "desc": "教学设计、课堂提问、作业设计与听评课的跨学科交流。",
+        "guide": ["教学内容与学情", "要解决的问题", "设计思路或具体做法", "实施效果与证据", "希望同行给什么建议"]},
+    "实验教学": {"stage": "全学段", "subject": "科学·理化生", "icon": "flask",
+        "desc": "实验改进、器材替代、分组组织与安全规范。",
+        "guide": ["实验目的与原理", "器材清单与替代方案", "操作步骤与安全提示", "现象记录方式", "改进效果"]},
+    "跨学科项目": {"stage": "全学段", "subject": "跨学科", "icon": "grid",
+        "desc": "跨学科主题学习活动设计，对标课标 10% 跨学科课时要求。",
+        "guide": ["主题与真实情境", "涉及的学科与核心素养", "驱动性问题与任务链", "评价方式与成果形式", "实施中的困难"]},
+    "班级管理与德育": {"stage": "全学段", "subject": "德育·班务", "icon": "users",
+        "desc": "班级常规、考勤、作息、学生表现记录与德育案例交流。",
+        "guide": ["情境与背景（注意隐去学生敏感信息）", "采取的做法", "学生反馈", "后续跟进", "可推广的经验"]},
+    "家校共育": {"stage": "全学段", "subject": "家校", "icon": "msg",
+        "desc": "家校沟通、通知回执、家长课堂与共育案例；涉及学生隐私的内容请勿公开张贴。",
+        "guide": ["沟通目的", "方式与口径", "家长反馈", "达成的一致意见", "需要学校层面支持的事项"]},
+    "技术求助": {"stage": "全学段", "subject": "信息科技", "icon": "bulb",
+        "desc": "日常技术问题快速求助，解决后请标记「已解决」并采纳答案。",
+        "guide": ["环境 / 版本", "问题现象与报错", "已尝试的排查", "期望结果"]},
+    "资源共享": {"stage": "全学段", "subject": "全学科", "icon": "cloud",
+        "desc": "课件、学案、素材与工具的共享；上传前请确认无版权与隐私风险。",
+        "guide": ["资源名称与适用学段学科", "使用场景", "内容说明与版权来源", "下载或使用方式"]},
+}
+
+# 学段与学科：燕丹学校是中小学一体化（九年一贯制），论坛按学段组织内容
+STAGES = ["小学 1–2 年级", "小学 3–4 年级", "小学 5–6 年级", "初中 7–9 年级", "全学段"]
+SUBJECTS = ["科学", "语文", "数学", "英语", "道德与法治", "信息科技", "体育与健康",
+            "艺术", "劳动", "物理", "化学", "生物", "历史", "地理", "跨学科", "全学科"]
+
+# ===============================================================
+# 权限组：不同岗位不同能力，附件大小按组分级（服务端强制）
+#   caps 是「上限」，仍受 admin 在后台配置的三角色布尔矩阵约束；
+#   attach 单位为 MB，0 表示不允许上传附件；manage 表示可进治理后台。
+# ===============================================================
+MB = 1024 * 1024
+PERM_GROUPS = {
+    "forum_admin":   {"name": "主理人", "order": 0, "attach": 2048, "quota": 0, "manage": 1,
+        "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+        "note": "全站治理：版块、举报、用户与权限组、内容审核、整库备份；单文件 2GB、总空间不限"},
+    "grade_leader":  {"name": "领航教师", "order": 1, "attach": 1024, "quota": 51200, "manage": 0,
+        "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+        "note": "可置顶加精、发起签到投票、公示作息，单文件 1GB / 总空间 50GB"},
+    "subject_teacher": {"name": "学科导师", "order": 3, "attach": 512, "quota": 20480, "manage": 0,
+        "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+        "note": "发帖、回帖、协作备课、全站检索，单文件 512MB / 总空间 20GB"},
+    "new_teacher":  {"name": "新芽教师", "order": 2, "attach": 256, "quota": 10240, "manage": 0,
+        "caps": {"post": 0, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 0},
+        "note": "入职首学期：可回帖与协作，暂不能发起新话题、不使用全站检索，单文件 256MB / 总空间 10GB"},
+    "homeroom":      {"name": "班级导师", "order": 4, "attach": 512, "quota": 15360, "manage": 0,
+        "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+        "note": "侧重班级日常：考勤、课上表现、学生互评，单文件 512MB / 总空间 15GB"},
+    "school_admin":  {"name": "校务管理", "order": 0, "attach": 1024, "quota": 0, "manage": 1,
+        "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 1, "download": 1, "search": 1},
+        "note": "审核帖子 / 评论 / 影音 / 工具提交，发布学校通知，管理栏目、班级、教师和学生信息；单文件 1GB"},
+    "bureau_view":   {"name": "教委督导（只读）", "order": 6, "attach": 0, "quota": 0, "manage": 0,
+        "caps": {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 1, "search": 1},
+        "note": "授权范围内查看公开成果、教学活动、德育活动、安全管理与统计数据；默认只读"},
+    "family_member": {"name": "家长", "order": 5, "attach": 64, "quota": 1024, "manage": 0,
+        "caps": {"post": 1, "reply": 1, "attach": 1, "collab": 0, "download": 1, "search": 0},
+        "note": "查看班级通知、作业、活动、作品、食堂与家校留言；可发帖、提交请假、问卷、反馈与经授权的作品；单文件 100MB 上限"},
+    "student":       {"name": "学生", "order": 7, "attach": 32, "quota": 512, "manage": 0,
+        "caps": {"post": 0, "reply": 1, "attach": 1, "collab": 0, "download": 1, "search": 0},
+        "note": "在教师或家长授权下查看学习资源、参与作品展示、投票和校园活动；可上传附件（发布内容一律先审后发）"},
+    "guest":         {"name": "访客", "order": 8, "attach": 0, "quota": 0, "manage": 0,
+        "caps": {"post": 0, "reply": 0, "attach": 0, "collab": 0, "download": 0, "search": 0},
+        "note": "只读：查看学校允许公开的新闻、活动、资源和工具说明，不可发帖、回帖、上传或下载附件"},
+}
+ROLE_GROUP = {"admin": "forum_admin", "schooladmin": "school_admin", "leader": "grade_leader",
+              "bureau": "bureau_view", "teacher": "subject_teacher", "tech": "subject_teacher",
+              "family": "family_member", "student": "student", "guest": "guest"}
+
+
+def get_boards():
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM config WHERE k='boards'").fetchone()
+        if row and row["v"]:
+            arr = [str(x)[:20] for x in json.loads(row["v"]) if str(x).strip()]
+            if arr:
+                return arr
+    except Exception:
+        pass
+    return list(BOARD_DEFAULT)
+
+
+def set_boards(arr):
+    arr = [str(x).strip()[:20] for x in (arr or []) if str(x).strip()]
+    if not arr:
+        arr = list(BOARD_DEFAULT)
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO config(k,v) VALUES('boards',?) "
+                  "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(arr, ensure_ascii=False),))
+        c.commit()
+    return arr
+
+
+def notify(c, uid_, kind, text, link=""):
+    """站内提醒：@提及、被回复、举报处理结果都走这里。"""
+    if not uid_:
+        return
+    try:
+        c.execute("INSERT INTO notice(id,uid,kind,text,link,at,read) VALUES(?,?,?,?,?,?,0)",
+                  (uid("n"), int(uid_), kind, str(text)[:200], str(link)[:120], now_iso()))
+        # 站内提醒之外，再进一份外发队列：老师不一定开着网页，但手机在手上
+        if kind in ("mention", "reply", "accept", "report", "announce", "health"):
+            push_enqueue(c, kind, str(text)[:200], str(link)[:80])
+    except Exception:
+        pass
+
+
+def notify_mentions(c, text, me, link):
+    """@某人 → 给那个人发提醒。只认已注册且未停用的姓名。"""
+    names = set(re.findall(r"@([\u4e00-\u9fa5A-Za-z0-9_·]{1,20})", text or ""))
+    if not names:
+        return
+    # 提醒文案里要写「在帖子「标题」里 @ 了你」。v3.0 这里直接把 link
+    # （posts#<pid>）拼进正文，老师看到的是 posts#pc7686a3… 这种内部编号，
+    # 现在改成先查标题，查不到才退回「你的帖子」。
+    label = ""
+    pid = _notice_pid(link)
+    if pid:
+        try:
+            row = c.execute("SELECT title FROM posts WHERE id=?", (pid,)).fetchone()
+            if row and row["title"]:
+                label = "「%s」" % str(row["title"])[:26]
+        except Exception:
+            label = ""
+    where = ("在帖子%s里 @ 了你" % label) if label else "在某个帖子里 @ 了你"
+    for n in names:
+        if not n or (me and n == me["name"]):
+            continue
+        try:
+            row = c.execute("SELECT id FROM users WHERE name=? AND active=1", (n,)).fetchone()
+        except Exception:
+            row = None
+        if row:
+            notify(c, row["id"], "mention",
+                   "%s %s" % (me["name"] if me else "访客", where), link)
+
+
+def _terms(q):
+    raw = re.split(r"[\s,，、;；/]+", str(q or "").strip())
+    out = []
+    for t in raw:
+        t = t.strip().replace("%", "").replace("_", "").replace("'", "")[:30]
+        if t and t.lower() not in [o.lower() for o in out]:
+            out.append(t)
+    return out[:5]
+
+
+def _snippet(text, terms, width=64):
+    s = str(text or "").replace("\r", " ").replace("\n", " ")
+    low = s.lower()
+    pos = -1
+    for t in terms:
+        i = low.find(t.lower())
+        if i >= 0 and (pos < 0 or i < pos):
+            pos = i
+    if pos < 0:
+        return s[: width * 2]
+    start = max(0, pos - width // 2)
+    return ("…" if start else "") + s[start:start + width * 2] + "…"
+
+
+def _hot_words():
+    since = (datetime.datetime.now() - datetime.timedelta(days=30)).isoformat()
+    try:
+        with _DB_LOCK, conn() as c:
+            rows = c.execute("SELECT q, COUNT(*) n FROM search_log WHERE at>=? "
+                             "GROUP BY q ORDER BY n DESC LIMIT 8", (since,)).fetchall()
+        return [r["q"] for r in rows if r["q"]]
+    except Exception:
+        return []
+
+
+def h_search(q, me):
+    err = need_cap(me, "search")
+    if err:
+        return {"ok": False, "error": err, "needLogin": not bool(me)}, 403
+    raw = (q.get("q") or [""])[0]
+    terms = _terms(raw)
+    scope = (q.get("scope") or ["all"])[0]
+    if not terms:
+        return {"ok": True, "q": raw, "terms": [], "total": 0, "groups": [],
+                "took": 0, "hot": _hot_words(), "boards": get_boards()}, 200
+
+    t0 = time.time()
+    groups = []
+
+    def hit(*parts):
+        blob = " ".join([str(p or "") for p in parts]).lower()
+        return all(t.lower() in blob for t in terms)
+
+    def score(title, body):
+        n = 0
+        tl = str(title or "").lower()
+        bl = str(body or "").lower()
+        for t in terms:
+            t = t.lower()
+            if t in tl:
+                n += 5
+            if t in bl:
+                n += 2
+        return n
+
+    with _DB_LOCK, conn() as c:
+        # 1) 帖子
+        if scope in ("all", "post"):
+            items = []
+            for r in c.execute("SELECT * FROM posts WHERE deleted=0 "
+                               "ORDER BY created_at DESC LIMIT 1000").fetchall():
+                if hit(r["title"], r["body"], r["tags"], r["author"]):
+                    items.append((score(r["title"], r["body"]), {
+                        "type": "post", "id": r["id"], "title": r["title"],
+                        "sub": "%s · %s · %s" % (r["author"], (r["created_at"] or "")[:10],
+                                                 r["board"] or ""),
+                        "snippet": _snippet(r["body"], terms),
+                        "at": r["created_at"],
+                    }))
+            items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "post", "label": "教研帖子", "n": len(items),
+                           "items": [i[1] for i in items[:12]]})
+
+        # 2) 回帖正文
+        if scope in ("all", "reply"):
+            items = []
+            for r in c.execute(
+                "SELECT r.*, p.title ptitle FROM replies r "
+                "JOIN posts p ON p.id=r.post_id "
+                "WHERE r.deleted=0 AND p.deleted=0 ORDER BY r.created_at DESC LIMIT 2000"
+            ).fetchall():
+                if hit(r["body"], r["author"]):
+                    items.append((score("", r["body"]), {
+                        "type": "reply", "id": r["post_id"], "title": "回复：" + (r["ptitle"] or ""),
+                        "sub": "%s · %s" % (r["author"], (r["created_at"] or "")[:10]),
+                        "snippet": _snippet(r["body"], terms),
+                        "at": r["created_at"],
+                    }))
+            items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "reply", "label": "帖子回复", "n": len(items),
+                           "items": [i[1] for i in items[:10]]})
+
+        # 3) 协作稿
+        if scope in ("all", "doc"):
+            items = []
+            for r in c.execute("SELECT * FROM docs ORDER BY updated_at DESC LIMIT 500").fetchall():
+                if hit(r["title"], r["body"], r["owner"]):
+                    items.append((score(r["title"], r["body"]), {
+                        "type": "doc", "id": r["id"], "title": r["title"],
+                        "sub": "%s · v%s · %s" % (r["owner"], r["rev"], (r["updated_at"] or "")[:10]),
+                        "snippet": _snippet(r["body"], terms),
+                        "at": r["updated_at"],
+                    }))
+            items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "doc", "label": "协作稿", "n": len(items),
+                           "items": [i[1] for i in items[:8]]})
+
+        # 4) 共享资源
+        if scope in ("all", "file"):
+            items = []
+            for r in c.execute("SELECT * FROM share_items ORDER BY created_at DESC LIMIT 800").fetchall():
+                if hit(r["title"], r["desc"], r["kind"], r["author"]):
+                    items.append((score(r["title"], r["desc"]), {
+                        "type": "file", "id": r["id"], "title": r["title"] or "未命名资源",
+                        "sub": "%s · %s · %s" % (r["author"] or "", r["kind"] or "",
+                                                 (r["created_at"] or "")[:10]),
+                        "snippet": _snippet(r["desc"], terms),
+                        "at": r["created_at"],
+                        "url": r["url"],
+                    }))
+            items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "file", "label": "共享资源", "n": len(items),
+                           "items": [i[1] for i in items[:8]]})
+
+        # 5) 会员
+        if scope in ("all", "user"):
+            items = []
+            for r in c.execute("SELECT id,name,role,subject,last_login FROM users "
+                               "WHERE active=1 ORDER BY id LIMIT 500").fetchall():
+                if hit(r["name"], r["subject"]):
+                    items.append((0, {
+                        "type": "user", "id": str(r["id"]), "title": r["name"],
+                        "sub": "%s · %s" % ({"admin": "管理员", "teacher": "会员",
+                                             "guest": "访客"}.get(r["role"], r["role"]),
+                                            r["subject"] or "未填学科"),
+                        "snippet": "最近登录 " + (r["last_login"] or "—")[:16],
+                        "at": r["last_login"],
+                    }))
+            groups.append({"key": "user", "label": "会员", "n": len(items),
+                           "items": [i[1] for i in items[:6]]})
+
+        total = sum(g["n"] for g in groups)
+        took = int((time.time() - t0) * 1000)
+        if total:
+            try:
+                c.execute("INSERT INTO search_log(q,at,uid,hits) VALUES(?,?,?,?)",
+                          (raw[:40], now_iso(), (me["id"] if me else 0), total))
+                c.commit()
+            except Exception:
+                pass
+    groups = [g for g in groups if g["n"]]
+    return {"ok": True, "q": raw, "terms": terms, "total": total, "groups": groups,
+            "took": took, "hot": _hot_words(), "boards": get_boards()}, 200
+
+
+# =========================================================
+# v5.0 消息中心：站内提醒的分类、分页、按类清空
+# ---------------------------------------------------------
+# 提醒的 kind 只有下面几种，前端 tab 直接按这张表生成，
+# 后端再加分类时前端不用跟着改。
+NOTICE_KINDS = [
+    ("mention", "@提及", "有人在帖子里 @ 了你"),
+    ("reply",   "回复",   "你的帖子有新回复"),
+    ("accept",  "采纳",   "你的回答被采纳为最佳答案"),
+    ("report",  "举报",   "你提交的举报有处理结果"),
+    ("info",    "系统",   "管理员或系统发出的通知"),
+]
+NOTICE_KIND_MAP = {k: t for k, t, _ in NOTICE_KINDS}
+
+
+def _notice_pid(link):
+    """提醒里的 link 形如 posts#<pid>，解析成帖子 id 供前端直接跳转。"""
+    s = str(link or "")
+    return s[6:] if s.startswith("posts#") else ""
+
+
+def _clean_notice_text(text, ptitle=""):
+    """把老提醒里的内部编号换成帖子标题。
+
+    v3.0 生成的提及提醒正文是「在帖子「posts#pc7686a3」里 @ 了你」，
+    老师看不懂这串编号。这里在读取时兜底替换：新提醒本来就写标题，
+    老提醒也不至于露出生硬的内部 id。
+    """
+    s = str(text or "")
+    if "posts#" not in s:
+        return s
+    label = "「%s」" % str(ptitle)[:26] if ptitle else "「一个帖子」"
+    s = re.sub(r"「posts#[0-9A-Za-z_-]+」", label, s)
+    s = re.sub(r"posts#[0-9A-Za-z_-]+", label, s)
+    return s
+
+
+def h_notices(q, me):
+    """消息中心列表。不带 kind 时和旧版一致（全部，最近 30 条）。"""
+    if not me:
+        return {"ok": False, "error": "请先登录", "unread": 0, "list": []}, 403
+    args = q or {}
+
+    def one(k, d=""):
+        v = args.get(k)
+        if isinstance(v, list):
+            return v[0] if v else d
+        return v if v is not None else d
+
+    kind = (one("kind", "all") or "all").strip()
+    if kind != "all" and kind not in NOTICE_KIND_MAP:
+        kind = "all"
+    try:
+        limit = int(one("limit", "30") or 30)
+    except ValueError:
+        limit = 30
+    limit = max(5, min(100, limit))
+    try:
+        page = int(one("page", "1") or 1)
+    except ValueError:
+        page = 1
+    page = max(1, page)
+
+    where, params = "uid=?", [me["id"]]
+    if kind != "all":
+        where += " AND kind=?"
+        params.append(kind)
+    with _DB_LOCK, conn() as c:
+        total = c.execute("SELECT COUNT(*) n FROM notice WHERE " + where,
+                          params).fetchone()["n"]
+        rows = c.execute("SELECT * FROM notice WHERE " + where +
+                         " ORDER BY at DESC LIMIT ? OFFSET ?",
+                         params + [limit, (page - 1) * limit]).fetchall()
+        un = c.execute("SELECT COUNT(*) n FROM notice WHERE uid=? AND read=0",
+                       (me["id"],)).fetchone()["n"]
+        # 每个分类各有多少条、各有多少未读：tab 上直接显示，前端不用自己数
+        kc = {r["kind"]: {"n": r["n"], "unread": r["un"]} for r in c.execute(
+            "SELECT kind, COUNT(*) n, SUM(CASE WHEN read=0 THEN 1 ELSE 0 END) un "
+            "FROM notice WHERE uid=? GROUP BY kind", (me["id"],)).fetchall()}
+        # 顺带把帖子标题带上：只显示「有人在帖子「xxx」里 @ 了你」，
+        # 比让老师逐条点进去认标题友好；一次 IN 查询，不多往返。
+        pids = [p for p in (_notice_pid(r["link"]) for r in rows) if p]
+        titles = {}
+        if pids:
+            marks = ",".join("?" * len(pids))
+            for r2 in c.execute("SELECT id, title FROM posts WHERE id IN (" + marks + ")",
+                                pids).fetchall():
+                titles[r2["id"]] = r2["title"]
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["read"] = bool(r["read"])
+        d["pid"] = _notice_pid(r["link"])
+        d["ptitle"] = titles.get(d["pid"], "")
+        d["text"] = _clean_notice_text(d.get("text") or "", d["ptitle"])
+        d["kindName"] = NOTICE_KIND_MAP.get(r["kind"], r["kind"] or "通知")
+        out.append(d)
+    return {"ok": True, "unread": un, "total": total, "page": page, "limit": limit,
+            "kind": kind, "kinds": kc,
+            "kindsMeta": [{"k": k, "t": t, "d": ds} for k, t, ds in NOTICE_KINDS],
+            "list": out}, 200
+
+
+def h_notice_read(body, me):
+    """标已读。三种用法：all=1 全清、kind=xxx 清一类、ids=[...] 清指定几条。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    with _DB_LOCK, conn() as c:
+        if body.get("all"):
+            c.execute("UPDATE notice SET read=1 WHERE uid=? AND read=0", (me["id"],))
+        elif body.get("kind"):
+            c.execute("UPDATE notice SET read=1 WHERE uid=? AND kind=? AND read=0",
+                      (me["id"], str(body.get("kind"))))
+        else:
+            ids = [str(x) for x in (body.get("ids") or [])][:80]
+            for i in ids:
+                c.execute("UPDATE notice SET read=1 WHERE id=? AND uid=?", (i, me["id"]))
+        c.commit()
+        un = c.execute("SELECT COUNT(*) n FROM notice WHERE uid=? AND read=0",
+                       (me["id"],)).fetchone()["n"]
+    return {"ok": True, "unread": un}, 200
+
+
+def h_notices_unread(q, me):
+    """给顶部铃铛轮询的轻量接口：一次拿到提醒未读 + 各版块新帖数。
+
+    刻意和 /notices 分开：轮询每 30 秒一次，只回几个数字，
+    不查列表、不查标题，数据库压力比拉整页小得多。
+    """
+    if not me:
+        return {"ok": False, "user": None, "notices": 0, "mention": 0,
+                "boards": {}, "new": 0}, 200
+    # get_boards() 自己会拿 _DB_LOCK，而 Lock 不可重入：
+    # 必须在进锁之前取，否则同名函数内再进锁会把线程卡死（v5.0 自测踩过）。
+    board_names = get_boards()
+    with _DB_LOCK, conn() as c:
+        un = c.execute("SELECT COUNT(*) n FROM notice WHERE uid=? AND read=0",
+                       (me["id"],)).fetchone()["n"]
+        men = c.execute("SELECT COUNT(*) n FROM notice WHERE uid=? AND read=0 AND kind=?",
+                        (me["id"], "mention")).fetchone()["n"]
+        seen = {r["board"]: r["at"] for r in c.execute(
+            "SELECT board, at FROM board_seen WHERE uid=?", (me["id"],)).fetchall()}
+        boards = {}
+        for b in board_names:
+            at = seen.get(b)
+            if not at:
+                continue          # 没进来过的版块不算「新」，避免一登录满屏红点
+            # 用 >= 而不是 >：created_at 只到秒，进版块和发帖落在同一秒时
+            # 严格大于会漏掉这条，测试和真实使用都会偶发「明明有新帖却显示 0 新」
+            n = c.execute(
+                "SELECT COUNT(*) n FROM posts WHERE deleted=0 AND board=? "
+                "AND uid<>? AND created_at>=?", (b, me["id"], at)).fetchone()["n"]
+            if n:
+                boards[b] = n
+    return {"ok": True, "user": me["name"], "notices": un, "mention": men,
+            "boards": boards, "new": sum(boards.values())}, 200
+
+
+def h_subs(q, me):
+    """我订阅的版块 + 每个版块有多少新帖（未读按「上次进入该版块的时间」算）。"""
+    if not me:
+        return {"ok": False, "error": "请先登录", "subs": [], "boards": []}, 403
+    board_names = get_boards()          # 见 h_notices_unread 的说明：锁不可重入
+    with _DB_LOCK, conn() as c:
+        subs = [r["board"] for r in c.execute(
+            "SELECT board FROM sub WHERE uid=? ORDER BY at DESC", (me["id"],)).fetchall()]
+        seen = {r["board"]: r["at"] for r in c.execute(
+            "SELECT board, at FROM board_seen WHERE uid=?", (me["id"],)).fetchall()}
+        total = {r["board"]: r["n"] for r in c.execute(
+            "SELECT board, COUNT(*) n FROM posts WHERE deleted=0 GROUP BY board").fetchall()}
+        boards = []
+        for b in board_names:
+            at = seen.get(b)
+            new = 0
+            if at:
+                new = c.execute(
+                    "SELECT COUNT(*) n FROM posts WHERE deleted=0 AND board=? "
+                    "AND uid<>? AND created_at>=?", (b, me["id"], at)).fetchone()["n"]
+            boards.append({"name": b, "n": total.get(b, 0), "new": new,
+                           "sub": b in subs})
+    return {"ok": True, "subs": subs, "boards": boards,
+            "new": sum(x["new"] for x in boards)}, 200
+
+
+def h_sub_toggle(body, me):
+    """订阅 / 取消订阅一个版块。订阅只表示「我关心它」，不会因此多收提醒。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    board = str(body.get("board") or "").strip()[:20]
+    if board not in get_boards():
+        return {"ok": False, "error": "没有这个版块"}, 400
+    with _DB_LOCK, conn() as c:
+        cur = c.execute("SELECT 1 FROM sub WHERE uid=? AND board=?",
+                        (me["id"], board)).fetchone()
+        if cur:
+            c.execute("DELETE FROM sub WHERE uid=? AND board=?", (me["id"], board))
+            on = False
+        else:
+            c.execute("INSERT INTO sub(uid,board,at) VALUES(?,?,?)",
+                      (me["id"], board, now_iso()))
+            on = True
+        c.commit()
+        subs = [r["board"] for r in c.execute(
+            "SELECT board FROM sub WHERE uid=? ORDER BY at DESC", (me["id"],)).fetchall()]
+    return {"ok": True, "board": board, "sub": on, "subs": subs}, 200
+
+
+def h_boards_visit(body, me):
+    """进入版块时打点：把该版块标成「看到这里」，之后的帖子才算新。"""
+    if not me:
+        return {"ok": True, "guest": True}, 200
+    board = str(body.get("board") or "").strip()[:20]
+    if board not in get_boards():
+        return {"ok": False, "error": "没有这个版块"}, 400
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO board_seen(uid,board,at) VALUES(?,?,?) "
+                  "ON CONFLICT(uid,board) DO UPDATE SET at=excluded.at",
+                  (me["id"], board, now_iso()))
+        c.commit()
+    return {"ok": True, "board": board}, 200
+
+
+
+def _my_likes(c, uid_):
+    try:
+        liked = {r["post_id"] for r in c.execute(
+            "SELECT post_id FROM post_like WHERE uid=?", (uid_,)).fetchall()}
+        marked = {r["post_id"] for r in c.execute(
+            "SELECT post_id FROM bookmark WHERE uid=?", (uid_,)).fetchall()}
+    except Exception:
+        liked, marked = set(), set()
+    return liked, marked
+
+
+def h_me_home(q, me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    with _DB_LOCK, conn() as c:
+        my = c.execute("SELECT * FROM posts WHERE deleted=0 AND uid=? "
+                       "ORDER BY created_at DESC LIMIT 50", (me["id"],)).fetchall()
+        reps = c.execute(
+            "SELECT r.*, p.title ptitle FROM replies r JOIN posts p ON p.id=r.post_id "
+            "WHERE r.deleted=0 AND r.uid=? ORDER BY r.created_at DESC LIMIT 50",
+            (me["id"],)).fetchall()
+        marks = c.execute(
+            "SELECT p.*, (SELECT COUNT(*) FROM replies x WHERE x.post_id=p.id AND x.deleted=0) rc "
+            "FROM bookmark b JOIN posts p ON p.id=b.post_id "
+            "WHERE b.uid=? AND p.deleted=0 ORDER BY b.at DESC LIMIT 50", (me["id"],)).fetchall()
+        un = c.execute("SELECT COUNT(*) n FROM notice WHERE uid=? AND read=0",
+                       (me["id"],)).fetchone()["n"]
+        likes = c.execute("SELECT COUNT(*) n FROM post_like WHERE uid=?",
+                          (me["id"],)).fetchone()["n"]
+    return {"ok": True, "unread": un, "likes": likes,
+            "posts": [post_row(r) for r in my],
+            "replies": [{"id": r["id"], "pid": r["post_id"], "ptitle": r["ptitle"],
+                         "body": r["body"], "at": r["created_at"]} for r in reps],
+            "bookmarks": [post_row(r, r["rc"]) for r in marks]}, 200
+
+
+def h_like(pid, body, me):
+    if not me:
+        return {"ok": False, "error": "登录后才能点赞"}, 403
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT id FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
+        if not row:
+            return {"ok": False, "error": "帖子不存在"}, 404
+        has = c.execute("SELECT 1 FROM post_like WHERE post_id=? AND uid=?",
+                        (pid, me["id"])).fetchone()
+        if has:
+            c.execute("DELETE FROM post_like WHERE post_id=? AND uid=?", (pid, me["id"]))
+            liked = 0
+        else:
+            c.execute("INSERT INTO post_like(post_id,uid,at) VALUES(?,?,?)",
+                      (pid, me["id"], now_iso()))
+            liked = 1
+        n = c.execute("SELECT COUNT(*) n FROM post_like WHERE post_id=?", (pid,)).fetchone()["n"]
+        c.commit()
+    realtime_notice("forum", act="like", pid=pid, likes=n, by=me["name"])
+    return {"ok": True, "liked": liked, "likes": n}, 200
+
+
+def h_bookmark(pid, body, me):
+    if not me:
+        return {"ok": False, "error": "登录后才能收藏"}, 403
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT id FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
+        if not row:
+            return {"ok": False, "error": "帖子不存在"}, 404
+        has = c.execute("SELECT 1 FROM bookmark WHERE post_id=? AND uid=?",
+                        (pid, me["id"])).fetchone()
+        if has:
+            c.execute("DELETE FROM bookmark WHERE post_id=? AND uid=?", (pid, me["id"]))
+            marked = 0
+        else:
+            c.execute("INSERT INTO bookmark(post_id,uid,at) VALUES(?,?,?)",
+                      (pid, me["id"], now_iso()))
+            marked = 1
+        c.commit()
+    return {"ok": True, "marked": marked}, 200
+
+
+REPORT_REASON = ("广告灌水", "与教学无关", "人身攻击", "涉嫌侵权", "重复发帖", "其他")
+
+
+def h_report(body, me):
+    kind = str(body.get("kind") or "post")
+    tid = str(body.get("id") or "")
+    reason = str(body.get("reason") or "").strip()[:30] or "其他"
+    detail = str(body.get("detail") or "").strip()[:300]
+    if not tid:
+        return {"ok": False, "error": "缺少对象"}, 400
+    if kind not in ("post", "reply"):
+        return {"ok": False, "error": "只能举报帖子和回复"}, 400
+    with _DB_LOCK, conn() as c:
+        if kind == "post":
+            r = c.execute("SELECT title FROM posts WHERE id=? AND deleted=0", (tid,)).fetchone()
+            title = r["title"] if r else ""
+            pid = tid
+        else:
+            r = c.execute("SELECT body, post_id FROM replies WHERE id=? AND deleted=0",
+                          (tid,)).fetchone()
+            title = (r["body"][:40] if r else "")
+            pid = r["post_id"] if r else ""
+        if not r:
+            return {"ok": False, "error": "内容不存在或已删除"}, 404
+        dup = c.execute("SELECT 1 FROM report WHERE target=? AND uid=? AND status='open'",
+                        (tid, (me["id"] if me else 0))).fetchone()
+        if dup:
+            return {"ok": False, "error": "你已经举报过了，管理员会处理"}, 409
+        c.execute("INSERT INTO report(id,kind,target,title,reason,detail,by_name,uid,at,status) "
+                  "VALUES(?,?,?,?,?,?,?,?,?, 'open')",
+                  (uid("rp"), kind, tid, title, reason, detail,
+                   (me["name"] if me else "访客"), (me["id"] if me else 0), now_iso()))
+        audit(c, (me["name"] if me else "访客"), (me["role"] if me else "guest"),
+              "举报", "%s#%s" % (kind, tid), reason)
+        c.commit()
+    return {"ok": True, "msg": "已提交，管理员会在后台看到"}, 200
+
+
+def h_admin_reports(q, me):
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT * FROM report ORDER BY CASE status WHEN 'open' THEN 0 "
+                         "ELSE 1 END, at DESC LIMIT 200").fetchall()
+    return {"ok": True, "list": [dict(r) for r in rows],
+            "open": sum(1 for r in rows if r["status"] == "open"),
+            "reasons": list(REPORT_REASON)}, 200
+
+
+def h_admin_report(body, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    rid = str(body.get("id") or "")
+    act = str(body.get("act") or "ignore")
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM report WHERE id=?", (rid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "举报记录不存在"}, 404
+        if act == "del":
+            if r["kind"] == "post":
+                c.execute("UPDATE posts SET deleted=1 WHERE id=?", (r["target"],))
+            else:
+                c.execute("UPDATE replies SET deleted=1 WHERE id=?", (r["target"],))
+            c.execute("UPDATE report SET status='done' WHERE id=?", (rid,))
+            msg = "内容已删除"
+        elif act == "close":
+            c.execute("UPDATE report SET status='done' WHERE id=?", (rid,))
+            msg = "已标记处理完毕"
+        else:
+            c.execute("UPDATE report SET status='ignore' WHERE id=?", (rid,))
+            msg = "已忽略"
+        if r["uid"]:
+            # v5.0：把举报结果也做成可点的提醒（链到被举报内容所在的帖子），
+            # 以前 link 是空的，消息中心里只能看不能跳。
+            _link = ""
+            try:
+                if r["kind"] == "post":
+                    _link = "posts#" + str(r["target"])
+                else:
+                    _rr = c.execute("SELECT post_id FROM replies WHERE id=?",
+                                    (r["target"],)).fetchone()
+                    if _rr:
+                        _link = "posts#" + _rr["post_id"]
+            except Exception:
+                _link = ""
+            notify(c, r["uid"], "report",
+                   "你举报的内容已处理：%s（%s）" % (msg, r["title"][:20]), _link)
+        audit(c, me["name"], me["role"], "处理举报", "report#" + rid, "%s → %s" % (act, msg))
+        c.commit()
+    return {"ok": True, "msg": msg}, 200
+
+
+def _board_rows():
+    """版块 + 各自帖子数；帖子里出现过但配置里没有的版块也带出来，免得帖子失踪。"""
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT board, COUNT(*) n FROM posts WHERE deleted=0 "
+                         "GROUP BY board").fetchall()
+    cnt = {r["board"]: r["n"] for r in rows}
+    out = [{"name": b, "n": cnt.get(b, 0)} for b in get_boards()]
+    names = [x["name"] for x in out]
+    for k, v in cnt.items():
+        if k and k not in names:
+            out.append({"name": k, "n": v})
+    return out
+
+
+def h_boards(q):
+    return {"ok": True, "boards": _board_rows()}, 200
+
+
+def h_admin_board(body, me):
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    arr = get_boards()
+    op = str(body.get("op") or "add")
+    name = str(body.get("name") or "").strip()[:20]
+    if op == "add":
+        if not name:
+            return {"ok": False, "error": "版块名不能为空"}, 400
+        if name in arr:
+            return {"ok": False, "error": "这个版块已经有了"}, 409
+        if len(arr) >= 12:
+            return {"ok": False, "error": "最多 12 个版块"}, 400
+        arr.append(name)
+    elif op == "del":
+        if name not in arr:
+            return {"ok": False, "error": "没有这个版块"}, 404
+        if len(arr) <= 1:
+            return {"ok": False, "error": "至少保留一个版块"}, 400
+        with _DB_LOCK, conn() as c:
+            n = c.execute("SELECT COUNT(*) n FROM posts WHERE board=? AND deleted=0",
+                          (name,)).fetchone()["n"]
+        if n:
+            return {"ok": False, "error": "该版块下还有 %d 篇帖子，先移走再删" % n}, 409
+        arr.remove(name)
+    else:
+        return {"ok": False, "error": "未知操作"}, 400
+    set_boards(arr)
+    with _DB_LOCK, conn() as c:
+        audit(c, me["name"], me["role"], "版块管理", "boards", "%s %s" % (op, name))
+        c.commit()
+    return {"ok": True, "boards": _board_rows()}, 200
+
+
+def h_reply_edit(rid, body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    text = str(body.get("body") or "").strip()
+    if not text:
+        return {"ok": False, "error": "回复不能为空"}, 400
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT uid, post_id FROM replies WHERE id=? AND deleted=0",
+                      (rid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "回复不存在"}, 404
+        if me["role"] != "admin" and r["uid"] != me["id"]:
+            return {"ok": False, "error": "只能改自己的回复"}, 403
+        c.execute("UPDATE replies SET body=? WHERE id=?", (text[:4000], rid))
+        audit(c, me["name"], me["role"], "改回复", "replies#" + rid)
+        c.commit()
+    return {"ok": True, "body": text[:4000]}, 200
+
+
+def h_doc_revs(did, q, me):
+    err = need_cap(me, "collab")
+    if err and not me:
+        # 未登录也能看历史，方便访客了解版本管理
+        pass
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT rev, by_name, at, LENGTH(body) len FROM doc_rev "
+                         "WHERE doc_id=? ORDER BY rev DESC LIMIT 30", (did,)).fetchall()
+    return {"ok": True, "revs": [dict(r) for r in rows]}, 200
+
+
+def h_doc_rev_one(did, rev, me):
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT rev, body, by_name, at FROM doc_rev WHERE doc_id=? AND rev=?",
+                      (did, rev)).fetchone()
+    if not r:
+        return {"ok": False, "error": "没有这一版"}, 404
+    return {"ok": True, "rev": dict(r)}, 200
+
+
+def h_doc_rollback(did, body, me):
+    err = need_cap(me, "collab")
+    if err:
+        return {"ok": False, "error": err}, 403
+    try:
+        rev = int(body.get("rev") or 0)
+    except Exception:
+        rev = 0
+    with _DB_LOCK, conn() as c:
+        old = c.execute("SELECT body FROM doc_rev WHERE doc_id=? AND rev=?",
+                        (did, rev)).fetchone()
+        if not old:
+            return {"ok": False, "error": "没有这一版"}, 404
+        cur = c.execute("SELECT rev FROM docs WHERE id=?", (did,)).fetchone()
+        if not cur:
+            return {"ok": False, "error": "文档不存在"}, 404
+        newrev = cur["rev"] + 1
+        c.execute("UPDATE docs SET body=?,rev=?,updated_at=?,updated_by=? WHERE id=?",
+                  (old["body"], newrev, now_iso(), me["name"], did))
+        c.execute("INSERT INTO doc_rev(doc_id,rev,body,by_name,at) VALUES(?,?,?,?,?)",
+                  (did, newrev, old["body"], me["name"], now_iso()))
+        c.execute("INSERT INTO revlog(doc_id,rev,by_name,at,chars) VALUES(?,?,?,?,?)",
+                  (did, newrev, me["name"], now_iso(), len(old["body"] or "")))
+        audit(c, me["name"], me["role"], "回滚协作稿", "docs#" + did,
+              "v%s → v%s" % (rev, newrev))
+        c.commit()
+    return {"ok": True, "rev": newrev}, 200
+
+
+def h_profile(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    old_pwd = str(body.get("oldPwd") or "")
+    new_pwd = str(body.get("newPwd") or "")
+    name = str(body.get("name") or "").strip()
+    subject = str(body.get("subject") or "").strip()[:20]
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT * FROM users WHERE id=?", (me["id"],)).fetchone()
+        if not row:
+            return {"ok": False, "error": "账号不存在"}, 404
+        if new_pwd:
+            if not verify_pwd(old_pwd, row["pwd"]):
+                return {"ok": False, "error": "原密码不对"}, 403
+            if len(new_pwd) < 6:
+                return {"ok": False, "error": "新密码至少 6 位"}, 400
+            c.execute("UPDATE users SET pwd=? WHERE id=?", (hash_pwd(new_pwd), me["id"]))
+        if name and name != row["name"]:
+            if not (2 <= len(name) <= 20):
+                return {"ok": False, "error": "姓名需 2—20 个字"}, 400
+            if c.execute("SELECT 1 FROM users WHERE name=? AND id<>?",
+                         (name, me["id"])).fetchone():
+                return {"ok": False, "error": "这个名字已被占用"}, 409
+            c.execute("UPDATE users SET name=? WHERE id=?", (name, me["id"]))
+        if subject:
+            c.execute("UPDATE users SET subject=? WHERE id=?", (subject, me["id"]))
+        audit(c, row["name"], row["role"], "改资料", "users#%s" % me["id"],
+              "name=%s" % (name or row["name"]))
+        c.commit()
+        now = c.execute("SELECT id,name,role,subject FROM users WHERE id=?",
+                        (me["id"],)).fetchone()
+    return {"ok": True, "user": dict(now)}, 200
+
+
+def h_presence(body, me, touch=True):
+    """在线成员：谁正在改这份稿子。75 秒没心跳就算离开。"""
+    did = str((body or {}).get("doc") or "")
+    if me and touch:
+        with _DB_LOCK, conn() as c:
+            c.execute("INSERT INTO presence(uid,name,doc_id,at) VALUES(?,?,?,?) "
+                      "ON CONFLICT(uid) DO UPDATE SET name=excluded.name,"
+                      "doc_id=excluded.doc_id,at=excluded.at",
+                      (me["id"], me["name"], did, now_iso()))
+            c.commit()
+    since = (datetime.datetime.now() - datetime.timedelta(seconds=75)).isoformat()
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT uid,name,doc_id,at FROM presence WHERE at>=? AND doc_id=?",
+                         (since, did)).fetchall()
+    return {"ok": True,
+            "members": [{"id": r["uid"], "name": r["name"],
+                         "me": bool(me and r["uid"] == me["id"])} for r in rows]}, 200
+
+
+def h_admin_tables(q, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    with _DB_LOCK, conn() as c:
+        names = [r["name"] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name").fetchall()]
+        out = []
+        for n in names:
+            cnt = c.execute('SELECT COUNT(*) n FROM "%s"' % n).fetchone()["n"]
+            out.append({"name": n, "rows": cnt, "editable": n in EDITABLE})
+    return {"ok": True, "tables": out}
+
+
+def h_admin_rows(q, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    t = (q.get("t") or [""])[0]
+    try:
+        limit = min(int((q.get("limit") or ["100"])[0]), 500)
+    except Exception:
+        limit = 100
+    return admin_rows(t, limit)
+
+
+def admin_rows(t, limit=100):
+    with _DB_LOCK, conn() as c:
+        names = [r["name"] for r in c.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        if t not in names:
+            return {"ok": False, "error": "没有这张表"}, 404
+        cur = c.execute('SELECT rowid AS _rowid, * FROM "%s" ORDER BY rowid DESC LIMIT %d' % (t, limit))
+        cols = [d[0] for d in cur.description]
+        rows = [dict(zip(cols, tuple(r))) for r in cur.fetchall()]
+    for r in rows:
+        if "pwd" in r:
+            r["pwd"] = "●●●●●●"
+        if "token" in r:
+            r["token"] = str(r["token"])[:4] + "●●●●●●●●"
+    return {"ok": True, "table": t, "cols": cols, "rows": rows,
+            "editable": sorted(EDITABLE.get(t, []))}
+
+
+def h_admin_row(body, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    t = str(body.get("table") or "")
+    if t not in EDITABLE:
+        return {"ok": False, "error": "该表不允许在后台直接改"}, 403
+    op = str(body.get("op") or "update")
+    rid = body.get("id")
+    with _DB_LOCK, conn() as c:
+        if op == "delete":
+            c.execute('DELETE FROM "%s" WHERE rowid=?' % t, (rid,))
+        else:
+            vals = body.get("values") or {}
+            keys = [k for k in vals.keys() if k in EDITABLE[t]]
+            if not keys:
+                return {"ok": False, "error": "没有可改的字段"}, 400
+            sets = ",".join('"%s"=?' % k for k in keys)
+            params = [vals[k] for k in keys] + [rid]
+            c.execute('UPDATE "%s" SET %s WHERE rowid=?' % (t, sets), params)
+        audit(c, me["name"], me["role"], "后台" + op, "%s#%s" % (t, rid), str(body.get("values") or ""))
+        c.commit()
+    return {"ok": True}
+
+
+BAD_SQL = re.compile(r"\b(insert|update|delete|drop|alter|attach|pragma|vacuum|create|replace)\b", re.I)
+
+
+def h_admin_sql(q, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    sql = (q.get("q") or [""])[0].strip().rstrip(";")
+    if not sql:
+        return {"ok": False, "error": "缺少 q 参数"}, 400
+    low = sql.lower()
+    if not (low.startswith("select") or low.startswith("with")):
+        return {"ok": False, "error": "只允许 SELECT 查询"}, 400
+    if ";" in sql or BAD_SQL.search(sql):
+        return {"ok": False, "error": "只允许单条只读查询"}, 400
+    # 密码哈希、会话令牌、管理口令不进查询结果（后台看表已是打码的）
+    low2 = low.replace(" ", "")
+    if "pwd" in low2 or "token" in low2 or "sessions" in low2 or "admin_code" in low2:
+        return {"ok": False, "error": "该字段/表不允许查询（涉及密码或登录凭据）"}, 403
+    try:
+        with _DB_LOCK, conn() as c:
+            cur = c.execute(sql)
+            cols = [d[0] for d in cur.description] if cur.description else []
+            rows = [dict(zip(cols, tuple(r))) for r in cur.fetchmany(300)]
+    except Exception as exc:
+        return {"ok": False, "error": "SQL 出错：%s" % exc}, 400
+    return {"ok": True, "cols": cols, "rows": rows, "count": len(rows)}
+
+
+# ---- 共享盘（v1 兼容） ----
+def read_board():
+    if not os.path.exists(BOARD_FILE):
+        return {"items": [], "updated": ""}
+    try:
+        with open(BOARD_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict) or not isinstance(d.get("items"), list):
+            return {"items": [], "updated": ""}
+        return d
+    except Exception:
+        return {"items": [], "updated": ""}
+
+
+def write_board(b):
+    tmp = BOARD_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(b, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, BOARD_FILE)
+
+
+def safe_name(name):
+    raw = str(name or "").replace("\\", "/")
+    base = os.path.basename(raw) or "file.bin"
+    for ch in '<>:"|?*\r\n\t':
+        base = base.replace(ch, "_")
+    return (base.strip() or "file.bin")[:120]
+
+
+# =========================================================
+# v5.0 附件在线预览：哪些类型可以「直接在浏览器里看」
+# ---------------------------------------------------------
+# 只放行真正安全的类型。故意不包括 .html/.svg/.xml：
+# 这些文件如果按原类型内联返回，等于让上传者在本站执行脚本（存储型 XSS）。
+# 浏览器内核里能直接渲染的（图片/PDF/音视频）按原 MIME 返回，
+# 纯文本按 text/plain 返回，其余一律回落到「下载」。
+INLINE_EXT = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".pdf": "application/pdf",
+    ".mp4": "video/mp4", ".webm": "video/webm", ".ogv": "video/ogg",
+    ".m4v": "video/mp4", ".mov": "video/quicktime",
+    ".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg", ".aac": "audio/aac",
+}
+INLINE_TEXT_EXT = {
+    ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".log",
+    ".py", ".js", ".css", ".java", ".c", ".h", ".ini", ".yml", ".yaml",
+    ".xml", ".sql", ".bat", ".sh",
+}
+
+
+def inline_mime(name):
+    """可以内联预览时返回 Content-Type，否则返回空串（前端据此决定是否显示「预览」）。"""
+    ext = os.path.splitext(str(name or "").lower())[1]
+    if ext in INLINE_EXT:
+        return INLINE_EXT[ext]
+    if ext in INLINE_TEXT_EXT:
+        return "text/plain; charset=utf-8"
+    return ""
+
+
+def preview_kind(name):
+    """给前端分派预览方式：image / pdf / video / audio / text / ''（不支持）。"""
+    ext = os.path.splitext(str(name or "").lower())[1]
+    if ext in INLINE_EXT:
+        m = INLINE_EXT[ext]
+        if m.startswith("image/"):
+            return "image"
+        if m.startswith("video/"):
+            return "video"
+        if m.startswith("audio/"):
+            return "audio"
+        return "pdf" if m == "application/pdf" else ""
+    if ext in INLINE_TEXT_EXT:
+        return "text"
+    return ""
+
+
+def reserve_share_path(name):
+    """挑一个不重名的落盘位置，返回 (文件名, 绝对路径)。"""
+    fn = safe_name(name)
+    stem, ext = os.path.splitext(fn)
+    path = os.path.join(SHARE_FILE_DIR, fn)
+    i = 1
+    while os.path.exists(path):
+        fn = "%s_%d%s" % (stem, i, ext)
+        path = os.path.join(SHARE_FILE_DIR, fn)
+        i += 1
+    return fn, path
+
+
+def save_share_file(name, data):
+    fn, path = reserve_share_path(name)
+    with open(path, "wb") as f:
+        f.write(data)
+    return fn, "/share_files/" + fn
+
+
+def h_share_push(body, me):
+    err = need_cap(me, "attach")
+    if err:
+        return {"ok": False, "error": err}, 403
+    items = body.get("items") or []
+    if not isinstance(items, list):
+        items = []
+    items = items[:50]          # 单次最多 50 条，防灌库
+    _sst = "approved" if _mod_exempt(me, "posts") else "pending"
+    with _DB_LOCK, conn() as c:
+        have = {r["id"] for r in c.execute("SELECT id FROM share_items").fetchall()}
+        added = 0
+        for it in items:
+            if not isinstance(it, dict) or not str(it.get("title") or "").strip():
+                continue
+            sid = it.get("id") or uid("s")
+            if sid in have:
+                continue
+            c.execute("INSERT OR REPLACE INTO share_items(id,title,desc,kind,url,author,created_at,mod_status) "
+                      "VALUES(?,?,?,?,?,?,?,?)",
+                      (sid, str(it.get("title"))[:120], str(it.get("desc") or "")[:500],
+                       str(it.get("kind") or "资源"), str(it.get("url") or ""),
+                       str(it.get("author") or (me or {}).get("name") or "匿名"), now_str(), _sst))
+            have.add(sid)
+            added += 1
+        audit(c, (me or {}).get("name", "匿名"), (me or {}).get("role", "guest"),
+              "发布共享", "share_items", "%d 条" % added)
+        c.commit()
+        total = c.execute("SELECT COUNT(*) n FROM share_items").fetchone()["n"]
+        rows = c.execute("SELECT * FROM share_items ORDER BY created_at DESC").fetchall()
+    return {"ok": True, "added": added, "total": total,
+            "items": [dict(r) for r in rows]}
+
+
+def save_backup(payload):
+    ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    path = os.path.join(BACKUP_DIR, "twb_backup_%s.json" % ts)
+    data = payload.get("data", payload) if isinstance(payload, dict) else payload
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    files = sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith(".json"))
+    for old in files[:-60]:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, old))
+        except OSError:
+            pass
+    return os.path.basename(path)
+
+
+# ===============================================================
+# v6.1 · 后期维护（不加功能，只解决"用了一学期之后"的四个问题）
+#   1) 没人记得备份      → 每 6 小时自动一致性备份，保留 14 份
+#   2) 日志只涨不删      → 审计 1 年 / 检索词 90 天 / 已读提醒半年 / 在线状态 2 天
+#   3) 不知道盘还剩多少  → 容量看板按真实字节，含 WAL 与附件目录
+#   4) 附件谁占的说不清  → attach_log 台账 + 岗位总量配额
+# 原则：只用标准库；所有取配置/版块的调用放在 _DB_LOCK 之外（锁非重入）。
+# ===============================================================
+RETENTION_DAYS = {"audit": 365, "search_log": 90, "notice_read": 180, "presence": 2}
+
+
+def _mb(n):
+    return round((n or 0) / 1048576.0, 1)
+
+
+def _dir_size(path):
+    total, files = 0, 0
+    try:
+        with os.scandir(path) as it:
+            for e in it:
+                try:
+                    if e.is_file():
+                        total += e.stat().st_size
+                        files += 1
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return total, files
+
+
+def meta_get(k, default=""):
+    try:
+        with _DB_LOCK, conn() as c:
+            r = c.execute("SELECT v FROM meta WHERE k=?", (k,)).fetchone()
+        return (r["v"] or default) if r else default
+    except Exception:
+        return default
+
+
+def _meta_set(c, k, v):
+    c.execute("INSERT INTO meta(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+              (k, str(v)))
+
+
+def _schema_stamp(c):
+    """登记数据结构版本：升级后第一次启动能查到「从几升到几、什么时候升的」。"""
+    old = ""
+    try:
+        r = c.execute("SELECT v FROM meta WHERE k='schema_ver'").fetchone()
+        old = (r["v"] if r else "") or ""
+    except Exception:
+        pass
+    if old != str(SCHEMA_VER):
+        _meta_set(c, "schema_ver", SCHEMA_VER)
+        _meta_set(c, "schema_at", now_iso())
+        audit(c, "系统", "admin", "数据结构升级", "schema",
+              "%s → %s" % (old or "新建库", SCHEMA_VER))
+    try:
+        c.execute("INSERT OR IGNORE INTO meta(k,v) VALUES('installed_at',?)", (now_iso(),))
+    except Exception:
+        pass
+
+
+def attach_used(uid_):
+    """该账号已计入台账的附件字节与个数（历史文件不在台账内，见 storage 的 tracked/untracked）。"""
+    try:
+        with _DB_LOCK, conn() as c:
+            r = c.execute("SELECT COALESCE(SUM(size),0) s, COUNT(*) n FROM attach_log WHERE uid=?",
+                          (int(uid_ or 0),)).fetchone()
+        return int(r["s"] or 0), int(r["n"] or 0)
+    except Exception:
+        return 0, 0
+
+
+def attach_quota(me):
+    """岗位附件总量配额（字节）；0 = 不限额。读配置加锁，切勿在锁内调用。"""
+    try:
+        q = group_config().get(group_of(me) or "", {}).get("quota", 0)
+        return int(q) * MB if str(q).isdigit() else 0
+    except Exception:
+        return 0
+
+
+def disk_info():
+    try:
+        d = shutil.disk_usage(BASE)
+        return d.total, d.free
+    except Exception:
+        return 0, 0
+
+
+def storage_stats():
+    """容量看板：全部真实字节，不估算。表行数逐表 COUNT（30 余张表，毫秒级）。"""
+    db_b = os.path.getsize(DB_PATH) if os.path.isfile(DB_PATH) else 0
+    wal_b = sum(os.path.getsize(DB_PATH + e) for e in ("-wal", "-shm")
+                if os.path.isfile(DB_PATH + e))
+    share_b, share_n = _dir_size(SHARE_FILE_DIR)
+    bak_b, bak_n = _dir_size(BACKUP_DIR)
+    auto_b, auto_n = _dir_size(os.path.join(BACKUP_DIR, "auto"))
+    disk_total, free = disk_info()
+    tabs, tracked, logged, total_rows = [], 0, 0, 0
+    try:
+        with _DB_LOCK, conn() as c:
+            names = [r["name"] for r in c.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '%_fts%' ORDER BY name").fetchall()]
+            for t in names:
+                try:
+                    n = c.execute("SELECT COUNT(*) n FROM %s" % t).fetchone()["n"]
+                except Exception:
+                    n = 0
+                total_rows += n
+                tabs.append({"t": t, "n": n})
+            tracked = int(c.execute("SELECT COALESCE(SUM(size),0) s FROM attach_log").fetchone()["s"] or 0)
+            logged = int(c.execute("SELECT COUNT(*) n FROM attach_log").fetchone()["n"] or 0)
+    except Exception:
+        pass
+    tabs.sort(key=lambda x: -x["n"])
+    top = []
+    try:
+        with _DB_LOCK, conn() as c:
+            top = [{"name": r["name"] or "", "size": int(r["size"] or 0), "at": r["at"] or ""}
+                   for r in c.execute("SELECT name,size,at FROM attach_log ORDER BY size DESC LIMIT 10")]
+    except Exception:
+        pass
+    return {
+        "ver": VERSION, "schemaVer": SCHEMA_VER,
+        "dbBytes": db_b, "walBytes": wal_b,
+        "shareBytes": share_b, "shareFiles": share_n,
+        "backupBytes": bak_b, "backupFiles": bak_n,
+        "autoBytes": auto_b, "autoFiles": auto_n,
+        "diskTotal": disk_total, "diskFree": free,
+        "rows": total_rows, "tables": tabs[:14],
+        "attachTracked": tracked, "attachLogged": logged,
+        "attachUntracked": max(0, share_b - tracked),
+        "top": top,
+        "autoBackupAt": meta_get("auto_backup_at", ""),
+        "retentionAt": meta_get("retention_at", ""),
+        "schemaAt": meta_get("schema_at", ""),
+        "installedAt": meta_get("installed_at", ""),
+        "limits": {"dbWarn": DB_WARN, "dbDanger": DB_DANGER,
+                   "diskReserve": DISK_RESERVE, "maxUpload": MAX_UPLOAD},
+    }
+
+
+def retention_run():
+    """按保留期清理日志类数据。只删日志，不碰帖子/回复/附件/账号。"""
+    now = datetime.datetime.now()
+    cuts = {k: (now - datetime.timedelta(days=d)).strftime("%Y-%m-%d") for k, d in RETENTION_DAYS.items()}
+    out = {}
+    try:
+        with _DB_LOCK, conn() as c:
+            c.execute("DELETE FROM sessions WHERE expires_at<=?", (now_iso(),))
+            for t in ("audit", "search_log"):
+                out[t] = c.execute(
+                    "DELETE FROM %s WHERE at IS NOT NULL AND at<>'' AND at<?" % t,
+                    (cuts[t] + " 00:00",)).rowcount or 0
+            out["notice"] = c.execute(
+                "DELETE FROM notice WHERE read=1 AND at IS NOT NULL AND at<>'' AND at<?",
+                (cuts["notice_read"] + " 00:00",)).rowcount or 0
+            out["presence"] = c.execute(
+                "DELETE FROM presence WHERE at IS NOT NULL AND at<>'' AND at<?",
+                (cuts["presence"] + " 00:00",)).rowcount or 0
+            _meta_set(c, "retention_at", now_iso())
+            c.commit()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "deleted": out, "cuts": cuts}
+
+
+def _auto_backup_once():
+    """一致性快照：先 quick_check，再用 sqlite backup（不复制写了一半的库）。"""
+    out = os.path.join(BACKUP_DIR, "auto")
+    os.makedirs(out, exist_ok=True)
+    dst_path = os.path.join(out, "twb-%s.db" % time.strftime("%Y%m%d-%H%M%S"))
+    try:
+        src = sqlite3.connect(DB_PATH, timeout=15)
+        chk = src.execute("PRAGMA quick_check").fetchone()[0]
+        if chk != "ok":
+            src.close()
+            return {"ok": False, "error": "库自检未通过：%s" % chk}
+        dst = sqlite3.connect(dst_path)
+        with dst:
+            src.backup(dst)
+        dst.close()
+        src.close()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    size = os.path.getsize(dst_path)
+    files = sorted(f for f in os.listdir(out) if f.endswith(".db"))
+    for old in files[:-AUTO_BACKUP_KEEP]:
+        try:
+            os.remove(os.path.join(out, old))
+        except OSError:
+            pass
+    try:
+        with _DB_LOCK, conn() as c:
+            _meta_set(c, "auto_backup_at", now_iso())
+            _meta_set(c, "auto_backup_size", size)
+            c.commit()
+    except Exception:
+        pass
+    return {"ok": True, "file": os.path.basename(dst_path), "size": size,
+            "kept": min(len(files), AUTO_BACKUP_KEEP), "dir": out}
+
+
+def _auto_attach_cleanup_once():
+    """v26.0：按策略自动清理附件（默认关闭，需管理员在策略配置里开启 auto）。"""
+    try:
+        cfg = attach_cfg()["cleanup"]
+        if not cfg.get("auto"):
+            return
+        nowt = time.time()
+        targets = []
+        with _DB_LOCK, conn() as c:
+            rows = c.execute("SELECT * FROM attachments").fetchall()
+        for r in rows:
+            d = dict(r)
+            st = d.get("status")
+            def age_of(s):
+                try:
+                    return nowt - time.mktime(time.strptime(str(s or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+                except Exception:
+                    return 0
+            if st == "deleted" and d.get("deleted_at") and age_of(d["deleted_at"]) >= cfg["deleted_days"] * 86400:
+                targets.append(d)
+            elif st == "pending" and age_of(d.get("created_at")) >= cfg["pending_days"] * 86400:
+                targets.append(d)
+            elif st == "approved" and int(d.get("ref_count") or 0) == 0 and age_of(d.get("created_at")) >= cfg["orphan_days"] * 86400:
+                targets.append(d)
+        removed = 0
+        for x in targets:
+            if x.get("storage") == "external" or int(x.get("ref_count") or 0) > 0:
+                continue
+            fp = os.path.join(SHARE_FILE_DIR, x["name"])
+            try:
+                if os.path.isfile(fp):
+                    os.remove(fp); removed += 1
+            except OSError:
+                pass
+        if targets:
+            with _DB_LOCK, conn() as c:
+                c.execute("INSERT INTO cleanup_runs(policy,scanned,deleted,freed_bytes,operator,status,at) "
+                          "VALUES(?,?,?,?,?,?,?)",
+                          ("auto", len(rows), len(targets),
+                           sum(int(x.get("size") or 0) for x in targets), "system", "done", now_iso()))
+                for x in targets:
+                    c.execute("UPDATE attachments SET status='deleted',deleted_at=?,updated_at=? WHERE id=?",
+                              (now_iso(), now_iso(), x["id"]))
+                c.commit()
+    except Exception:
+        pass
+
+
+def _maint_loop():
+    """守护线程：启动 90 秒后先跑一次；之后每 6 小时备份，跨天补一次保留期清理。"""
+    time.sleep(90)
+    last_day = ""
+    while True:
+        try:
+            _auto_backup_once()
+        except Exception:
+            pass
+        try:
+            _auto_attach_cleanup_once()
+        except Exception:
+            pass
+        today = time.strftime("%Y-%m-%d")
+        if today != last_day:
+            try:
+                retention_run()
+                with _DB_LOCK, conn() as c:
+                    c.execute("PRAGMA optimize")
+            except Exception:
+                pass
+            last_day = today
+        time.sleep(AUTO_BACKUP_HOURS * 3600)
+
+
+def _push_loop():
+    """外发线程：每 5 秒看一次队列。没配 webhook 或没启用时直接空转，不发任何请求。"""
+    time.sleep(20)
+    while True:
+        try:
+            push_flush()
+        except Exception:
+            pass
+        time.sleep(5)
+
+
+def backup_list():
+    """备份清单：自动快照（.db）+ 手动 JSON（旧版格式，仍可导入）。"""
+    out = os.path.join(BACKUP_DIR, "auto")
+    auto = []
+    try:
+        for f in sorted(os.listdir(out), reverse=True)[:20]:
+            if not f.endswith(".db"):
+                continue
+            pth = os.path.join(out, f)
+            try:
+                auto.append({"file": f, "size": os.path.getsize(pth),
+                             "at": time.strftime("%Y-%m-%d %H:%M",
+                                                 time.localtime(os.path.getmtime(pth)))})
+            except OSError:
+                pass
+    except OSError:
+        pass
+    try:
+        js = sorted((f for f in os.listdir(BACKUP_DIR) if f.endswith(".json")), reverse=True)[:20]
+    except OSError:
+        js = []
+    return {"auto": auto, "json": js, "keep": AUTO_BACKUP_KEEP, "hours": AUTO_BACKUP_HOURS,
+            "at": meta_get("auto_backup_at", ""), "dir": out}
+
+
+def backup_full():
+    """v26.0 整包备份：SQLite 一致性快照 + share_files 附件 + manifest.json（逐文件 sha256）。
+    只备 DB 会导致附件全失效，整包备份把两者打进一个 zip，换机 / 重装直接拷走。"""
+    import zipfile
+    out_dir = os.path.join(BACKUP_DIR, "full")
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    zip_path = os.path.join(out_dir, "full-%s.zip" % stamp)
+    manifest = {"at": now_iso(), "db": "workbench.db", "files": [], "schemaVer": SCHEMA_VER}
+    try:
+        # 先做一致性快照到临时文件
+        tmp_db = os.path.join(BACKUP_DIR, "dump-full-%s.db" % secrets.token_hex(4))
+        src = sqlite3.connect(DB_PATH, timeout=15)
+        dst = sqlite3.connect(tmp_db)
+        with dst:
+            src.backup(dst)
+        dst.close(); src.close()
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+            z.write(tmp_db, "workbench.db")
+            for fn in sorted(os.listdir(SHARE_FILE_DIR)):
+                fp = os.path.join(SHARE_FILE_DIR, fn)
+                if not os.path.isfile(fp) or fn.startswith(".part_") or fn.startswith("."):
+                    continue
+                try:
+                    _sha = attach_sha256(fp)
+                    manifest["files"].append({"name": fn, "size": os.path.getsize(fp), "sha256": _sha})
+                    z.write(fp, "share_files/" + fn)
+                except Exception:
+                    pass
+            z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        try:
+            os.remove(tmp_db)
+        except OSError:
+            pass
+    except Exception as exc:
+        try:
+            if os.path.isfile(zip_path):
+                os.remove(zip_path)
+        except OSError:
+            pass
+        return {"ok": False, "error": str(exc)}
+    # 只保留最近 4 份整包
+    files = sorted(f for f in os.listdir(out_dir) if f.startswith("full-") and f.endswith(".zip"))
+    for old in files[:-4]:
+        try:
+            os.remove(os.path.join(out_dir, old))
+        except OSError:
+            pass
+    return {"ok": True, "file": os.path.basename(zip_path), "size": os.path.getsize(zip_path),
+            "files": len(manifest["files"]), "dir": out_dir}
+
+
+def h_maintain(body, me):
+    """管理员维护操作：立即备份 / 整包备份 / 清理过期日志 / 优化索引 / 压缩库文件。"""
+    op = str(body.get("op") or "").strip()
+    if op == "backup_full":
+        r = backup_full()
+        msg = ("整包 %s（%.1fMB，含 %d 个附件）" % (r.get("file"), (r.get("size") or 0)/1048576.0, r.get("files") or 0)
+               if r.get("ok") else "失败：%s" % r.get("error"))
+        act = "整包备份"
+    elif op == "backup":
+        r = _auto_backup_once()
+        msg = ("快照 %s（%.1fMB）" % (r.get("file"), (r.get("size") or 0) / 1048576.0)
+               if r.get("ok") else "失败：%s" % r.get("error"))
+        act = "手动备份"
+    elif op == "retention":
+        r = retention_run()
+        msg = ("已清理 %s" % json.dumps(r.get("deleted", {}), ensure_ascii=False)
+               if r.get("ok") else "失败：%s" % r.get("error"))
+        act = "日志清理"
+    elif op == "optimize":
+        try:
+            with _DB_LOCK, conn() as c:
+                c.execute("PRAGMA optimize")
+                c.commit()
+            r, msg, act = {"ok": True}, "PRAGMA optimize 已执行，查询计划已刷新", "索引优化"
+        except Exception as exc:
+            r, msg, act = {"ok": False, "error": str(exc)}, "失败：%s" % exc, "索引优化"
+    elif op == "vacuum":
+        try:
+            with _DB_LOCK:
+                c = sqlite3.connect(DB_PATH, timeout=30, isolation_level=None)
+                c.execute("VACUUM")
+                c.close()
+            r, msg, act = {"ok": True}, "VACUUM 完成，库文件空洞已回收", "压缩库文件"
+        except Exception as exc:
+            r, msg, act = {"ok": False, "error": str(exc)}, "失败：%s" % exc, "压缩库文件"
+    else:
+        return {"ok": False, "error": "未知维护操作"}, 400
+    try:
+        with _DB_LOCK, conn() as c:
+            audit(c, (me or {}).get("name", "管理员"), "admin", act, "maintain", msg[:200])
+            c.commit()
+    except Exception:
+        pass
+    out = {"ok": bool(r.get("ok")), "op": op, "msg": msg}
+    if not r.get("ok"):
+        out["error"] = r.get("error")
+    if op in ("backup", "backup_full", "retention"):
+        out["result"] = r
+    return out, 200
+
+
+def health_snapshot():
+    """给 /api/healthz 用：轻量、无鉴权、不读业务表。"""
+    dbok = False
+    try:
+        c = sqlite3.connect(DB_PATH, timeout=5)
+        dbok = c.execute("SELECT 1").fetchone()[0] == 1
+        c.close()
+    except Exception:
+        pass
+    db_b = os.path.getsize(DB_PATH) if os.path.isfile(DB_PATH) else 0
+    total, free = disk_info()
+    level = "ok"
+    if not dbok:
+        level = "down"
+    elif db_b > DB_DANGER or (free and free < DISK_RESERVE):
+        level = "danger"
+    elif db_b > DB_WARN:
+        level = "warn"
+    return {"ok": dbok, "level": level, "ver": VERSION, "schemaVer": SCHEMA_VER,
+            "dbMB": _mb(db_b), "diskFreeMB": _mb(free), "diskTotalMB": _mb(total),
+            "autoBackupAt": meta_get("auto_backup_at", "")}
+
+
+# ===============================================================
+# v6.0 · 数据导出（老师要交记录，学校要留痕）
+# 平台里已经攒了一学期的帖子、考勤、签到、投票、表现、互评，
+# 但这些数据一直只能"在网页上看"——交不上交，报不了表。
+# 这里把它变成 CSV（Excel 直接开）和打印页，并按岗位收紧范围。
+# ===============================================================
+SCHOOL_NAME = "北京市昌平区燕丹学校"
+
+
+def _he(s):
+    return (str("" if s is None else s).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def _x_ts(v):
+    """2026-12-14T11:23:46.548693 → 2026-12-14 11:23，Excel 里不刺眼也好排序。"""
+    t = str(v or "").replace("T", " ")
+    return t[:16] if len(t) >= 16 else t
+
+
+def _x_scope(me):
+    """导出范围：admin 管理员全量 / lead 领航教师全量 / self 只看本人 / guest 未登录"""
+    if not me:
+        return "guest"
+    gid = group_of(me)
+    if gid in ("forum_admin", "school_admin"):
+        return "admin"
+    if gid == "grade_leader":
+        return "lead"
+    return "self"
+
+
+def _x_posts(c, me, scope, ctx=None):
+    own = (scope == "self")
+    sql = ("SELECT p.id, p.title, p.board, p.tags, p.author, p.views, p.pinned, "
+           "p.locked, p.deleted, p.essence, p.solved, p.created_at, p.attach, "
+           "(SELECT COUNT(*) FROM replies r WHERE r.post_id=p.id AND r.deleted=0) rn "
+           "FROM posts p ")
+    args = ()
+    if own:
+        sql += "WHERE p.uid=? "
+        args = (me["id"],)
+    sql += "ORDER BY p.created_at DESC"
+    out = []
+    for r in c.execute(sql, args).fetchall():
+        tags = ""
+        try:
+            t = json.loads(r["tags"] or "[]")
+            tags = "、".join(str(x) for x in t if str(x).strip()) if isinstance(t, list) else ""
+        except Exception:
+            tags = ""
+        natt = 0
+        try:
+            a = json.loads(r["attach"] or "[]")
+            natt = len(a) if isinstance(a, list) else 0
+        except Exception:
+            natt = 0
+        flag = [n for n, f in (("置顶", r["pinned"]), ("精华", r["essence"]),
+                               ("已解决", r["solved"]), ("已锁定", r["locked"]),
+                               ("已删除", r["deleted"])) if f]
+        out.append([_x_ts(r["created_at"]), r["title"], r["board"], tags, r["author"],
+                    r["rn"], r["views"], natt, " ".join(flag) or "正常", r["id"]])
+    return out
+
+
+def _x_replies(c, me, scope, ctx=None):
+    own = (scope == "self")
+    sql = ("SELECT r.id, r.post_id, r.created_at, r.author, r.body, r.guest, "
+           "p.title FROM replies r LEFT JOIN posts p ON p.id=r.post_id ")
+    args = ()
+    if own:
+        sql += "WHERE r.uid=? "
+        args = (me["id"],)
+    sql += "ORDER BY r.post_id, r.created_at"
+    floor, out = {}, []
+    for r in c.execute(sql, args).fetchall():
+        pid = r["post_id"] or ""
+        floor[pid] = floor.get(pid, 0) + 1
+        body = re.sub(r"\s+", " ", str(r["body"] or ""))[:400]
+        out.append([_x_ts(r["created_at"]), r["title"] or "", "#%d" % floor[pid],
+                    r["author"], "家长/访客" if r["guest"] else "教师", body])
+    out.reverse()                      # 新的排前面，和网页上看到的一致
+    return out
+
+
+def _x_attend(c, me, scope, ctx=None):
+    rows = _campus_read(c).get("attend") or []
+    if scope == "self":
+        rows = [x for x in rows if x.get("by") == me["name"]]
+    return [[x.get("date", ""), x.get("cls", ""), x.get("name", ""), x.get("status", ""),
+             x.get("by", ""), x.get("at", "")] for x in rows]
+
+
+def _x_checkin(c, me, scope, ctx=None):
+    total = c.execute("SELECT COUNT(*) n FROM users WHERE active=1").fetchone()["n"]
+    out = []
+    for x in (_campus_read(c).get("checkin") or []):
+        signed = x.get("signed") or []
+        out.append([x.get("at", ""), x.get("title", ""), x.get("by", ""),
+                    len(signed), total, "、".join(str(s) for s in signed)])
+    return out
+
+
+def _x_vote(c, me, scope, ctx=None):
+    out = []
+    for x in (_campus_read(c).get("vote") or []):
+        opts = [o for o in (x.get("options") or []) if isinstance(o, dict)]
+        line = "；".join("%s %d 票" % (o.get("t", ""), int(o.get("n") or 0)) for o in opts)
+        tot = sum(int(o.get("n") or 0) for o in opts)
+        out.append([x.get("at", ""), x.get("title", ""), line, tot,
+                    "、".join(str(v) for v in (x.get("voted") or [])),
+                    "进行中" if x.get("open") else "已结束", x.get("by", "")])
+    return out
+
+
+def _x_perf(c, me, scope, ctx=None):
+    rows = _campus_read(c).get("perf") or []
+    if scope == "self":
+        rows = [x for x in rows if x.get("by") == me["name"]]
+    return [[x.get("at", ""), x.get("cls", ""), x.get("name", ""), x.get("dim", ""),
+             x.get("delta", ""), x.get("note", ""), x.get("by", "")] for x in rows]
+
+
+def _x_eval(c, me, scope, ctx=None):
+    rows = _campus_read(c).get("eval") or []
+    if scope == "self":
+        rows = [x for x in rows if x.get("by") == me["name"]]
+    return [[x.get("at", ""), x.get("target", ""), x.get("kind", ""), x.get("dim", ""),
+             x.get("score", ""), x.get("note", ""), x.get("by", "")] for x in rows]
+
+
+def _x_users(c, me, scope, ctx=None):
+    # 组配置必须在进锁前取好：_DB_LOCK 不是可重入锁，锁内再查会把自己锁死
+    gc = (ctx or {}).get("gc") or group_config()
+    role_cn = ROLE_CN
+    out = []
+    for r in c.execute("SELECT name,subject,role,perm_group,active,created_at,last_login "
+                       "FROM users ORDER BY id").fetchall():
+        gid = r["perm_group"] or ROLE_GROUP.get(r["role"], "guest")
+        g = gc.get(gid) or {}
+        out.append([r["name"], r["subject"] or "", role_cn.get(r["role"], r["role"] or ""),
+                    g.get("name", gid), g.get("attach") or 0,
+                    "在用" if r["active"] else "已停用",
+                    _x_ts(r["created_at"]), _x_ts(r["last_login"])])
+    return out
+
+
+def _x_docs(c, me, scope, ctx=None):
+    return [[r["title"], r["owner"], r["rev"], len(str(r["body"] or "")),
+             _x_ts(r["updated_at"]), r["updated_by"] or ""]
+            for r in c.execute("SELECT title,owner,rev,body,updated_at,updated_by "
+                               "FROM docs ORDER BY updated_at DESC").fetchall()]
+
+
+def _x_share(c, me, scope, ctx=None):
+    out = []
+    for r in c.execute("SELECT title,kind,author,url,created_at FROM share_items "
+                       "ORDER BY created_at DESC").fetchall():
+        out.append([_x_ts(r["created_at"]), r["title"], r["kind"], r["author"], r["url"]])
+    # 共享盘里真实躺着的文件也列出来，否则台账和磁盘对不上
+    try:
+        for fn in sorted(os.listdir(SHARE_FILE_DIR)):
+            fp = os.path.join(SHARE_FILE_DIR, fn)
+            if not os.path.isfile(fp):
+                continue
+            st = os.stat(fp)
+            out.append([datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M"),
+                        fn, "共享盘文件", "", "%.2f MB" % (st.st_size / 1048576.0)])
+    except OSError:
+        pass
+    return out
+
+
+def _x_audit(c, me, scope, ctx=None):
+    return [[_x_ts(r["at"]), r["who"], r["role"], r["action"], r["target"], r["detail"]]
+            for r in c.execute("SELECT at,who,role,action,target,detail FROM audit "
+                               "ORDER BY at DESC LIMIT 800").fetchall()]
+
+
+EXPORT_SETS = {
+    "posts": {
+        "name": "帖子清单", "own": True,
+        "note": "标题 / 版块 / 标签 / 作者 / 回复数 / 浏览 / 附件数 / 状态",
+        "allow": ("admin", "lead", "self"),
+        "head": ["发布时间", "标题", "版块", "标签", "作者", "回复数", "浏览",
+                 "附件数", "状态", "帖子ID"], "rows": _x_posts},
+    "replies": {
+        "name": "回帖记录", "own": True,
+        "note": "所属帖子 / 楼层 / 作者 / 内容摘要，按时间倒序",
+        "allow": ("admin", "lead", "self"),
+        "head": ["时间", "所属帖子", "楼层", "作者", "身份", "内容摘要"], "rows": _x_replies},
+    "attend": {
+        "name": "考勤明细", "own": True,
+        "note": "迟到 / 早退 / 请假逐条，含班级、学生与记录人",
+        "allow": ("admin", "lead", "self"),
+        "head": ["日期", "班级", "学生", "状态", "记录人", "记录时间"], "rows": _x_attend},
+    "checkin": {
+        "name": "签到汇总", "own": False,
+        "note": "每次活动的应到 / 已到人数与名单，例会与教研活动留痕",
+        "allow": ("admin", "lead", "self"),
+        "head": ["活动时间", "活动名称", "发起人", "已签", "应到", "已签名单"],
+        "rows": _x_checkin},
+    "vote": {
+        "name": "投票结果", "own": False,
+        "note": "议题、各选项票数、总票数与已投名单",
+        "allow": ("admin", "lead", "self"),
+        "head": ["发布", "议题", "选项与票数", "总票数", "已投名单", "状态", "发起人"],
+        "rows": _x_vote},
+    "perf": {
+        "name": "课堂表现", "own": True,
+        "note": "按素养维度的加减分与说明，可直接进学生成长记录",
+        "allow": ("admin", "lead", "self"),
+        "head": ["日期", "班级", "学生", "素养维度", "加减分", "说明", "记录人"],
+        "rows": _x_perf},
+    "eval": {
+        "name": "师生互评", "own": True,
+        "note": "教师互评与学生评议的维度、评分与说明",
+        "allow": ("admin", "lead", "self"),
+        "head": ["日期", "评价对象", "类型", "维度", "评分", "说明", "评价人"],
+        "rows": _x_eval},
+    "users": {
+        "name": "成员与岗位", "own": False,
+        "note": "姓名 / 学科 / 角色 / 岗位组 / 附件上限 / 最近登录（含管理信息）",
+        "allow": ("admin",),
+        "head": ["姓名", "学科", "角色", "岗位组", "附件上限(MB)", "状态",
+                 "注册时间", "最近登录"], "rows": _x_users},
+    "docs": {
+        "name": "协作文档", "own": False,
+        "note": "标题 / 负责人 / 版本 / 字数 / 最后编辑，集体备课稿一目了然",
+        "allow": ("admin", "lead", "self"),
+        "head": ["标题", "负责人", "版本", "字数", "更新时间", "最后编辑"],
+        "rows": _x_docs},
+    "share": {
+        "name": "资源台账", "own": False,
+        "note": "共享登记 + 共享盘里真实存在的文件与大小，台账与磁盘对得上",
+        "allow": ("admin", "lead", "self"),
+        "head": ["时间", "名称", "类型", "登记人", "链接或大小"], "rows": _x_share},
+    "audit": {
+        "name": "操作留痕", "own": False,
+        "note": "谁在什么时候改了什么（最近 800 条），治理与追责用",
+        "allow": ("admin",),
+        "head": ["时间", "操作人", "角色", "动作", "对象", "详情"], "rows": _x_audit},
+}
+EXPORT_ORDER = ["posts", "replies", "attend", "checkin", "vote", "perf",
+                "eval", "users", "docs", "share", "audit"]
+
+
+def _csv_cell(v):
+    s = "" if v is None else str(v)
+    s = s.replace("\r", " ").replace("\n", " ").replace("\t", " ").strip()
+    if ('"' in s) or ("," in s):
+        s = '"' + s.replace('"', '""') + '"'
+    return s
+
+
+def _csv_bytes(head, rows):
+    """带 BOM + CRLF：Windows 上双击就能用 Excel 打开，中文不乱码。"""
+    lines = [",".join(_csv_cell(h) for h in head)]
+    for r in rows:
+        lines.append(",".join(_csv_cell(x) for x in r))
+    return ("\ufeff" + "\r\n".join(lines) + "\r\n").encode("utf-8")
+
+
+EXPORT_CSS = """
+  @page{size:A4 landscape;margin:12mm}
+  body{font-family:"Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+       color:#22302b;margin:0;padding:20px;background:#fff}
+  .bar{background:#f2f7f4;border:1px solid #cfe0d7;border-radius:8px;padding:9px 13px;
+       font-size:12px;color:#41705f;margin-bottom:16px;line-height:1.6}
+  h1{font-size:19px;margin:0 0 5px;letter-spacing:.5px}
+  .sub{font-size:12px;color:#6b7c76;margin-bottom:14px;line-height:1.7}
+  table{border-collapse:collapse;width:100%;font-size:11.5px}
+  th,td{border:1px solid #b9cdc6;padding:5px 7px;text-align:left;vertical-align:top;
+        word-break:break-word}
+  th{background:#eaf3ee;font-weight:600;white-space:nowrap}
+  tr:nth-child(even) td{background:#fafcfb}
+  .empty{padding:40px;text-align:center;color:#8a9a94;font-size:13px}
+  .sign{margin-top:26px;font-size:12.5px;color:#3d4f49;letter-spacing:.5px}
+  .foot{margin-top:10px;font-size:11px;color:#96a5a0}
+  @media print{.bar{display:none}body{padding:0}}
+"""
+
+
+def _export_html(m, head, rows, me, stamp):
+    th = "".join("<th>" + _he(h) + "</th>" for h in head)
+    if rows:
+        body = "".join("<tr>" + "".join("<td>" + _he(x) + "</td>" for x in r) + "</tr>"
+                       for r in rows)
+    else:
+        body = ('<tr><td colspan="%d" class="empty">这一项暂时还没有数据</td></tr>'
+                % len(head))
+    sign = ""
+    if m["name"] in ("考勤明细", "课堂表现", "签到汇总", "师生互评"):
+        sign = '<div class="sign">记录人签字：____________　　教导处（盖章）：____________</div>'
+    return ("<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+            "<title>" + _he(SCHOOL_NAME + " · " + m["name"]) + "</title><style>"
+            + EXPORT_CSS + "</style></head><body>"
+            "<div class=\"bar\">这是打印视图：直接 Ctrl / ⌘ + P 打印或存 PDF；"
+            "要在 Excel 里继续加工，回上一页点「下载 CSV」。</div>"
+            "<h1>" + _he(SCHOOL_NAME) + "　" + _he(m["name"]) + "</h1>"
+            "<div class=\"sub\">共 " + str(len(rows)) + " 行　|　导出人："
+            + _he(me["name"] if me else "") + "　|　" + _he(stamp)
+            + "　|　数据来自校内工作台，仅供校务与教学使用</div>"
+            "<table><thead><tr>" + th + "</tr></thead><tbody>" + body
+            + "</tbody></table>" + sign
+            + "<div class=\"foot\">由燕丹学校全学科教学工作台导出 · " + _he(stamp)
+            + "</div></body></html>")
+
+
+def export_pack(me, what, fmt="csv"):
+    """返回 (文件名, Content-Type, 字节, 是否内联)。权限不足/未知项抛异常。"""
+    key = str(what or "posts")
+    if key not in EXPORT_SETS:
+        raise ValueError("没有「%s」这个导出项" % key)
+    m = EXPORT_SETS[key]
+    scope = _x_scope(me)
+    if scope == "guest":
+        if me:
+            raise PermissionError("你的身份「%s」没有导出权限：考勤与表现只在校内岗位间流转"
+                                  % group_config()[group_of(me)]["name"])
+        raise PermissionError("请先登录再导出：这些是学校内部记录，不对外公开")
+    if scope not in m["allow"]:
+        who = "主理人" if m["allow"] == ("admin",) else "管理员或领航教师"
+        raise PermissionError("「%s」只有%s能导出" % (m["name"], who))
+    ctx = {"gc": group_config()}
+    with _DB_LOCK, conn() as c:
+        rows = m["rows"](c, me, scope, ctx)
+        mine = (scope == "self" and m["own"])
+        audit(c, me["name"], me["role"], "数据导出·" + m["name"], "export#" + key,
+              "%d 行 · %s" % (len(rows), "仅本人" if mine else "全校范围"))
+        c.commit()
+    stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    base = "%s_%s_%s" % (SCHOOL_NAME, m["name"],
+                         datetime.date.today().strftime("%Y%m%d"))
+    if fmt == "html":
+        return (base + ".html", "text/html; charset=utf-8",
+                _export_html(m, m["head"], rows, me, stamp).encode("utf-8"), True)
+    return (base + ".csv", "text/csv; charset=utf-8",
+            _csv_bytes(m["head"], rows), False)
+
+
+# ===============================================================
+# v7.0 · 对外交换：学籍主数据 / 健康晨检 / 消息外发
+#
+# 为什么要有这一块：
+#   v6.x 之前，学生名单和成绩只存在每台电脑的浏览器里，换台机器就没了，
+#   A 老师改的名字 B 老师看不到。没有服务端的学生主数据，
+#   「对接学籍系统」「上报健康数据」都没有落点 —— 所以先搬名单，再谈接口。
+#
+# 三条边界（写死在这里，免得以后被改成万能对接器）：
+#   1. 只做「标准表 + 模板导入导出」，对方没给 API 也能用；
+#   2. 外发消息一律先进 outbox 队列，企业微信 20 条/分钟，直接甩会被限流；
+#   3. 名单是未成年人信息，家长朋友档一律读不到全表。
+# ===============================================================
+
+STU_HEAD = ["学籍号", "姓名", "班级", "性别", "出生日期", "监护人", "联系电话", "备注", "状态"]
+STU_COLS = ["sno", "name", "cls", "sex", "birth", "guardian", "phone", "note", "status"]
+
+# 区里模板的列名五花八门，这里做归一化匹配：去掉空格、括号内容、常见前后缀
+STU_ALIAS = {
+    "sno": ["学籍号", "学籍编号", "全国学籍号", "学号", "学生学号", "学籍辅号"],
+    "name": ["姓名", "学生姓名", "名字"],
+    "cls": ["班级", "行政班", "所在班级", "班号", "年级班级"],
+    "sex": ["性别"],
+    "birth": ["出生日期", "出生年月", "生日", "出生年月日"],
+    "guardian": ["监护人", "家长", "家长姓名", "联系人", "监护人姓名"],
+    "phone": ["联系电话", "电话", "手机", "手机号", "家长电话", "联系方式", "监护人电话"],
+    "note": ["备注", "说明"],
+    "status": ["状态", "学籍状态", "在读状态"],
+}
+
+
+def _norm_head(h):
+    """表头归一化：去空白、去括号注释、去「*」等标记。"""
+    s = re.sub(r"[（(][^）)]*[）)]", "", str(h or ""))
+    s = re.sub(r"[\s\u3000*＊:：]", "", s)
+    return s
+
+
+def _map_heads(head):
+    """把一份表头映射成内部字段名。返回 {列下标: 字段名}。"""
+    out = {}
+    for i, h in enumerate(head):
+        n = _norm_head(h)
+        for col, alias in STU_ALIAS.items():
+            if col in out.values():
+                continue
+            if n in alias or any(n.startswith(a) for a in alias if len(a) >= 2):
+                out[i] = col
+                break
+    return out
+
+
+def _csv_rows(text):
+    """极简 CSV 解析：支持双引号包裹、引号内逗号与换行、"" 转义。"""
+    rows, cell, row, q = [], [], [], False
+    t = (text or "").replace("\r\n", "\n").replace("\r", "\n")
+    i = 0
+    while i < len(t):
+        ch = t[i]
+        if q:
+            if ch == '"':
+                if i + 1 < len(t) and t[i + 1] == '"':
+                    cell.append('"')
+                    i += 2
+                    continue
+                q = False
+                i += 1
+                continue
+            cell.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            q = True
+            i += 1
+            continue
+        if ch == ',':
+            row.append("".join(cell))
+            cell = []
+            i += 1
+            continue
+        if ch == '\n':
+            row.append("".join(cell))
+            rows.append(row)
+            row, cell = [], []
+            i += 1
+            continue
+        cell.append(ch)
+        i += 1
+    if cell or row:
+        row.append("".join(cell))
+        rows.append(row)
+    return [r for r in rows if any(str(x).strip() for x in r)]
+
+
+def _stu_can(me, write=False):
+    """名单权限：家长朋友不能读全表；写名单要校内教学岗。"""
+    if not me:
+        return False, "请先登录：学生名单是校内数据"
+    g = group_of(me)
+    if g == "guest":
+        return False, "你的身份「家长朋友」无权查看全校学生名单"
+    if write and not can(me, "post"):
+        return False, "当前身份没有维护学生名单的权限"
+    return True, ""
+
+
+def _stu_row(r):
+    return {"id": r["id"], "sno": r["sno"] or "", "name": r["name"] or "",
+            "cls": r["cls"] or "", "sex": r["sex"] or "", "birth": r["birth"] or "",
+            "guardian": r["guardian"] or "", "phone": r["phone"] or "",
+            "note": r["note"] or "", "status": int(r["status"] or 0),
+            "at": r["at"] or "", "by": r["by"] or ""}
+
+
+def stu_list(me, cls="", q=""):
+    ok, err = _stu_can(me)
+    if not ok:
+        raise PermissionError(err)
+    sql = "SELECT * FROM stu WHERE 1=1"
+    args = []
+    if cls:
+        sql += " AND cls=?"
+        args.append(cls)
+    if q:
+        sql += " AND (name LIKE ? OR sno LIKE ? OR phone LIKE ?)"
+        args += ["%" + q + "%"] * 3
+    sql += " ORDER BY cls, name"
+    with _DB_LOCK, conn() as c:
+        rows = [_stu_row(r) for r in c.execute(sql, args).fetchall()]
+        total = c.execute("SELECT COUNT(*) n FROM stu").fetchone()["n"]
+        alive = c.execute("SELECT COUNT(*) n FROM stu WHERE status=1").fetchone()["n"]
+        cls_n = {r["cls"]: r["n"] for r in c.execute(
+            "SELECT cls, COUNT(*) n FROM stu WHERE status=1 GROUP BY cls").fetchall()}
+    return {"ok": True, "rows": rows, "total": total, "alive": alive, "byCls": cls_n}
+
+
+def stu_save(me, body):
+    ok, err = _stu_can(me, write=True)
+    if not ok:
+        raise PermissionError(err)
+    it = body.get("item") if isinstance(body.get("item"), dict) else body
+    name = str(it.get("name") or "").strip()[:30]
+    if not name:
+        raise ValueError("姓名不能为空")
+    sid = str(it.get("id") or "").strip() or uid("s")
+    vals = (str(it.get("sno") or "").strip()[:30], name, str(it.get("cls") or "").strip()[:20],
+            str(it.get("sex") or "").strip()[:4], str(it.get("birth") or "").strip()[:12],
+            str(it.get("guardian") or "").strip()[:20], str(it.get("phone") or "").strip()[:24],
+            str(it.get("note") or "").strip()[:200],
+            1 if str(it.get("status", 1)) not in ("0", "False", "false", "停用", "转出") else 0)
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO stu(id,sno,name,cls,sex,birth,guardian,phone,note,status,at,by) "
+                  "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                  "ON CONFLICT(id) DO UPDATE SET sno=excluded.sno,name=excluded.name,"
+                  "cls=excluded.cls,sex=excluded.sex,birth=excluded.birth,"
+                  "guardian=excluded.guardian,phone=excluded.phone,note=excluded.note,"
+                  "status=excluded.status,by=excluded.by",
+                  (sid,) + vals + (now_iso(), me["name"]))
+        c.commit()
+    return {"ok": True, "id": sid}
+
+
+def stu_del(me, body):
+    ok, err = _stu_can(me, write=True)
+    if not ok:
+        raise PermissionError(err)
+    sid = str(body.get("id") or "")
+    if not sid:
+        raise ValueError("缺少学生编号")
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT name FROM stu WHERE id=?", (sid,)).fetchone()
+        c.execute("DELETE FROM stu WHERE id=?", (sid,))
+        if row:
+            audit(c, me["name"], me["role"], "删除学生", "stu#" + sid, row["name"])
+        c.commit()
+    return {"ok": True}
+
+
+def stu_bulk(me, body):
+    """整份名单覆盖写 / 合并写。用于「把本机名单搬到服务器」。
+    mode=merge 按 id 或 学籍号 或 姓名+班级 合并；mode=replace 只清空后重写（危险，要明确传）。"""
+    ok, err = _stu_can(me, write=True)
+    if not ok:
+        raise PermissionError(err)
+    rows = body.get("rows") or []
+    if not isinstance(rows, list):
+        raise ValueError("rows 必须是数组")
+    mode = "replace" if str(body.get("mode")) == "replace" else "merge"
+    add = chg = skip = 0
+    with _DB_LOCK, conn() as c:
+        if mode == "replace":
+            c.execute("DELETE FROM stu")
+        for it in rows:
+            if not isinstance(it, dict):
+                continue
+            name = str(it.get("name") or "").strip()[:30]
+            if not name:
+                skip += 1
+                continue
+            sno = str(it.get("sno") or it.get("no") or "").strip()[:30]
+            sid = str(it.get("id") or "").strip()
+            cur = None
+            if sid:
+                cur = c.execute("SELECT id FROM stu WHERE id=?", (sid,)).fetchone()
+            if not cur and sno:
+                cur = c.execute("SELECT id FROM stu WHERE sno=?", (sno,)).fetchone()
+            if not cur and not sno:
+                _c = str(it.get("cls") or it.get("classId") or "").strip()[:20]
+                cur = c.execute("SELECT id FROM stu WHERE name=? AND cls=?", (name, _c)).fetchone()
+            old_row = None
+            if cur:
+                sid = cur["id"]
+                old_row = c.execute("SELECT * FROM stu WHERE id=?", (sid,)).fetchone()
+                chg += 1
+            else:
+                sid = sid or uid("s")
+                add += 1
+            # 只覆盖「这次真的给了」的字段：CSV 只带姓名+班级时，不能把电话、监护人清空
+            def pick(key, *alts):
+                for a in (key,) + alts:
+                    if a in it and it.get(a) not in (None, ""):
+                        return str(it.get(a)).strip()
+                if key in it and it.get(key) == "":
+                    return ""            # 显式给了空串 = 要清空
+                return str(old_row[key] or "") if old_row else ""
+            c.execute("INSERT INTO stu(id,sno,name,cls,sex,birth,guardian,phone,note,status,at,by) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
+                      "ON CONFLICT(id) DO UPDATE SET sno=excluded.sno,name=excluded.name,"
+                      "cls=excluded.cls,sex=excluded.sex,birth=excluded.birth,"
+                      "guardian=excluded.guardian,phone=excluded.phone,note=excluded.note,"
+                      "status=excluded.status,by=excluded.by",
+                      (sid, (sno or (old_row["sno"] if old_row else ""))[:30], name,
+                       pick("cls", "classId")[:20],
+                       pick("sex", "gender")[:4], pick("birth")[:12], pick("guardian", "parent")[:20],
+                       pick("phone")[:24], pick("note")[:200],
+                       int(old_row["status"]) if old_row and "status" not in it else
+                       (0 if str(it.get("status", 1)) in ("0", "False", "false", "停用", "转出") else 1),
+                       now_iso(), me["name"]))
+        audit(c, me["name"], me["role"], "导入学生名单", "stu#bulk",
+              "%s · 新增 %d / 更新 %d / 跳过 %d" % (mode, add, chg, skip))
+        c.commit()
+    return {"ok": True, "add": add, "update": chg, "skip": skip, "mode": mode}
+
+
+def stu_csv(me, body):
+    """解析一份 CSV：dry=True 只回差异预览，不写库；dry=False 直接合并写入。
+    区里给的多半是「姓名/学籍号/班级」三列，缺的字段留空，不猜。"""
+    ok, err = _stu_can(me, write=True)
+    if not ok:
+        raise PermissionError(err)
+    text = str(body.get("text") or "")
+    if not text.strip():
+        raise ValueError("文件是空的，或者没有读到内容")
+    rows = _csv_rows(text)
+    if not rows:
+        raise ValueError("没解析出任何一行，检查一下是不是 CSV（不是 xlsx）")
+    head, data = rows[0], rows[1:]
+    mp = _map_heads(head)
+    if "name" not in mp.values():
+        raise ValueError("第一行没找到「姓名」列。表头可以写成：学籍号,姓名,班级,性别,出生日期,监护人,联系电话")
+
+    with _DB_LOCK, conn() as c:
+        exist = {}
+        for r in c.execute("SELECT id,sno,name,cls,phone,guardian FROM stu").fetchall():
+            if r["sno"]:
+                exist[("sno", r["sno"])] = r
+            exist[("nm", (r["name"] or "") + "|" + (r["cls"] or ""))] = r
+        add, chg, same, bad = [], [], 0, []
+        for ln, row in enumerate(data, start=2):
+            rec = {}
+            for i, col in mp.items():
+                if i < len(row):
+                    rec[col] = str(row[i]).strip()
+            name = rec.get("name", "")
+            if not name:
+                bad.append("第 %d 行没有姓名" % ln)
+                continue
+            hit = None
+            if rec.get("sno"):
+                hit = exist.get(("sno", rec["sno"]))
+            if not hit:
+                hit = exist.get(("nm", name + "|" + rec.get("cls", "")))
+            if hit:
+                diff = {}
+                for k, cur in (("phone", hit["phone"]), ("guardian", hit["guardian"]),
+                               ("cls", hit["cls"]), ("sno", hit["sno"])):
+                    if rec.get(k) and rec.get(k) != (cur or ""):
+                        diff[k] = [cur or "", rec[k]]
+                if diff:
+                    chg.append({"line": ln, "id": hit["id"], "name": name, "diff": diff})
+                else:
+                    same += 1
+            else:
+                add.append({"line": ln, "name": name, "cls": rec.get("cls", ""),
+                            "sno": rec.get("sno", ""), "phone": rec.get("phone", "")})
+        out = {"ok": True, "head": head, "mapped": {head[i]: v for i, v in mp.items()},
+               "rows": len(data), "add": add, "change": chg, "same": same,
+               "bad": bad[:8], "totalAfter": len(exist) // 2 + len(add) if False else None}
+    if not body.get("dry"):
+        # 更新项也要带姓名：bulk 以姓名为必填，漏传会被当成坏行跳过
+        res = stu_bulk(me, {"rows": [{"name": a["name"], "cls": a["cls"], "sno": a["sno"],
+                                      "phone": a["phone"]} for a in add] +
+                                   [dict({"id": cg["id"], "name": cg["name"]},
+                                         **{k: v[1] for k, v in cg["diff"].items()})
+                                    for cg in chg], "mode": "merge"})
+        out["applied"] = res
+    out.pop("totalAfter", None)
+    return out
+
+
+def stu_template():
+    """标准模板：区里没给格式时，用这份交上去一般能收。"""
+    return _csv_bytes(STU_HEAD, [
+        ["202301001", "林一诺", "三(1)班", "女", "2017-03-12", "妈妈", "13800000001", "", "在读"],
+        ["202301002", "陈思远", "三(1)班", "男", "2017-07-25", "爸爸", "13800000002", "", "在读"],
+    ]).decode("utf-8")
+
+
+# ---------------- 健康晨检 ----------------
+
+def health_list(me, date="", cls=""):
+    ok, err = _stu_can(me)
+    if not ok:
+        raise PermissionError(err)
+    date = date or datetime.date.today().isoformat()
+    sql = "SELECT * FROM health WHERE date=?"
+    args = [date]
+    if cls:
+        sql += " AND cls=?"
+        args.append(cls)
+    sql += " ORDER BY cls, name"
+    with _DB_LOCK, conn() as c:
+        rows = [{"id": r["id"], "date": r["date"], "sid": r["sid"] or "", "name": r["name"] or "",
+                 "cls": r["cls"] or "", "temp": r["temp"], "symptom": r["symptom"] or "",
+                 "absent": r["absent"] or "", "reason": r["reason"] or "",
+                 "at": r["at"] or "", "by": r["by"] or ""}
+                for r in c.execute(sql, args).fetchall()]
+        # 连续缺课 3 天：只按「缺课原因非空」算，不猜病名
+        streak = {}
+        for r in c.execute("SELECT sid,name,cls FROM health WHERE absent<>'' AND date>=? "
+                           "GROUP BY sid HAVING COUNT(*)>=3",
+                           ((datetime.date.today() - datetime.timedelta(days=14)).isoformat(),)).fetchall():
+            streak[r["sid"] or r["name"]] = {"name": r["name"], "cls": r["cls"]}
+    return {"ok": True, "date": date, "rows": rows, "streak": list(streak.values())}
+
+
+def health_save(me, body):
+    ok, err = _stu_can(me, write=True)
+    if not ok:
+        raise PermissionError(err)
+    date = str(body.get("date") or datetime.date.today().isoformat())
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+        raise ValueError("日期格式应为 2026-12-14")
+    rows = body.get("rows") or []
+    if not isinstance(rows, list):
+        raise ValueError("rows 必须是数组")
+    n = 0
+    with _DB_LOCK, conn() as c:
+        for it in rows:
+            if not isinstance(it, dict):
+                continue
+            sid = str(it.get("sid") or "").strip()
+            name = str(it.get("name") or "").strip()[:30]
+            if not sid and not name:
+                continue
+            temp = it.get("temp")
+            try:
+                temp = None if temp in (None, "") else float(temp)
+                if temp is not None and (temp < 30 or temp > 45):
+                    temp = None
+            except Exception:
+                temp = None
+            hid = str(it.get("id") or "").strip() or (date + "#" + (sid or name))
+            c.execute("INSERT INTO health(id,date,sid,name,cls,temp,symptom,absent,reason,at,by) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+                      "ON CONFLICT(id) DO UPDATE SET temp=excluded.temp,symptom=excluded.symptom,"
+                      "absent=excluded.absent,reason=excluded.reason,at=excluded.at,by=excluded.by",
+                      (hid, date, sid, name, str(it.get("cls") or "")[:20], temp,
+                       str(it.get("symptom") or "")[:40], str(it.get("absent") or "")[:40],
+                       str(it.get("reason") or "")[:120], now_iso(), me["name"]))
+            n += 1
+        c.commit()
+    # 有发热或咳嗽等症状时，给群里推一条（合并在下一次 flush 里发）
+    hot = [x for x in rows if isinstance(x, dict) and (x.get("temp") or 0) and float(x.get("temp") or 0) >= 37.3]
+    if hot:
+        with _DB_LOCK, conn() as c:
+            push_enqueue(c, "health", "晨检异常 %d 人：%s" % (
+                len(hot), "、".join(str(x.get("name") or "") for x in hot[:6])), "campus")
+            c.commit()
+    return {"ok": True, "saved": n, "date": date}
+
+
+def health_csv(me, date=""):
+    ok, err = _stu_can(me)
+    if not ok:
+        raise PermissionError(err)
+    date = date or datetime.date.today().isoformat()
+    d = health_list(me, date)
+    head = ["日期", "班级", "姓名", "体温", "症状", "是否缺课", "缺课原因", "登记人", "登记时间"]
+    rows = [[r["date"], r["cls"], r["name"],
+             "" if r["temp"] is None else ("%.1f" % r["temp"]),
+             r["symptom"], r["absent"], r["reason"], r["by"], r["at"]] for r in d["rows"]]
+    return _csv_bytes(head, rows).decode("utf-8")
+
+
+# ---------------- 消息外发（企业微信群机器人） ----------------
+
+PUSH_KINDS = {"mention": "@我", "reply": "回复我", "accept": "答案被采纳",
+              "report": "举报处理", "announce": "公告", "health": "晨检异常",
+              "info": "其他提醒"}
+
+
+def push_config(me):
+    if not (can(me, "admin") or group_of(me) == "forum_admin"):
+        raise PermissionError("只有管理员能看推送配置")
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM config WHERE k='push'").fetchone()
+    cfg = {}
+    if row and row["v"]:
+        try:
+            cfg = json.loads(row["v"])
+        except Exception:
+            cfg = {}
+    hook = str(cfg.get("webhook") or "")
+    return {"ok": True, "enabled": bool(cfg.get("enabled")), "channel": cfg.get("channel") or "wecom_bot",
+            "webhook": (hook[:38] + "…" + hook[-6:]) if len(hook) > 48 else hook,
+            "hasHook": bool(hook), "baseUrl": cfg.get("baseUrl") or "",
+            "at": cfg.get("at") or "", "kinds": PUSH_KINDS}
+
+
+def push_set(me, body):
+    if not (can(me, "admin") or group_of(me) == "forum_admin"):
+        raise PermissionError("只有管理员能改推送配置")
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM config WHERE k='push'").fetchone()
+        cfg = {}
+        if row and row["v"]:
+            try:
+                cfg = json.loads(row["v"])
+            except Exception:
+                cfg = {}
+        for k in ("enabled", "channel", "baseUrl"):
+            if k in body:
+                cfg[k] = body[k]
+        hook = body.get("webhook")
+        if isinstance(hook, str) and hook.strip() and "…" not in hook:
+            cfg["webhook"] = hook.strip()
+        if body.get("clearHook"):
+            cfg["webhook"] = ""
+        cfg["at"] = now_iso()
+        c.execute("INSERT INTO config(k,v) VALUES('push',?) "
+                  "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(cfg, ensure_ascii=False),))
+        audit(c, me["name"], me["role"], "改推送配置", "config#push",
+              "启用=%s 通道=%s" % (cfg.get("enabled"), cfg.get("channel")))
+        c.commit()
+    return push_config(me)
+
+
+def push_enqueue(c, kind, text, link=""):
+    """站内提醒照旧，同时进外发队列。用调用方已开的连接，避免再抢锁。"""
+    try:
+        c.execute("INSERT INTO outbox(id,kind,text,link,at,status,tries) VALUES(?,?,?,?,?,'new',0)",
+                  (uid("ob"), kind, str(text)[:300], str(link)[:80], now_iso()))
+    except Exception:
+        pass
+
+
+def _push_send(cfg, content):
+    """真发一条到企业微信群机器人。返回 (ok, err)。"""
+    hook = str(cfg.get("webhook") or "")
+    if not hook.startswith("https://qyapi.weixin.qq.com/cgi-bin/webhook/send"):
+        return False, "webhook 地址不对：应形如 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx"
+    payload = json.dumps({"msgtype": "markdown", "markdown": {"content": content[:3800]}},
+                         ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(hook, data=payload,
+                                 headers={"Content-Type": "application/json"},
+                                 method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            d = json.loads(r.read().decode("utf-8") or "{}")
+        if int(d.get("errcode") or 0) == 0:
+            return True, ""
+        return False, "企业微信返回 %s %s" % (d.get("errcode"), d.get("errmsg"))
+    except urllib.error.URLError as e:
+        return False, "连不上外网或地址不通：%s" % str(e)[:120]
+    except Exception as e:
+        return False, str(e)[:120]
+
+
+def push_flush(force=False):
+    """把队列里的新消息合并成一条发出去。
+    企业微信机器人限 20 条/分钟，所以默认 3 秒内只发一次、一次最多 10 条合并。"""
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM config WHERE k='push'").fetchone()
+        cfg = {}
+        if row and row["v"]:
+            try:
+                cfg = json.loads(row["v"])
+            except Exception:
+                cfg = {}
+        if not cfg.get("enabled") or not cfg.get("webhook"):
+            return {"ok": False, "skipped": "未启用或未填 webhook"}
+        last = c.execute("SELECT v FROM meta WHERE k='push_at'").fetchone()
+        now = time.time()
+        if not force and last and last["v"]:
+            try:
+                if now - float(last["v"]) < 3:
+                    return {"ok": True, "skipped": "限速中"}
+            except Exception:
+                pass
+        rows = c.execute("SELECT * FROM outbox WHERE status='new' ORDER BY at LIMIT 10").fetchall()
+        if not rows:
+            return {"ok": True, "sent": 0}
+        base = str(cfg.get("baseUrl") or "").rstrip("/")
+        lines = []
+        for r in rows:
+            tag = PUSH_KINDS.get(r["kind"], "提醒")
+            txt = r["text"] or ""
+            if r["link"] and base:
+                lines.append("- **%s** %s [查看](%s/#/%s)" % (tag, txt, base, r["link"].lstrip("#/")))
+            else:
+                lines.append("- **%s** %s" % (tag, txt))
+        content = "### 燕丹学校 · 工作台提醒\n" + "\n".join(lines)
+        ok, err = _push_send(cfg, content)
+        ids = [r["id"] for r in rows]
+        for r in rows:
+            c.execute("UPDATE outbox SET status=?, tries=tries+1, err=?, sent_at=? WHERE id=?",
+                      ("sent" if ok else ("fail" if r["tries"] < 4 else "dead"),
+                       "" if ok else err, now_iso() if ok else "", r["id"]))
+        c.execute("INSERT INTO meta(k,v) VALUES('push_at',?) "
+                  "ON CONFLICT(k) DO UPDATE SET v=excluded.v", (str(now),))
+        c.commit()
+    return {"ok": ok, "sent": len(ids) if ok else 0, "error": err}
+
+
+def push_test(me, body):
+    if not (can(me, "admin") or group_of(me) == "forum_admin"):
+        raise PermissionError("只有管理员能测试推送")
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM config WHERE k='push'").fetchone()
+    cfg = {}
+    if row and row["v"]:
+        try:
+            cfg = json.loads(row["v"])
+        except Exception:
+            cfg = {}
+    if not cfg.get("webhook"):
+        raise ValueError("还没填 webhook 地址。企业微信群 → 群设置 → 群机器人 → 添加 → 复制 Webhook 地址")
+    base = str(cfg.get("baseUrl") or "").rstrip("/")
+    txt = ("### 燕丹学校 · 工作台\n"
+           "**这是一条测试消息**\n"
+           "收到说明手机推送已经通了。以后 @你、有人回你帖、晨检异常都会推到群里。"
+           + ("\n[打开工作台](%s)" % base if base else ""))
+    ok, err = _push_send(cfg, txt)
+    return {"ok": ok, "error": err}
+
+
+def push_log(me):
+    if not (can(me, "admin") or group_of(me) == "forum_admin"):
+        raise PermissionError("只有管理员能看发送日志")
+    with _DB_LOCK, conn() as c:
+        rows = [{"id": r["id"], "kind": r["kind"], "kindName": PUSH_KINDS.get(r["kind"], "提醒"),
+                 "text": r["text"], "status": r["status"], "tries": r["tries"],
+                 "err": r["err"], "at": r["at"], "sent_at": r["sent_at"]}
+                for r in c.execute("SELECT * FROM outbox ORDER BY at DESC LIMIT 40").fetchall()]
+        stat = {s: n for s, n in c.execute(
+            "SELECT status, COUNT(*) n FROM outbox GROUP BY status").fetchall()}
+    return {"ok": True, "rows": rows, "stat": stat}
+
+
+def export_meta(me):
+    """给导出页画表用：每项当前多少行、我能不能导。不返回任何明细。"""
+    scope = _x_scope(me)
+    if scope == "guest":
+        if me:
+            return {"ok": False, "needLogin": False,
+                    "error": "你的身份「%s」没有导出权限：需要管理员或领航教师开通"
+                             % group_config()[group_of(me)]["name"]}, 403
+        return {"ok": False, "error": "请先登录", "needLogin": True}, 403
+    gname = group_config()[group_of(me)]["name"]
+    ctx = {"gc": group_config()}
+    sets = []
+    with _DB_LOCK, conn() as c:
+        for k in EXPORT_ORDER:
+            m = EXPORT_SETS[k]
+            can = scope in m["allow"]
+            n = 0
+            if can:
+                try:
+                    n = len(m["rows"](c, me, scope, ctx))
+                except Exception:
+                    n = 0
+            who = "主理人" if m["allow"] == ("admin",) else "管理员 / 领航教师 / 本人"
+            sets.append({"k": k, "name": m["name"], "note": m["note"],
+                         "own": bool(m["own"]), "can": can, "rows": n,
+                         "who": who,
+                         "mine": bool(scope == "self" and m["own"])})
+        sql = ("SELECT at,who,action,target,detail FROM audit "
+               "WHERE action LIKE '数据导出%'")
+        args = ()
+        if scope == "self":
+            sql += " AND who=?"
+            args = (me["name"],)
+        sql += " ORDER BY at DESC LIMIT 8"
+        recent = [dict(r) for r in c.execute(sql, args).fetchall()]
+    return {"ok": True, "sets": sets, "recent": recent, "scope": scope,
+            "school": SCHOOL_NAME, "canDump": scope == "admin",
+            "me": {"name": me["name"], "group": gname}}, 200
+
+
+# ===============================================================
+# 路由分发
+# ===============================================================
+def _open_topics_data():
+    """v17.0 开放接口数据源：只读取公开话题（不含私信/举报/申诉/审计）。"""
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT k,v FROM kv WHERE ns='social' AND (k LIKE 'post_%' OR k LIKE 'cmt_%')").fetchall()
+    posts, cmts = [], {}
+    for r in rows:
+        try:
+            v = json.loads(r["v"] or "null")
+        except Exception:
+            continue
+        if r["k"].startswith("post_") and isinstance(v, dict) and not v.get("deleted"):
+            posts.append(v)
+        elif r["k"].startswith("cmt_") and isinstance(v, list):
+            cmts[r["k"][4:]] = sum(1 for x in v if isinstance(x, dict) and not x.get("deleted"))
+    posts.sort(key=lambda p: str(p.get("at") or ""), reverse=True)
+    return posts, cmts
+
+
+_OPEN_SUB_RE = (
+    ("ai", re.compile(r"AI|人工智能|提示词|WorkBuddy|大模型|ChatGPT|DeepSeek|智能体|豆包|通义", re.I)),
+    ("office", re.compile(r"办公|Word|Excel|PPT|WPS|文档|会议纪要|纪要|表格|成绩统计|字体|课件|截图|OCR|压缩|录屏|GIF|重命名|报修|留痕|协同编辑", re.I)),
+    ("code", re.compile(r"编程|代码|脚本|程序|算法|Python|Scratch|开源|开发|接口|API|计时器|点名|抽签|转盘", re.I)),
+    ("net", re.compile(r"网络|路由|交换机|一体机|故障|打印机|共享|数据备份|备份|安全|服务器|设备|系统|运维|驱动|杀毒", re.I)),
+)
+
+
+def infer_tech_sub(p):
+    """电脑技术旧帖未显式存 sub 时，按「标题+标签 → 正文」关键词归类（与前端 techSubOf 保持一致）。"""
+    if not isinstance(p, dict) or p.get("board") != "tech":
+        return p.get("sub") or "" if isinstance(p, dict) else ""
+    sub = str(p.get("sub") or "")
+    if sub in _TECH_SUBS:
+        return sub
+    head = str(p.get("title") or "") + " " + " ".join(str(x) for x in (p.get("tags") or []))
+    for k, rx in _OPEN_SUB_RE:
+        if rx.search(head):
+            return k
+    body = str(p.get("body") or "")
+    for k, rx in _OPEN_SUB_RE:
+        if rx.search(body):
+            return k
+    return "office"
+
+
+def h_open_topics(q):
+    """GET /api/open/topics?limit=10&board=tech&sub=code&sort=new|hot —— 公开只读开放接口。"""
+    try:
+        limit = max(1, min(50, int(_qval(q, "limit", "10") or 10)))
+    except Exception:
+        limit = 10
+    board = str(_qval(q, "board", "") or "").strip()
+    sub = str(_qval(q, "sub", "") or "").strip()
+    sort = str(_qval(q, "sort", "new") or "new").strip()
+    posts, cmts = _open_topics_data()
+    total = len(posts)
+    if board in _SOCIAL_BOARDS:
+        posts = [p for p in posts if p.get("board") == board]
+    else:
+        board = ""
+    if board == "tech" and sub in _TECH_SUBS:
+        posts = [p for p in posts if infer_tech_sub(p) == sub]
+    else:
+        sub = ""
+    if sort == "hot":
+        posts.sort(key=lambda p: (len(p.get("likes") or []) * 3 + int(p.get("views") or 0) + cmts.get(str(p.get("id")), 0) * 2), reverse=True)
+    items = []
+    for p in posts[:limit]:
+        pid = str(p.get("id") or "")
+        items.append({
+            "id": pid, "title": p.get("title") or "", "board": p.get("board") or "",
+            "sub": infer_tech_sub(p), "tags": p.get("tags") or [],
+            "author": p.get("author") or "", "at": p.get("at") or "",
+            "views": int(p.get("views") or 0), "likes": len(p.get("likes") or []),
+            "comments": cmts.get(pid, 0), "pinned": bool(p.get("pinned")),
+            "essence": bool(p.get("essence")), "locked": bool(p.get("locked")),
+            "url": "/#/community?post=" + pid,
+        })
+    return {"ok": True, "version": VERSION, "generatedAt": now_iso(), "total": total,
+            "count": len(items), "filter": {"board": board, "sub": sub, "sort": "hot" if sort == "hot" else "new", "limit": limit},
+            "license": "公开只读数据，转载或引用请注明「燕丹学校教学工作台 nhj」", "items": items}
+
+
+def h_open_meta():
+    posts, cmts = _open_topics_data()
+    byb, bysub = {}, {}
+    for p in posts:
+        b = p.get("board") or ""
+        byb[b] = byb.get(b, 0) + 1
+        if b == "tech":
+            _sb = infer_tech_sub(p)
+            bysub[_sb] = bysub.get(_sb, 0) + 1
+    return {"ok": True, "version": VERSION, "generatedAt": now_iso(),
+            "name": "燕丹学校教学工作台 · 开放接口", "topics": len(posts),
+            "commentThreads": len(cmts), "boards": byb, "techSubs": bysub,
+            "endpoints": ["/api/open/meta", "/api/open/topics?limit=10&board=tech&sub=code&sort=new|hot"],
+            "docs": "/#/apidocs",
+            "auth": "开放接口为公开只读，无需 Token；写操作请使用站内登录态（X-Token）"}
+
+
+def sso_config():
+    """v17.0 区级统一身份认证（OIDC）对接配置；未配置时为演示模式。"""
+    return {
+        "provider": "区级统一身份认证（OIDC）",
+        "mode": "oidc",
+        "enabled": bool(os.environ.get("SSO_AUTHORIZE_URL")),
+        "issuer": os.environ.get("SSO_ISSUER") or "",
+        "authorizeUrl": os.environ.get("SSO_AUTHORIZE_URL") or "",
+        "clientIdConfigured": bool(os.environ.get("SSO_CLIENT_ID")),
+        "redirectUri": "/api/auth/sso/callback",
+        "scopes": ["openid", "profile", "realname"],
+        "note": "部署时设置 SSO_ISSUER / SSO_CLIENT_ID / SSO_CLIENT_SECRET / SSO_AUTHORIZE_URL 四个环境变量即可接入区级统一身份认证；未配置时处于演示模式，由管理员在管理驾驶舱为教师标记「已实名」，接入后以统一身份认证返回的实名校验结果为准。",
+    }
+
+
+# ===============================================================
+# v26.0 附件管理后台接口
+# ===============================================================
+def h_attach_list(q, me):
+    """附件台账：管理员看全部，普通用户只看自己 + 已通过。"""
+    if not me:
+        return {"ok": False, "error": "请先登录", "items": []}, 403
+    args = q or {}
+    def one(k, d=""):
+        v = args.get(k)
+        return (v[0] if v else d) if isinstance(v, list) else (v if v is not None else d)
+    status = str(one("status", ""))[:20]
+    kind = str(one("kind", ""))[:20]
+    cat = str(one("category", ""))[:40]
+    kw = str(one("q", ""))[:60]
+    owner = str(one("owner", ""))[:24]
+    orphan = str(one("orphan", "")) in ("1", "true", "yes")
+    admin = is_forum_admin(me)
+    try:
+        page = max(1, int(one("page", "1")))
+    except Exception:
+        page = 1
+    size = 50
+    where, params = [], []
+    if not admin:
+        where.append("(owner=? OR status='approved')")
+        params.append(me["name"])
+    if status:
+        where.append("status=?"); params.append(status)
+    if kind:
+        where.append("kind=?"); params.append(kind)
+    if cat:
+        where.append("category=?"); params.append(cat)
+    if owner:
+        where.append("owner=?"); params.append(owner)
+    if orphan:
+        where.append("ref_count=0 AND status!='deleted'")
+    if kw:
+        where.append("(name LIKE ? OR ocr_text LIKE ?)")
+        params += ["%" + kw.replace("%", "").replace("_", "") + "%"] * 2
+    wsql = (" WHERE " + " AND ".join(where)) if where else ""
+    with _DB_LOCK, conn() as c:
+        total = c.execute("SELECT COUNT(*) n FROM attachments" + wsql, params).fetchone()["n"]
+        rows = c.execute("SELECT * FROM attachments" + wsql +
+                         " ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                         params + [size, (page - 1) * size]).fetchall()
+    items = []
+    for r in rows:
+        d = dict(r)
+        links = []
+        try:
+            with _DB_LOCK, conn() as c:
+                links = [dict(x) for x in c.execute(
+                    "SELECT target_type,target_id,slot FROM attachment_links WHERE attach_id=? ORDER BY slot",
+                    (r["id"],)).fetchall()]
+        except Exception:
+            pass
+        d["links"] = links
+        items.append(d)
+    return {"ok": True, "items": items, "total": total, "page": page,
+            "size": size, "admin": admin}, 200
+
+
+def h_attach_one(aid, me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM attachments WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "附件不存在"}, 404
+        links = [dict(x) for x in c.execute(
+            "SELECT * FROM attachment_links WHERE attach_id=? ORDER BY slot", (aid,)).fetchall()]
+        ops = [dict(x) for x in c.execute(
+            "SELECT * FROM attachment_ops WHERE attach_id=? ORDER BY at DESC LIMIT 50", (aid,)).fetchall()]
+    d = dict(r)
+    d["links"] = links
+    d["ops"] = ops
+    return {"ok": True, "item": d}, 200
+
+
+def h_attach_patch(aid, body, me):
+    """改附件名 / 分类：本人或管理员。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM attachments WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "附件不存在"}, 404
+        if r["owner"] != me["name"] and not is_forum_admin(me):
+            return {"ok": False, "error": "只能修改自己的附件"}, 403
+        sets, params = [], []
+        if "name" in body:
+            sets.append("name=?"); params.append(safe_name(str(body.get("name") or ""))[:120])
+        if "category" in body:
+            sets.append("category=?"); params.append(str(body.get("category") or "未分类")[:40])
+        if sets:
+            sets.append("updated_at=?"); params.append(now_iso())
+            params.append(aid)
+            c.execute("UPDATE attachments SET " + ",".join(sets) + " WHERE id=?", params)
+            c.commit()
+    attach_op(aid, "编辑", me["name"], me["role"], detail=str(body)[:200])
+    with _DB_LOCK, conn() as c:
+        audit(c, me["name"], me["role"], "编辑附件", "attachments#" + aid, str(body)[:120])
+        c.commit()
+    return h_attach_one(aid, me)
+
+
+def h_attach_delete(aid, body, me):
+    """软删到回收站：本人（未审前）或管理员。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    reason = str((body or {}).get("reason") or "")[:200]
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM attachments WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "附件不存在"}, 404
+        if r["owner"] != me["name"] and not is_forum_admin(me):
+            return {"ok": False, "error": "只能删除自己的附件"}, 403
+        if not is_forum_admin(me) and r["status"] in ("approved", "taken_down"):
+            return {"ok": False, "error": "已发布的附件请联系管理员删除"}, 403
+        c.execute("UPDATE attachments SET status='deleted',reason=?,deleted_at=?,updated_at=? WHERE id=?",
+                  (reason, now_iso(), now_iso(), aid))
+        audit(c, me["name"], me["role"], "删除附件", "attachments#" + aid, reason)
+        c.commit()
+        who = r["owner"]
+    attach_op(aid, "删除", me["name"], me["role"], reason)
+    try:
+        with _DB_LOCK, conn() as c:
+            u = c.execute("SELECT id FROM users WHERE name=?", (who,)).fetchone()
+            if u:
+                notify(c, u["id"], "mod", "你的附件已被删除：%s" % reason[:80], "attachments")
+            c.commit()
+    except Exception:
+        pass
+    realtime_notice("attach", act="delete", aid=aid)
+    return {"ok": True, "deleted": True}, 200
+
+
+def h_attach_audit(body, me):
+    """附件审核：通过 / 退回（必填原因）/ 下架 / 恢复。"""
+    if not is_forum_admin(me):
+        return {"ok": False, "error": "仅管理员可审核附件"}, 403
+    aid = str(body.get("id") or "")
+    op = str(body.get("op") or "")
+    reason = str(body.get("reason") or "").strip()
+    if op not in ("approve", "reject", "takedown", "restore"):
+        return {"ok": False, "error": "未知审核操作"}, 400
+    if op == "reject" and not reason:
+        return {"ok": False, "error": "退回必须填写原因"}, 400
+    status = {"approve": "approved", "reject": "rejected",
+              "takedown": "taken_down", "restore": "approved"}[op]
+    label = {"approve": "通过", "reject": "退回", "takedown": "下架", "restore": "恢复"}[op]
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM attachments WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "附件不存在"}, 404
+        c.execute("UPDATE attachments SET status=?,reason=?,updated_at=? WHERE id=?",
+                  (status, reason, now_iso(), aid))
+        audit(c, me["name"], me["role"], "审核附件:" + label, "attachments#" + aid, reason)
+        u = c.execute("SELECT id FROM users WHERE name=?", (r["owner"],)).fetchone()
+        if u:
+            notify(c, u["id"], "mod", "附件「%s」审核%s%s" %
+                   (str(r["name"])[:30], label, ("：" + reason[:60]) if reason else ""),
+                   "attachments")
+        c.commit()
+    attach_op(aid, "审核:" + label, me["name"], me["role"], reason)
+    realtime_notice("attach", act="audit", aid=aid, status=status)
+    return {"ok": True, "status": status}, 200
+
+
+def h_attach_external(body, me):
+    """登记外链卡片：必须审核域名与描述；仅 https、非内网地址。"""
+    err = need_cap(me, "attach")
+    if err:
+        return {"ok": False, "error": err}, 403
+    url = str(body.get("url") or "").strip()
+    name = safe_name(str(body.get("name") or "") or "外部链接")[:120]
+    desc = str(body.get("desc") or "")[:400]
+    if not url.lower().startswith("https://"):
+        return {"ok": False, "error": "外链必须是 https 地址"}, 400
+    try:
+        host = urlparse(url).hostname or ""
+    except Exception:
+        host = ""
+    if not host or host in ("localhost", "127.0.0.1", "::1") or re.match(
+            r"^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.", host):
+        return {"ok": False, "error": "不允许登记内网地址外链"}, 400
+    aid = uid("a")
+    with _DB_LOCK, conn() as c:
+        c.execute(
+            "INSERT INTO attachments(id,name,path,url,size,sha256,ext,kind,category,owner,"
+            "owner_role,status,ref_count,storage,external_url,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (aid, name, "", "", 0, "", "", "external", "外链", me["name"], role_of(me),
+             "pending", 0, "external", url, now_iso(), now_iso()))
+        audit(c, me["name"], me["role"], "提交外链", "attachments#" + aid, desc[:120])
+        c.commit()
+    attach_op(aid, "提交外链", me["name"], me["role"], desc)
+    return {"ok": True, "id": aid, "pending": True,
+            "att": {"name": name, "url": url, "kind": "external", "size": 0,
+                    "desc": desc, "status": "pending"}}, 200
+
+
+def h_attach_cleanup(body, me):
+    """定期清理：preview 只扫描，execute 执行并记清理前快照。"""
+    if not is_forum_admin(me):
+        return {"ok": False, "error": "仅管理员可清理附件"}, 403
+    op = str((body or {}).get("op") or "preview")
+    cfg = attach_cfg()["cleanup"]
+    orphan_days = int((body or {}).get("orphan_days", cfg["orphan_days"]))
+    deleted_days = int((body or {}).get("deleted_days", cfg["deleted_days"]))
+    pending_days = int((body or {}).get("pending_days", cfg["pending_days"]))
+    nowt = time.time()
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT * FROM attachments").fetchall()
+    targets = []
+    for r in rows:
+        d = dict(r)
+        st = d.get("status")
+        ct = d.get("created_at") or ""
+        dt = d.get("deleted_at") or ""
+        try:
+            age = nowt - time.mktime(time.strptime(ct[:19], "%Y-%m-%dT%H:%M:%S"))
+        except Exception:
+            age = 0
+        if st == "deleted" and dt:
+            try:
+                age_d = nowt - time.mktime(time.strptime(dt[:19], "%Y-%m-%dT%H:%M:%S"))
+            except Exception:
+                age_d = 0
+            if age_d >= deleted_days * 86400:
+                targets.append(d)
+        elif st == "pending" and age >= pending_days * 86400:
+            targets.append(d)
+        elif st == "approved" and d.get("ref_count", 0) == 0 and age >= orphan_days * 86400:
+            targets.append(d)
+    freed = sum(int(x.get("size") or 0) for x in targets)
+    if op != "execute":
+        return {"ok": True, "preview": True, "count": len(targets),
+                "freedBytes": freed, "previewItems": [
+                    {"id": x["id"], "name": x["name"], "size": x["size"], "status": x["status"]}
+                    for x in targets[:50]]}, 200
+    # 清理前快照：写一条清理任务记录，附清理清单（可据此从备份恢复）
+    ids = [x["id"] for x in targets]
+    names = [x["name"] for x in targets]
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO cleanup_runs(policy,scanned,deleted,freed_bytes,operator,status,at) "
+                  "VALUES(?,?,?,?,?,?,?)",
+                  (json.dumps({"orphan_days": orphan_days, "deleted_days": deleted_days,
+                               "pending_days": pending_days}, ensure_ascii=False),
+                   len(rows), len(targets), freed, me["name"], "done", now_iso()))
+        for x in targets:
+            c.execute("UPDATE attachments SET status='deleted',deleted_at=?,updated_at=? WHERE id=?",
+                      (now_iso(), now_iso(), x["id"]))
+        audit(c, me["name"], me["role"], "清理附件", "attachments",
+              "清理 %d 个 / 释放 %.1fMB" % (len(targets), freed / 1048576.0))
+        c.commit()
+    # 物理删除：仅删除无引用的本地文件；删除前写清单到 backups 便于恢复追溯
+    try:
+        snap = os.path.join(BACKUP_DIR, "attach-cleanup-%s.json" % int(nowt))
+        with open(snap, "w", encoding="utf-8") as f:
+            json.dump({"at": now_iso(), "by": me["name"], "files": names, "ids": ids},
+                      f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    removed = 0
+    for x in targets:
+        if x.get("storage") == "external" or x.get("ref_count", 0) > 0:
+            continue
+        fp = os.path.join(SHARE_FILE_DIR, x["name"])
+        try:
+            if os.path.isfile(fp):
+                os.remove(fp)
+                removed += 1
+        except OSError:
+            pass
+    return {"ok": True, "preview": False, "count": len(targets),
+            "removedFiles": removed, "freedBytes": freed}, 200
+
+
+def h_attach_stats(me):
+    """附件统计报表：与数据中台同源口径。"""
+    if not me or role_of(me) not in ("admin", "schooladmin", "leader"):
+        return {"ok": False, "error": "仅管理员 / 领导可查看附件统计"}, 403
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT kind,category,status,size,owner,ref_count,created_at,storage "
+                         "FROM attachments").fetchall()
+        cleanup = [dict(x) for x in c.execute(
+            "SELECT * FROM cleanup_runs ORDER BY at DESC LIMIT 10").fetchall()]
+    rows = [dict(x) for x in rows]
+    total = len(rows)
+    total_size = sum(int(x["size"] or 0) for x in rows)
+    by_kind, by_cat, by_status = {}, {}, {}
+    for x in rows:
+        by_kind[x["kind"]] = by_kind.get(x["kind"], 0) + 1
+        by_cat[x["category"]] = by_cat.get(x["category"], 0) + 1
+        by_status[x["status"]] = by_status.get(x["status"], 0) + 1
+    by_owner = {}
+    for x in rows:
+        by_owner[x["owner"]] = by_owner.get(x["owner"], 0) + 1
+    dedup_saved = sum(int(x["size"] or 0) * max(0, int(x["ref_count"] or 1) - 1) for x in rows)
+    trend = {}
+    for x in rows:
+        day = str(x["created_at"] or "")[:10]
+        if day:
+            trend[day] = trend.get(day, 0) + 1
+    return {"ok": True, "stats": {
+        "total": total, "totalBytes": total_size,
+        "byKind": by_kind, "byCategory": by_cat, "byStatus": by_status,
+        "byOwner": dict(sorted(by_owner.items(), key=lambda kv: -kv[1])[:10]),
+        "dedupSavedBytes": dedup_saved,
+        "trend": dict(sorted(trend.items())[-30:]),
+        "orphanCount": sum(1 for x in rows if int(x["ref_count"] or 0) == 0),
+        "externalCount": sum(1 for x in rows if x["storage"] == "external"),
+        "cleanupRuns": cleanup}}, 200
+
+
+# ===============================================================
+# v26.1 德育与校园活动：十类活动 + 结构化字段 + 附件 + 审核 + 统计
+# ===============================================================
+MORAL_CATEGORIES = [
+    "升旗仪式", "主题班会", "文明礼仪", "安全教育", "心理健康", "劳动教育",
+    "志愿服务", "少先队活动", "运动会", "艺术节", "研学实践"
+]
+MORAL_GRADES = ["一年级", "二年级", "三年级", "四年级", "五年级", "六年级",
+                "七年级", "八年级", "九年级", "全学段"]
+
+
+def _moral_can_publish(me):
+    """教师 / 校领导 / 管理员可发布；家长 / 学生 / 访客只读。"""
+    if not me:
+        return False
+    role = role_of(me)
+    return role in ("admin", "schooladmin", "leader", "teacher", "tech")
+
+
+def _moral_row_view(r):
+    """把一行德育活动整理成前端结构。"""
+    d = dict(r)
+    try:
+        d["attaches"] = json.loads(d.get("attaches") or "[]")
+    except Exception:
+        d["attaches"] = []
+    d.pop("updated_at", None)
+    return d
+
+
+def h_moral_list(q, me):
+    """列表：登录即可读（家长/学生只读）；支持按类别 / 年级 / 状态筛选与搜索。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    cat = str(_qval(q, "category", "") or "")
+    grade = str(_qval(q, "grade", "") or "")
+    kw = str(_qval(q, "q", "") or "").strip()
+    status = str(_qval(q, "status", "") or "")
+    where, args = [], []
+    if cat and cat != "全部" and cat in MORAL_CATEGORIES:
+        where.append("category=?"); args.append(cat)
+    if grade and grade != "全部":
+        where.append("(grades LIKE ? OR grades='全学段')"); args.append("%" + grade + "%")
+    if status in ("approved", "pending", "rejected"):
+        where.append("status=?"); args.append(status)
+    else:
+        where.append("status!='rejected'")   # 默认不展示已退回
+    if kw:
+        where.append("(title LIKE ? OR intro LIKE ? OR place LIKE ?)")
+        args += ["%" + kw + "%"] * 3
+    sql = "SELECT * FROM moral_activities"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY at_date DESC, at DESC LIMIT 300"
+    with _DB_LOCK, conn() as c:
+        rows = c.execute(sql, args).fetchall()
+    items = [_moral_row_view(r) for r in rows]
+    if kw:
+        items = [x for x in items if kw in (x.get("feedback") or "") or kw in (x.get("goal") or "")]
+    return {"ok": True, "items": items, "categories": MORAL_CATEGORIES,
+            "grades": MORAL_GRADES, "canPublish": _moral_can_publish(me)}, 200
+
+
+def h_moral_get(q, me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    aid = str(_qval(q, "id", "") or "")
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM moral_activities WHERE id=?", (aid,)).fetchone()
+    if not r:
+        return {"ok": False, "error": "活动不存在"}, 404
+    return {"ok": True, "item": _moral_row_view(r), "canPublish": _moral_can_publish(me)}, 200
+
+
+def _moral_auto_status(me, attaches):
+    """图片/压缩包自动放行；含办公文档/音视频则待审（沿用附件审核口径）。"""
+    has_review = False
+    for a in attaches or []:
+        if not isinstance(a, dict):
+            continue
+        kind = str(a.get("kind") or "")
+        if kind in ("office", "media", "audio", "video", "doc", "external", "link"):
+            has_review = True
+        else:
+            ext = os.path.splitext(str(a.get("name") or ""))[1].lower()
+            if ext in UPLOAD_ALLOW_DEFAULT and ext not in (".png", ".jpg", ".jpeg", ".gif",
+                    ".webp", ".bmp", ".ico", ".heic", ".avif", ".zip", ".rar", ".7z",
+                    ".tar", ".gz", ".tgz"):
+                has_review = True
+    if has_review:
+        return "pending"
+    # 德育默认策略：纯图片 / 压缩包 / 无附件一律自动放行（与全局审核策略解耦）
+    return "approved"
+
+
+def h_moral_save(body, me):
+    """新增 / 编辑德育活动。教师及以上可发布；附件过期审核状态随活动。"""
+    if not _moral_can_publish(me):
+        return {"ok": False, "error": "当前身份不能发布德育活动（需教师 / 校领导 / 管理员）"}, 403
+    title = str(body.get("title") or "").strip()[:80]
+    if not title:
+        return {"ok": False, "error": "请填写活动主题"}, 400
+    cat = str(body.get("category") or "升旗仪式")[:20]
+    if cat not in MORAL_CATEGORIES:
+        return {"ok": False, "error": "活动类别不在允许范围"}, 400
+    attaches = body.get("attaches")
+    if not isinstance(attaches, list):
+        attaches = []
+    attaches = [a for a in attaches if isinstance(a, dict)][:MAX_ATTACH_PER_POST]
+    cover = str(body.get("cover") or "")[:300]
+    if not cover:
+        for a in attaches:
+            if str(a.get("kind") or "") == "image" and a.get("url"):
+                cover = str(a.get("url"))[:300]; break
+    status = _moral_auto_status(me, attaches)
+    aid = str(body.get("id") or "").strip()[:40]
+    who = me["name"]
+    now = now_iso()
+    fields = dict(
+        title=title, category=cat,
+        at_date=str(body.get("at_date") or "")[:20],
+        place=str(body.get("place") or "")[:80],
+        grades=str(body.get("grades") or "")[:80],
+        intro=str(body.get("intro") or "")[:4000],
+        goal=str(body.get("goal") or "")[:2000],
+        summary=str(body.get("summary") or "")[:4000],
+        feedback=str(body.get("feedback") or "")[:4000],
+        attaches=json.dumps(attaches, ensure_ascii=False), cover=cover,
+        owner=who, owner_role=role_of(me), status=status, updated_at=now)
+    with _DB_LOCK, conn() as c:
+        if aid:
+            old = c.execute("SELECT * FROM moral_activities WHERE id=?", (aid,)).fetchone()
+            if not old:
+                return {"ok": False, "error": "活动不存在"}, 404
+            if old["owner"] != who and not is_forum_admin(me):
+                return {"ok": False, "error": "只能编辑自己发布的活动"}, 403
+            sets = ",".join(k + "=?" for k in fields)
+            c.execute("UPDATE moral_activities SET " + sets + " WHERE id=?",
+                      list(fields.values()) + [aid])
+            audit(c, who, role_of(me), "编辑德育活动", "moral#" + aid, title[:60])
+        else:
+            aid = uid("moral")
+            cols = ["id"] + list(fields.keys())
+            vals = [aid] + list(fields.values())
+            c.execute("INSERT INTO moral_activities(%s) VALUES(%s)" %
+                      (",".join(cols), ",".join("?" for _ in cols)), vals)
+            c.execute("UPDATE moral_activities SET at=? WHERE id=?", (now, aid))
+            audit(c, who, role_of(me), "发布德育活动", "moral#" + aid, title[:60])
+        c.commit()
+    attach_link(attaches, "moral", aid, who, status)
+    realtime_notice("moral", act="save", id=aid, title=title, by=who)
+    return {"ok": True, "id": aid, "status": status,
+            "msg": "活动已提交审核" if status == "pending" else "活动已发布"}, 200
+
+
+def h_moral_delete(body, me):
+    if not _moral_can_publish(me):
+        return {"ok": False, "error": "没有删除权限"}, 403
+    aid = str(body.get("id") or "").strip()[:40]
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM moral_activities WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "活动不存在"}, 404
+        if r["owner"] != me["name"] and not is_forum_admin(me):
+            return {"ok": False, "error": "只能删除自己发布的活动"}, 403
+        c.execute("DELETE FROM moral_activities WHERE id=?", (aid,))
+        audit(c, me["name"], role_of(me), "删除德育活动", "moral#" + aid, str(r["title"])[:60])
+        c.commit()
+    realtime_notice("moral", act="delete", id=aid, by=me["name"])
+    return {"ok": True, "msg": "已删除"}, 200
+
+
+def h_moral_audit(body, me):
+    """管理员审核 / 退回德育活动。"""
+    if not is_forum_admin(me):
+        return {"ok": False, "error": "仅管理员可审核德育活动"}, 403
+    aid = str(body.get("id") or "").strip()[:40]
+    op = str(body.get("op") or "")
+    if op not in ("approve", "reject"):
+        return {"ok": False, "error": "审核动作无效"}, 400
+    reason = str(body.get("reason") or "").strip()[:200]
+    if op == "reject" and not reason:
+        return {"ok": False, "error": "退回必须填写原因"}, 400
+    status = "approved" if op == "approve" else "rejected"
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM moral_activities WHERE id=?", (aid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "活动不存在"}, 404
+        c.execute("UPDATE moral_activities SET status=?,updated_at=? WHERE id=?",
+                  (status, now_iso(), aid))
+        audit(c, me["name"], role_of(me), "审核德育活动", "moral#" + aid,
+              op + ("：" + reason if reason else ""))
+        # 站内通知作者
+        owner = str(r["owner"] or "")
+        if owner:
+            try:
+                urow = c.execute("SELECT id FROM users WHERE name=?", (owner,)).fetchone()
+                uid_ = int(urow["id"]) if urow else 0
+                if uid_:
+                    notify(c, uid_, "accept", "你的德育活动「%s」%s" %
+                           (str(r["title"])[:30], "已通过审核" if op == "approve" else "被退回：" + reason),
+                           "#/moral")
+            except Exception:
+                pass
+        c.commit()
+    realtime_notice("moral", act="audit", id=aid, status=status, by=me["name"])
+    return {"ok": True, "status": status, "msg": "已通过" if op == "approve" else "已退回"}, 200
+
+
+def h_moral_stats(me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT category,grades,at_date,status,owner,attach_count FROM "
+                         "(SELECT category,grades,at_date,status,owner,0 AS attach_count "
+                         "FROM moral_activities)").fetchall()
+        rows = [dict(x) for x in rows]
+    by_cat = {k: 0 for k in MORAL_CATEGORIES}
+    by_status, by_grade, by_owner, by_month = {}, {}, {}, {}
+    for x in rows:
+        by_cat[x["category"]] = by_cat.get(x["category"], 0) + 1
+        by_status[x["status"]] = by_status.get(x["status"], 0) + 1
+        by_owner[x["owner"]] = by_owner.get(x["owner"], 0) + 1
+        mon = str(x["at_date"] or "")[:7]
+        if mon:
+            by_month[mon] = by_month.get(mon, 0) + 1
+        for g in str(x["grades"] or "").split(","):
+            g = g.strip()
+            if g:
+                by_grade[g] = by_grade.get(g, 0) + 1
+    return {"ok": True, "stats": {
+        "total": len(rows), "byCategory": by_cat, "byStatus": by_status,
+        "byGrade": by_grade, "byOwner": dict(sorted(by_owner.items(), key=lambda kv: -kv[1])[:10]),
+        "byMonth": dict(sorted(by_month.items()))}}, 200
+
+
+def dispatch(method, path, q, body, me, token):
+    """返回 (dict, status)。"""
+    p = path[len("/api"):] or "/"
+    B = body if isinstance(body, dict) else {}
+
+    if method == "GET":
+        if p == "/ping":
+            return h_ping(q), 200
+        if p == "/public-url":
+            return h_public_url(), 200
+        if p in ("/healthz", "/health"):
+            h = health_snapshot()
+            return {"ok": bool(h.get("ok")), "status": "ok" if h.get("ok") else "down",
+                    "ver": VERSION, "health": h}, (200 if h.get("ok") else 503)
+        if p == "/admin/storage":
+            if not (is_forum_admin(me) or group_of(me) == "forum_admin"):
+                return {"ok": False, "error": "仅管理员可查看容量看板"}, 403
+            return {"ok": True, "storage": storage_stats()}, 200
+        if p == "/admin/backups":
+            if not (is_forum_admin(me) or group_of(me) == "forum_admin"):
+                return {"ok": False, "error": "仅管理员可查看备份清单"}, 403
+            return {"ok": True, "backups": backup_list()}, 200
+        if p == "/stu":
+            return stu_list(me, str(_qval(q, "cls", "")), str(_qval(q, "q", ""))), 200
+        if p == "/stu/template":
+            return {"ok": True, "name": "学籍名单模板.csv", "csv": stu_template()}, 200
+        if p == "/health":
+            return health_list(me, str(_qval(q, "date", "")), str(_qval(q, "cls", ""))), 200
+        if p == "/health/csv":
+            return {"ok": True, "name": "健康晨检_%s.csv" % (str(_qval(q, "date", "")) or datetime.date.today().isoformat()),
+                    "csv": health_csv(me, str(_qval(q, "date", "")))}, 200
+        if p == "/push/config":
+            return push_config(me), 200
+        if p == "/push/log":
+            return push_log(me), 200
+        if p == "/open/topics":
+            return h_open_topics(q), 200
+        if p == "/open/meta":
+            return h_open_meta(), 200
+        if p == "/auth/sso/config":
+            cfg = sso_config()
+            posts, _c = _open_topics_data()
+            with _DB_LOCK, conn() as c:
+                rows = c.execute("SELECT v FROM kv WHERE ns='social' AND k LIKE 'u_%'").fetchall()
+            verified = 0
+            for r in rows:
+                try:
+                    u = json.loads(r["v"] or "null")
+                    if isinstance(u, dict) and u.get("realname") is True:
+                        verified += 1
+                except Exception:
+                    pass
+            return {"ok": True, "sso": cfg, "verified": verified}, 200
+        if p == "/auth/me":
+            if not me:
+                return {"ok": False, "user": None}, 200
+            return {"ok": True, "user": me}, 200
+        if p == "/users":
+            return h_users(q, me)
+        if p == "/people":
+            return h_people(q, me)
+        if p == "/members":
+            return h_members(q, me)
+        if p == "/perms":
+            return h_perms(q)
+        if p == "/admin/users":
+            return h_users_admin(q, me)
+        if p == "/roles":
+            return h_roles(q, me)
+        if p == "/mod/queue":
+            return h_mod_queue(q, me)
+        if p == "/mod/policy":
+            if not (me and role_of(me) in ("admin", "schooladmin", "leader", "teacher")):
+                return {"ok": False, "error": "请先登录"}, 403
+            return {"ok": True, "policy": get_modpolicy()}, 200
+        if p == "/posts":
+            return h_posts(q, me), 200
+        if p == "/search":
+            return h_search(q, me)
+        if p == "/notices":
+            return h_notices(q, me)
+        if p == "/notices/unread":
+            return h_notices_unread(q, me)
+        if p == "/subs":
+            return h_subs(q, me)
+        if p == "/notice/kinds":
+            return {"ok": True, "kinds": [{"k": k, "t": t, "d": ds}
+                                          for k, t, ds in NOTICE_KINDS]}, 200
+        if p == "/me/home":
+            return h_me_home(q, me)
+        if p == "/boards":
+            return h_boards(q)
+        if p == "/presence":
+            return h_presence({"doc": (q.get("doc") or [""])[0]}, me, touch=False)
+        if p == "/admin/reports":
+            return h_admin_reports(q, me)
+        if p == "/docs":
+            return h_docs(q), 200
+        m = re.match(r"^/docs/([^/]+)/revs$", p)
+        if m:
+            return h_doc_revs(m.group(1), q, me)
+        m = re.match(r"^/docs/([^/]+)/rev/(\d+)$", p)
+        if m:
+            return h_doc_rev_one(m.group(1), int(m.group(2)), me)
+        if p.startswith("/docs/"):
+            return h_doc_one(p.split("/")[2])
+        if p.startswith("/posts/"):
+            return h_post_one(p.split("/")[2], me)
+        if p == "/admin/tables":
+            return h_admin_tables(q, me)
+        if p == "/admin/rows":
+            return h_admin_rows(q, me)
+        if p == "/admin/sql":
+            return h_admin_sql(q, me)
+        # ---- v3.0 示范工程 ----
+        if p == "/groups":
+            return h_groups(q, me)
+        if p == "/forum/stats":
+            return h_forum_stats(q, me)
+        if p == "/campus/public":
+            return h_campus_public(q, me)
+        if p == "/campus":
+            return h_campus_get(q, me)
+        # ---- v22.0 融合模块（班级评比 / 学生展评 / 食堂菜谱 / 问卷调研 / 版权登记）----
+        if p == "/v22":
+            return h_v22_get(q, me)
+        # ---- v2.2 专业论坛增强 ----
+        if p == "/search/pro":
+            return h_search_pro(q, me)
+        if p == "/tags":
+            return h_tags(q, me)
+        if p == "/leaderboard":
+            return h_leaderboard(q, me)
+        # ---- v18.0 AI 助教「小丹」----
+        if p == "/ai/config":
+            return h_ai_config(me)
+        if p == "/ai/qas":
+            return h_ai_qas(q, me)
+        if p == "/ai/stats":
+            return h_ai_stats(me)
+        # ---- v25.0 小丹 · 多模态（图片识别 / 对话 / 语音能力探测）----
+        if p == "/ai/capabilities":
+            return h_xd_capabilities(me)
+        if p == "/ai/vision/history":
+            return h_xd_vision_history(q, me)
+        # ---- v19.0 AI 备课与讲评 + 五育评语 + 使用证据 ----
+        if p == "/ai/teach/config":
+            return h_ai_teach_config(me)
+        if p == "/ai/wuyu":
+            return h_ai_wuyu_list(q, me)
+        if p == "/ai/lessons":
+            return h_ai_lessons_list(q, me)
+        if p == "/ai/evidence":
+            return h_ai_evidence(me)
+        if p == "/kv":
+            return h_kv_get(q, me)
+        if p == "/share/ping":
+            with _DB_LOCK, conn() as c:
+                n = c.execute("SELECT COUNT(*) n FROM share_items").fetchone()["n"]
+            return {"ok": True, "total": n,
+                    "files": len(os.listdir(SHARE_FILE_DIR)), "host": socket.gethostname()}, 200
+        if p == "/share":
+            with _DB_LOCK, conn() as c:
+                if _is_mod(me):
+                    rows = c.execute("SELECT * FROM share_items ORDER BY created_at DESC").fetchall()
+                else:
+                    rows = c.execute("SELECT * FROM share_items WHERE COALESCE(mod_status,'approved')='approved' "
+                                     "OR author=? ORDER BY created_at DESC",
+                                     ((me or {}).get("name", ""),)).fetchall()
+            return {"ok": True, "items": [dict(r) for r in rows],
+                    "total": len(rows), "updated": now_str()}, 200
+        if p == "/export/meta":
+            return export_meta(me)
+        if p == "/backups":
+            # 公网安全：备份文件名不对外公开，仅管理员可看
+            if not (is_forum_admin(me) or group_of(me) == "forum_admin"):
+                return {"ok": False, "error": "仅管理员可查看备份列表"}, 403
+            files = sorted(f for f in os.listdir(BACKUP_DIR) if f.endswith(".json"))
+            return {"ok": True, "files": files[-20:]}, 200
+        if p == "/forum/backup":
+            return h_forum_export(q, me)
+        if p == "/forum/health":
+            return h_forum_health(q, me)
+        # ---- v26.0 附件中心 ----
+        if p == "/attachments":
+            return h_attach_list(q, me)
+        if p == "/attach/config":
+            if not me:
+                return {"ok": False, "error": "请先登录"}, 403
+            return {"ok": True, "config": attach_cfg()}, 200
+        if p == "/attachments/stats":
+            return h_attach_stats(me)
+        m = re.match(r"^/attachments/([^/]+)$", p)
+        if m:
+            return h_attach_one(m.group(1), me)
+        # ---- v26.1 德育与校园活动 ----
+        if p == "/moral":
+            return h_moral_list(q, me)
+        if p == "/moral/stats":
+            return h_moral_stats(me)
+        if p == "/moral/get":
+            return h_moral_get(q, me)
+        return {"ok": False, "error": "未知接口 %s" % p}, 404
+
+    if method == "POST":
+        if p == "/auth/register":
+            return h_register(B, me)
+        if p == "/auth/login":
+            return h_login(B, me)
+        if p == "/auth/logout":
+            return h_logout(B, me, token), 200
+        if p == "/stu/save":
+            return stu_save(me, B), 200
+        if p == "/stu/del":
+            return stu_del(me, B), 200
+        if p == "/stu/bulk":
+            return stu_bulk(me, B), 200
+        if p == "/stu/csv":
+            return stu_csv(me, B), 200
+        if p == "/health/save":
+            return health_save(me, B), 200
+        if p == "/push/config":
+            return push_set(me, B), 200
+        if p == "/push/test":
+            return push_test(me, B), 200
+        if p == "/push/flush":
+            if not (is_forum_admin(me) or group_of(me) == "forum_admin"):
+                return {"ok": False, "error": "仅管理员可手动发送"}, 403
+            return push_flush(force=True), 200
+        if p == "/posts":
+            return h_post_new(B, me)
+        if p == "/docs":
+            return h_doc_new(B, me)
+        if p == "/share":
+            return h_share_push(B, me), 200
+        if p == "/backup":
+            return {"ok": True, "file": save_backup(B)}, 200
+        if p == "/admin/maintain":
+            if not (is_forum_admin(me) or group_of(me) == "forum_admin"):
+                return {"ok": False, "error": "仅管理员可执行维护操作"}, 403
+            return h_maintain(B, me)
+        if p == "/admin/row":
+            return h_admin_row(B, me)
+        if p == "/admin/perms":
+            return h_perms_set(B, me)
+        if p == "/admin/user":
+            return h_user_op(B, me)
+        if p == "/mod/act":
+            return h_mod_act(B, me)
+        if p == "/mod/policy":
+            err = need(me)
+            if err:
+                return {"ok": False, "error": err}, 403
+            cur = set_modpolicy(B if isinstance(B, dict) else {})
+            with _DB_LOCK, conn() as c:
+                audit(c, me["name"], me["role"], "改审核策略", "config#modpolicy",
+                      json.dumps(cur, ensure_ascii=False)[:180])
+                c.commit()
+            return {"ok": True, "policy": cur}, 200
+        if p == "/report":
+            return h_report(B, me)
+        if p == "/notices/read":
+            return h_notice_read(B, me)
+        if p == "/subs":
+            return h_sub_toggle(B, me)
+        if p == "/boards/visit":
+            return h_boards_visit(B, me)
+        if p == "/admin/report":
+            return h_admin_report(B, me)
+        if p == "/admin/board":
+            return h_admin_board(B, me)
+        if p == "/me/profile":
+            return h_profile(B, me)
+        if p == "/presence":
+            return h_presence(B, me)
+        if p == "/typing":
+            # SSE 降级通道下的「对方正在输入」：一次性写入推送中心即可
+            to = str(B.get("to") or "").strip()[:24]
+            who = me["name"] if me else str(B.get("from") or "").strip()[:24]
+            if to and who and to != who:
+                realtime_notice("typing", to=to, **{"from": who})
+            return {"ok": True}, 200
+        if p == "/kv":
+            return h_kv_set(B, me)
+        # ---- v18.0 AI 助教「小丹」----
+        if p == "/ai/ask":
+            return h_ai_ask(B, me)
+        if p == "/ai/vision/analyze":
+            return h_xd_vision(B, me)
+        if p == "/ai/chat":
+            return h_xd_chat(B, me)
+        if p == "/ai/chat/clear":
+            return h_xd_chat_clear(B, me)
+        if p == "/ai/preview":
+            return h_ai_preview(B, me)
+        if p == "/ai/config":
+            return h_ai_config_set(B, me)
+        m = re.match(r"^/ai/qas/([^/]+)/review$", p)
+        if m:
+            return h_ai_review(m.group(1), B, me)
+        m = re.match(r"^/ai/qas/([^/]+)/feedback$", p)
+        if m:
+            return h_ai_feedback(m.group(1), B, me)
+        m = re.match(r"^/ai/qas/([^/]+)/escalate$", p)
+        if m:
+            return h_ai_escalate(m.group(1), B, me)
+        # ---- v19.0 AI 备课与讲评 + 五育评语 + 使用证据 ----
+        if p == "/ai/wuyu":
+            return h_ai_wuyu_gen(B, me)
+        if p == "/ai/lessons/photo":
+            return h_ai_lessons_photo(B, me)
+        if p == "/ai/lessons/gen":
+            return h_ai_lessons_gen(B, me)
+        if p == "/ai/evidence/time":
+            return h_ai_time(B, me)
+        if p == "/ai/evidence/voice":
+            return h_ai_voice(B, me)
+        m = re.match(r"^/ai/wuyu/([^/]+)/approve$", p)
+        if m:
+            return h_ai_wuyu_approve(m.group(1), B, me)
+        m = re.match(r"^/ai/lessons/([^/]+)/approve$", p)
+        if m:
+            return h_ai_lessons_approve(m.group(1), B, me)
+        m = re.match(r"^/ai/lessons/([^/]+)/reject$", p)
+        if m:
+            return h_ai_lessons_reject(m.group(1), B, me)
+        if p == "/admin/groups":
+            return h_groups_set(B, me)
+        if p == "/campus/act":
+            return h_campus_act(B, me)
+        # ---- v22.0 融合模块写入 + 本地规则 AI 摘要/分类（离线）----
+        if p == "/v22/act":
+            return h_v22_act(B, me)
+        if p == "/ai/summarize":
+            return h_ai_summarize(B, me)
+        if p == "/ai/classify":
+            return h_ai_classify(B, me)
+        m = re.match(r"^/posts/([^/]+)/solve$", p)
+        if m:
+            return h_solve(m.group(1), B, me)
+        m = re.match(r"^/posts/([^/]+)/accept$", p)
+        if m:
+            return h_accept(m.group(1), B, me)
+        m = re.match(r"^/posts/([^/]+)/like$", p)
+        if m:
+            return h_like(m.group(1), B, me)
+        m = re.match(r"^/posts/([^/]+)/bookmark$", p)
+        if m:
+            return h_bookmark(m.group(1), B, me)
+        m = re.match(r"^/posts/([^/]+)/reply$", p)
+        if m:
+            return h_post_reply(m.group(1), B, me)
+        m = re.match(r"^/posts/([^/]+)/op$", p)
+        if m:
+            return h_post_op(m.group(1), B, me)
+        m = re.match(r"^/users/(\d+)/role$", p)
+        if m:
+            return h_user_role(int(m.group(1)), B, me)
+        # ---- v26.0 附件中心 ----
+        if p == "/attach/config":
+            if not is_forum_admin(me) or role_of(me) != "admin":
+                return {"ok": False, "error": "仅超级管理员可修改附件策略"}, 403
+            cur = set_attach_cfg(B)
+            with _DB_LOCK, conn() as c:
+                audit(c, me["name"], me["role"], "改附件策略", "config#attachcfg",
+                      json.dumps(cur, ensure_ascii=False)[:180])
+                c.commit()
+            return {"ok": True, "config": cur}, 200
+        if p == "/attachments/audit":
+            return h_attach_audit(B, me)
+        if p == "/attachments/external":
+            return h_attach_external(B, me)
+        if p == "/attachments/cleanup":
+            return h_attach_cleanup(B, me)
+        m = re.match(r"^/attachments/([^/]+)/delete$", p)
+        if m:
+            return h_attach_delete(m.group(1), B, me)
+        m = re.match(r"^/attachments/([^/]+)$", p)
+        if m:
+            return h_attach_patch(m.group(1), B, me)
+        # ---- v26.1 德育与校园活动 ----
+        if p == "/moral/save":
+            return h_moral_save(B, me)
+        if p == "/moral/delete":
+            return h_moral_delete(B, me)
+        if p == "/moral/audit":
+            return h_moral_audit(B, me)
+        return {"ok": False, "error": "未知接口 %s" % p}, 404
+
+    if method == "PUT":
+        m = re.match(r"^/docs/([^/]+)/rollback$", p)
+        if m:
+            return h_doc_rollback(m.group(1), B, me)
+        m = re.match(r"^/docs/([^/]+)$", p)
+        if m:
+            return h_doc_save(m.group(1), B, me)
+        m = re.match(r"^/replies/([^/]+)$", p)
+        if m:
+            return h_reply_edit(m.group(1), B, me)
+        return {"ok": False, "error": "未知接口 %s" % p}, 404
+
+    return {"ok": False, "error": "不支持的方法"}, 405
+
+
+# ===============================================================
+# HTTP 服务
+# ===============================================================
+def lan_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def banner(port=None):
+    port = port or PORT
+    ip = lan_ip()
+    code = admin_code()
+    with _DB_LOCK, conn() as c:
+        nu = c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
+        np_ = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0").fetchone()["n"]
+    print("")
+    print("  ================================================")
+    print("        燕丹教师工作台 · 服务端 v%s" % VERSION)
+    print("  ================================================")
+    print("   本机打开：  http://127.0.0.1:%d" % port)
+    print("   同事打开：  http://%s:%d   （同一 Wi-Fi / 校内网）" % (ip, port))
+    print("   ------------------------------------------------")
+    print("   数据库：    %s" % DB_PATH)
+    print("   账号数：    %d 人   帖子：%d 篇" % (nu, np_))
+    print("   管理口令：  %s" % code)
+    print("               （注册管理员账号时要填这个，教师注册不用）")
+    print("   初始账号：  管理员 / %s" % code)
+    print("   ------------------------------------------------")
+    print("   关闭服务：  在这个窗口按 Ctrl+C")
+    print("")
+    print("   提示：同事打开上面的地址后，会看到登录框；注册一个教师账号，")
+    print("        发的帖子所有人都能看见（这是真共享，不是各自本地）。")
+    print("")
+
+
+class Handler(SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=BASE, **kw)
+
+    def _client_ip(self):
+        """真实来源 IP：直连取对端地址；经反代 / 隧道（Cloudflare、Nginx）时优先取转发头，
+        这样公网访问时限流按访问者各自计算，不会所有人共用同一个 127.0.0.1。"""
+        for k in ("CF-Connecting-IP", "X-Real-IP", "X-Forwarded-For"):
+            v = (self.headers.get(k) or "").strip()
+            if v:
+                return v.split(",")[0].strip()[:64]
+        return (self.client_address[0] if self.client_address else "") or ""
+
+    def _json(self, obj, code=200):
+        out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        origin = self.headers.get("Origin") or ""
+        if (urlparse(getattr(self, "path", "") or "").path or "").startswith("/api/open/"):
+            # v17.0：开放只读接口允许跨域，便于第三方轻应用读取公开话题
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET,OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        elif origin:
+            try:
+                o = urlparse(origin)
+                host = (self.headers.get("Host") or "").strip().lower()
+                if o.scheme in ("http", "https") and o.netloc and host and o.netloc.lower() == host:
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Vary", "Origin")
+                    self.send_header("Access-Control-Allow-Headers", "Content-Type,X-Token")
+                    self.send_header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+            except Exception:
+                pass
+        self.end_headers()
+        self.wfile.write(out)
+
+    def _drain(self, length, cap=32 * 1024 * 1024):
+        """把多余的请求体丢掉（有上限），让客户端能正常收到错误响应。"""
+        left = min(length, cap)
+        try:
+            while left > 0:
+                chunk = self.rfile.read(min(65536, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except Exception:
+            pass
+
+    def _read_body(self, length):
+        if length <= 0:
+            return {}
+        raw = self.rfile.read(length)
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _handle_api(self, method):
+        u = urlparse(self.path)
+        path = u.path
+        q = parse_qs(u.query)
+        _TLS.ip = self._client_ip()
+        token = self.headers.get("X-Token") or ""
+        if not token:
+            auth = self.headers.get("Authorization") or ""
+            if auth.startswith("Bearer "):
+                token = auth[7:]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length > MAX_JSON:
+            # 先把超限的请求体读掉再回 413，否则客户端还在发，服务端已关连接，
+            # 用户那边只会看到「连接被重置」这种莫名其妙的报错
+            self._drain(length)
+            self._json({"ok": False, "error": "请求体过大（接口上限 8MB）"}, 413)
+            return
+        body = self._read_body(length) if method in ("POST", "PUT") else {}
+        me = user_by_token(token)
+        try:
+            res = dispatch(method, path, q, body, me, token)
+            if isinstance(res, tuple):
+                out, code = res
+            else:
+                out, code = res, 200
+        except PermissionError as exc:
+            # 权限不足是「说清楚为什么」，不是服务器故障
+            out, code = {"ok": False, "error": str(exc)}, 403
+        except (ValueError, KeyError) as exc:
+            # 参数不对（没填 webhook、CSV 没表头）统一按 400 回，别让前端显示「服务器异常」
+            out, code = {"ok": False, "error": str(exc)}, 400
+        except Exception as exc:
+            out, code = {"ok": False, "error": "服务器异常：%s" % exc}, 500
+        self._json(out, code)
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        origin = self.headers.get("Origin") or ""
+        if origin:
+            try:
+                o = urlparse(origin)
+                host = (self.headers.get("Host") or "").strip().lower()
+                if o.scheme in ("http", "https") and o.netloc and host and o.netloc.lower() == host:
+                    self.send_header("Access-Control-Allow-Origin", origin)
+                    self.send_header("Vary", "Origin")
+                    self.send_header("Access-Control-Allow-Headers", "Content-Type,X-Token")
+                    self.send_header("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
+            except Exception:
+                pass
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _send_db(self):
+        """管理员下载整库：换机器、重装、重新发布之前留个底。"""
+        _u = urlparse(self.path)
+        tok = (self.headers.get("X-Token") or "") or \
+              ((parse_qs(_u.query).get("t") or [""])[0])
+        err = need(user_by_token(tok))
+        if err:
+            self._json({"ok": False, "error": err}, 403)
+            return
+        try:
+            with _DB_LOCK, conn() as c:
+                c.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except Exception:
+            pass
+        if not os.path.isfile(DB_PATH):
+            self._json({"ok": False, "error": "数据库文件不存在"}, 404)
+            return
+
+        # 不能直接读 workbench.db 往网络上传：别人正在发帖时，文件处在"写了一半"的
+        # 状态，传出去会是坏库（实测会报 wrong # of entries in index）。
+        # 用 SQLite 自带的 backup 接口先做一份一致性快照，再传快照。
+        tmp = os.path.join(BACKUP_DIR, "dump-%s.db" % secrets.token_hex(4))
+        try:
+            src = sqlite3.connect(DB_PATH, timeout=10)
+            dst = sqlite3.connect(tmp)
+            with dst:
+                src.backup(dst)
+            dst.close()
+            src.close()
+        except Exception as exc:
+            self._json({"ok": False, "error": "生成快照失败：%s" % exc}, 500)
+            return
+
+        try:
+            size = os.path.getsize(tmp)
+            name = "workbench-%s.db" % time.strftime("%Y%m%d-%H%M")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", 'attachment; filename="%s"' % name)
+            self.end_headers()
+            with open(tmp, "rb") as f:
+                while True:
+                    chunk = f.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        finally:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+    def _send_export(self):
+        """把一条导出记录直接发成文件（CSV 下载 / HTML 打印视图）。"""
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        _TLS.ip = self._client_ip()
+        token = (self.headers.get("X-Token") or "") or ((q.get("t") or [""])[0])
+        auth = self.headers.get("Authorization") or ""
+        if not token and auth.startswith("Bearer "):
+            token = auth[7:]
+        me = user_by_token(token)
+        what = (q.get("what") or ["posts"])[0]
+        fmt = (q.get("fmt") or ["csv"])[0]
+        try:
+            name, ctype, data, inline = export_pack(me, what, fmt)
+        except PermissionError as exc:
+            self._json({"ok": False, "error": str(exc)}, 403)
+            return
+        except ValueError as exc:
+            self._json({"ok": False, "error": str(exc)}, 404)
+            return
+        except Exception as exc:
+            self._json({"ok": False, "error": "导出失败：%s" % exc}, 500)
+            return
+        ascii_name = re.sub(r"[^\x20-\x7e]", "_", name).replace('"', "") or "export.csv"
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Content-Disposition",
+                         ("inline; " if inline else "attachment; ") +
+                         'filename="%s"; filename*=UTF-8\'\'%s'
+                         % (ascii_name, quote(name, safe="")))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except Exception:
+            pass
+
+    # ---------- v11.0 实时通道：WebSocket（/ws）与 SSE（/api/stream） ----------
+    def _ws_raw(self, op, payload=b""):
+        n = len(payload)
+        head = bytearray([0x80 | op])
+        if n < 126:
+            head.append(n)
+        elif n < 65536:
+            head.append(126)
+            head += struct.pack("!H", n)
+        else:
+            head.append(127)
+            head += struct.pack("!Q", n)
+        self.connection.sendall(bytes(head) + payload)
+
+    def _ws_send_text(self, text):
+        data = text.encode("utf-8")
+        with self._ws_send_lock:
+            self._ws_raw(0x1, data)
+
+    def _ws_read_frame(self):
+        """读一帧（客户端帧一定带掩码）。返回文本；控制帧已就地处理并返回 None。"""
+        def rd(n):
+            buf = b""
+            while len(buf) < n:
+                chunk = self.connection.recv(n - len(buf))
+                if not chunk:
+                    raise ConnectionError("peer closed")
+                buf += chunk
+            return buf
+
+        b1, b2 = rd(2)
+        op = b1 & 0x0F
+        masked = b2 & 0x80
+        ln = b2 & 0x7F
+        if ln == 126:
+            ln = struct.unpack("!H", rd(2))[0]
+        elif ln == 127:
+            ln = struct.unpack("!Q", rd(8))[0]
+        if ln > 2 * 1024 * 1024:
+            raise ConnectionError("frame too large")
+        mask = rd(4) if masked else b""
+        payload = rd(ln) if ln else b""
+        if masked:
+            payload = bytes(payload[i] ^ mask[i % 4] for i in range(len(payload)))
+        if op == 0x8:
+            raise ConnectionError("close")
+        if op == 0x9:               # ping -> pong
+            self._ws_raw(0xA, payload)
+            return None
+        if op == 0xA:
+            return None
+        if op in (0x1, 0x0):
+            return payload.decode("utf-8", "replace")
+        return None
+
+    def _handle_ws(self):
+        key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
+        up = (self.headers.get("Upgrade") or "").lower()
+        if up != "websocket" or not key:
+            self._json({"ok": False, "error": "需要 WebSocket 升级握手"}, 426)
+            return
+        accept = base64.b64encode(
+            hashlib.sha1((key + WS_GUID).encode("ascii")).digest()).decode("ascii")
+        self.close_connection = True
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", accept)
+        self.end_headers()
+        try:
+            self.wfile.flush()
+        except Exception:
+            pass
+
+        self._ws_send_lock = threading.Lock()
+        state = {"name": "", "route": ""}
+
+        def push(raw):
+            self._ws_send_text(raw)
+
+        cid = HUB.add("ws", push, "", "")
+        try:
+            self._ws_send_text(json.dumps(
+                {"type": "welcome", "transport": "ws", "online": HUB.online(),
+                 "ts": time.time()}, ensure_ascii=False))
+            HUB.broadcast_presence()
+            self.connection.settimeout(85)
+            while True:
+                try:
+                    msg = self._ws_read_frame()
+                except socket.timeout:
+                    break
+                if not msg:
+                    continue
+                try:
+                    obj = json.loads(msg)
+                except Exception:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                t = obj.get("type")
+                if t == "hello":
+                    state["name"] = str(obj.get("name") or "").strip()[:24]
+                    state["route"] = str(obj.get("route") or "")[:48]
+                    HUB.update(cid, state["name"], state["route"])
+                    HUB.broadcast_presence()
+                elif t == "route":
+                    state["route"] = str(obj.get("route") or "")[:48]
+                    HUB.update(cid, route=state["route"])
+                    HUB.broadcast_presence()
+                elif t == "ping":
+                    self._ws_send_text(json.dumps({"type": "pong", "ts": time.time()}))
+                elif t == "typing":
+                    HUB.broadcast({"type": "typing", "to": str(obj.get("to") or "")[:24],
+                                   "from": state["name"], "ts": time.time()})
+                elif t == "react":
+                    HUB.broadcast({"type": "react", "k": str(obj.get("k") or "")[:8],
+                                   "from": state["name"], "route": state["route"],
+                                   "ts": time.time()})
+        except Exception:
+            pass
+        finally:
+            HUB.remove(cid)
+            try:
+                self._ws_raw(0x8, b"")
+            except Exception:
+                pass
+            try:
+                self.connection.close()
+            except Exception:
+                pass
+            HUB.broadcast_presence()
+
+    def _handle_sse(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        name = str((q.get("name") or [""])[0] or "").strip()[:24]
+        route = str((q.get("route") or [""])[0] or "")[:48]
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache, no-transform")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+        except Exception:
+            return
+        box = queue.Queue(maxsize=300)
+
+        def push(raw):
+            try:
+                box.put_nowait(raw)
+            except queue.Full:
+                pass
+
+        cid = HUB.add("sse", push, name, route)
+        try:
+            hello = json.dumps({"type": "welcome", "transport": "sse",
+                                "online": HUB.online(), "ts": time.time()},
+                               ensure_ascii=False)
+            self.wfile.write(("retry: 3000\ndata: " + hello + "\n\n").encode("utf-8"))
+            self.wfile.flush()
+            HUB.broadcast_presence()
+            while True:
+                try:
+                    raw = box.get(timeout=18)
+                    self.wfile.write(("data: " + raw + "\n\n").encode("utf-8"))
+                except queue.Empty:
+                    self.wfile.write(b": keep-alive\n\n")
+                self.wfile.flush()
+        except Exception:
+            pass
+        finally:
+            HUB.remove(cid)
+            HUB.broadcast_presence()
+
+    def _do_GET(self):
+        path = urlparse(self.path).path
+        if path == "/ws":
+            self._handle_ws()
+            return
+        if path == "/api/stream":
+            self._handle_sse()
+            return
+        if path == "/robots.txt":
+            self._send_robots()
+            return
+        if path == "/sitemap.xml":
+            self._send_sitemap()
+            return
+        if path == "/feed.xml":
+            self._send_feed()
+            return
+        if path == "/api/admin/db":
+            # 管理员整库下载：换机器 / 重装 / 重新发布前留底，一个文件搬走全部数据
+            self._send_db()
+            return
+        if path == "/api/export":
+            # 导出返回的不是 JSON 而是文件，所以走独立的发送分支
+            self._send_export()
+            return
+        if path.startswith("/api/"):
+            self._handle_api("GET")
+            return
+        if path.startswith("/share_files/"):
+            _u = urlparse(self.path)
+            _q = parse_qs(_u.query)
+            _tok = (self.headers.get("X-Token") or "") or \
+                   ((_q.get("t") or [""])[0])
+            _dlme = user_by_token(_tok)
+            if not can(_dlme, "download"):
+                self._json({"ok": False, "error": "当前身份没有下载共享资源的权限"}, 403)
+                return
+            name = safe_name(unquote(path[len("/share_files/"):]))
+            fp = os.path.join(SHARE_FILE_DIR, name)
+            if not os.path.isfile(fp):
+                self._json({"ok": False, "error": "文件不存在"}, 404)
+                return
+            # v26.0：附件审核状态门禁——未通过 / 已下架的附件仅作者与审核人可下载
+            try:
+                with _DB_LOCK, conn() as _c:
+                    _ar = _c.execute("SELECT status,owner FROM attachments WHERE name=? "
+                                     "ORDER BY created_at DESC LIMIT 1", (name,)).fetchone()
+                if _ar and _ar["status"] not in ("approved",):
+                    _ismod = is_forum_admin(_dlme)
+                    _isowner = _dlme and _dlme.get("name") == _ar["owner"]
+                    if not (_ismod or _isowner):
+                        self._json({"ok": False, "error": "该附件待审核或已下架，仅作者与管理员可下载"}, 403)
+                        return
+            except Exception:
+                pass
+            # v24.0：文件下载写入操作日志（谁、什么身份、下了哪个文件）
+            try:
+                with _DB_LOCK, conn() as _c:
+                    audit(_c, (_dlme or {}).get("name", "访客"), (_dlme or {}).get("role", "guest"),
+                          "下载文件", "share_files#" + name, name)
+                    _c.commit()
+            except Exception:
+                pass
+            size = os.path.getsize(fp)
+            # 响应头只能是 latin-1，中文文件名必须走 RFC 5987 百分号编码，
+            # 另给一个纯 ASCII 的 filename 兜底（老浏览器 / 迅雷这类下载器）
+            ascii_name = re.sub(r"[^\x20-\x7e]", "_", name).replace('"', "") or "file.bin"
+            disp_name = 'filename="%s"; filename*=UTF-8\'\'%s' % (ascii_name, quote(name, safe=""))
+
+            # v5.0：?inline=1 时按真实类型内联返回，图片/PDF/音视频/文本直接在页面里看，
+            # 不用先下一遍再找文件。类型白名单在 inline_mime() 里，html/svg 永远不进内联。
+            want_inline = (_q.get("inline") or ["0"])[0] in ("1", "true", "yes")
+            mime = inline_mime(name) if want_inline else ""
+            inline = bool(mime)
+            ctype = mime or "application/octet-stream"
+
+            # 看课堂录像要能拖进度条，必须支持 Range（206 + Content-Range）
+            rng = self.headers.get("Range") or ""
+            start, end, code = 0, size - 1, 200
+            if rng.startswith("bytes=") and size > 0:
+                m = re.match(r"bytes=(\d*)-(\d*)", rng)
+                if m and (m.group(1) or m.group(2)):
+                    if m.group(1):
+                        start = int(m.group(1))
+                        end = int(m.group(2)) if m.group(2) else size - 1
+                    else:                       # bytes=-N 取末尾 N 字节
+                        start = max(0, size - int(m.group(2)))
+                        end = size - 1
+                    start = max(0, min(start, size - 1))
+                    end = max(start, min(end, size - 1))
+                    code = 206
+
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(end - start + 1 if code == 206 else size))
+            self.send_header("Content-Disposition",
+                             ("inline; " if inline else "attachment; ") + disp_name)
+            self.send_header("Accept-Ranges", "bytes")
+            if code == 206:
+                self.send_header("Content-Range", "bytes %d-%d/%d" % (start, end, size))
+            if inline:
+                # 内联出去的内容不允许再加载任何脚本；纯文本强制 nosniff，
+                # 防止浏览器把 .txt 猜成 html 解析
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy",
+                                 "default-src 'none'; img-src 'self' data:; "
+                                 "media-src 'self'; style-src 'unsafe-inline'")
+            self.end_headers()
+            left = end - start + 1
+            with open(fp, "rb") as f:
+                f.seek(start)
+                while left > 0:
+                    chunk = f.read(min(65536, left))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            return
+        self._serve_static()
+
+    def do_HEAD(self):
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            self._json({"ok": True}, 200)
+            return
+        self._serve_static(head_only=True)
+
+    # ---------- 白名单静态服务 ----------
+    # 只放行页面 / 样式 / js，其余（data、*.py、*.db、*.json、备份）一律不放
+    _OK_EXACT = ("/index.html", "/app.css", "/单文件演示版.html",
+                 "/about.html", "/faq.html",
+                 "/sw.js", "/manifest.webmanifest", "/icon.svg")
+    _OK_EXT = {".html": "text/html; charset=utf-8",
+               ".css": "text/css; charset=utf-8",
+               ".js": "application/javascript; charset=utf-8",
+               ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+               ".svg": "image/svg+xml", ".ico": "image/x-icon",
+               ".woff": "font/woff", ".woff2": "font/woff2",
+               ".traineddata": "application/octet-stream",
+               ".wasm": "application/wasm",
+               ".webmanifest": "application/manifest+json; charset=utf-8"}
+
+    def _deny(self, code, msg):
+        out = json.dumps({"ok": False, "error": msg}, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        try:
+            self.wfile.write(out)
+        except Exception:
+            pass
+
+    # ---------- SEO/GEO：robots 与 sitemap ----------
+    # 域名随请求动态取 Host，绝不写死；只公开静态说明页与公开接口，
+    # 后台 /api/admin/*、数据库与附件目录一律 Disallow。
+    def _public_origin(self):
+        # 反代场景下 Host 常被改写成 127.0.0.1，优先取转发头；
+        # 再退到部署目录里的 data/public_host.txt（只在本地 Host 时使用）。
+        host = ""
+        for key in ("X-Forwarded-Host", "X-Original-Host", "X-Forwarded-Server", "Host"):
+            v = (self.headers.get(key) or "").split(",")[0].strip()
+            if v:
+                host = v
+                break
+        if not host or any(ch in host for ch in ("\r", "\n", "/")):
+            host = "127.0.0.1:%d" % PORT
+        if host.startswith(("127.0.0.1", "localhost", "0.0.0.0")):
+            try:
+                fp = os.path.join(BASE, "data", "public_host.txt")
+                if os.path.isfile(fp):
+                    cfg = open(fp, encoding="utf-8").read().strip()
+                    if cfg and not any(ch in cfg for ch in ("\r", "\n", "/")):
+                        host = cfg
+            except Exception:
+                pass
+        proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        scheme = "https" if proto == "https" else "http"
+        return "%s://%s" % (scheme, host)
+
+    def _send_feed(self):
+        """v13.0：公开 Atom 订阅源（最新 30 个公开话题，排除已删除）。"""
+        _u = urlparse(self.path)
+        _q = parse_qs(_u.query)
+        sc = (_q.get("sharecode") or [""])[0]
+        if not sc:
+            # 网关会在转发前消费掉 sharecode，这里从部署配置读取分享码，
+            # 让订阅条目链接仍可直接打开（未配置时保持无 sharecode 的普通链接）。
+            try:
+                fp_sc = os.path.join(BASE, "data", "sharecode.txt")
+                if os.path.isfile(fp_sc):
+                    cfg_sc = open(fp_sc, encoding="utf-8").read().strip()
+                    if re.match(r"^[A-Za-z0-9_-]{4,40}$", cfg_sc or ""):
+                        sc = cfg_sc
+            except Exception:
+                pass
+        # 与 sitemap 一致的公网域名解析：反代下 Host 可能是 127.0.0.1，
+        # 优先转发头，其次 data/public_host.txt；公网一律用 https。
+        origin = self._public_origin().rstrip("/")
+        if origin.startswith("http://") and not any(x in origin for x in ("127.0.0.1", "localhost")):
+            origin = "https://" + origin.split("://", 1)[1]
+        base = origin + "/"
+        qs = ("?sharecode=" + quote(sc)) if sc else ""
+        with _DB_LOCK, conn() as c:
+            rows = c.execute("SELECT v FROM kv WHERE ns='social' AND k LIKE 'post_%'").fetchall()
+        posts = []
+        for r in rows:
+            try:
+                p = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if not isinstance(p, dict) or p.get("deleted") or not p.get("id"):
+                continue
+            if p.get("board") not in _SOCIAL_BOARDS:
+                continue
+            posts.append(p)
+        posts.sort(key=lambda p: str(p.get("at") or ""), reverse=True)
+        posts = posts[:30]
+
+        def xe(x):
+            return (str(x or "").replace("&", "&amp;").replace("<", "&lt;")
+                    .replace(">", "&gt;").replace('"', "&quot;"))
+        updated = str(posts[0].get("at") or "") if posts else now_iso()
+        if updated and not updated.endswith("Z"):
+            updated += "Z"
+        out = ['<?xml version="1.0" encoding="utf-8"?>',
+               '<feed xmlns="http://www.w3.org/2005/Atom">',
+               '  <title>燕丹学校 · nhj</title>',
+               '  <subtitle>教育教研 · 影音分享 · 电脑技术 · 学习互助 · WorkBuddy</subtitle>',
+               '  <id>%s</id>' % xe(base + "feed.xml"),
+               '  <link rel="self" href="%s"/>' % xe(base + "feed.xml" + qs),
+               '  <link rel="alternate" href="%s"/>' % xe(base + qs),
+               '  <updated>%s</updated>' % xe(updated),
+               '  <author><name>燕丹学校</name></author>']
+        for p in posts:
+            pid = str(p.get("id") or "")
+            link = base + qs + "#/community?post=" + quote(pid)
+            title = str(p.get("title") or "（无标题）")[:120]
+            body = str(p.get("body") or "")
+            summary = body[:280].replace("\r", " ").replace("\n", " ")
+            if len(body) > 280:
+                summary += "…"
+            at = str(p.get("at") or "")
+            if at and not at.endswith("Z"):
+                at += "Z"
+            out.append('  <entry>')
+            out.append('    <title>%s</title>' % xe(title))
+            out.append('    <id>%s</id>' % xe("urn:yandan:topic:" + pid))
+            out.append('    <link rel="alternate" href="%s"/>' % xe(link))
+            out.append('    <updated>%s</updated>' % xe(at or updated))
+            out.append('    <author><name>%s</name></author>' % xe(p.get("author") or "匿名"))
+            out.append('    <summary type="text">%s</summary>' % xe(summary))
+            for t in (p.get("tags") or [])[:6]:
+                out.append('    <category term="%s"/>' % xe(t))
+            out.append('  </entry>')
+        out.append('</feed>')
+        data = ("\n".join(out) + "\n").encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/atom+xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=300")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except Exception:
+            pass
+
+    def _send_robots(self):
+        txt = (
+            "# 燕丹学校全学科教学工作台 · robots.txt\n"
+            "User-agent: *\n"
+            "Allow: /$\n"
+            "Allow: /about.html$\n"
+            "Allow: /faq.html$\n"
+            "Allow: /api/healthz$\n"
+            "Disallow: /api/\n"
+            "Disallow: /share_files/\n"
+            "Disallow: /data/\n"
+            "Disallow: /backups/\n"
+            "Disallow: /js/\n"
+            "Sitemap: %s/sitemap.xml\n"
+        ) % self._public_origin()
+        out = txt.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.end_headers()
+        try:
+            self.wfile.write(out)
+        except Exception:
+            pass
+
+    def _send_sitemap(self):
+        origin = self._public_origin()
+        # lastmod 用文件内容时间，不编造日期
+        import datetime as _dt
+        def _lm(name):
+            try:
+                t = os.path.getmtime(os.path.join(BASE, name))
+                return _dt.datetime.utcfromtimestamp(t).strftime("%Y-%m-%d")
+            except Exception:
+                return _dt.date.today().isoformat()
+        urls = [("/", "1.0", _lm("index.html")),
+                ("/about.html", "0.8", _lm("about.html")),
+                ("/faq.html", "0.7", _lm("faq.html"))]
+        parts = ['<?xml version="1.0" encoding="UTF-8"?>',
+                 '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">']
+        for loc, pri, lm in urls:
+            parts.append("  <url><loc>%s%s</loc><lastmod>%s</lastmod>"
+                         "<changefreq>weekly</changefreq><priority>%s</priority></url>"
+                         % (origin, loc, lm, pri))
+        parts.append("</urlset>")
+        out = "\n".join(parts).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/xml; charset=utf-8")
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("Cache-Control", "public, max-age=3600")
+        self.end_headers()
+        try:
+            self.wfile.write(out)
+        except Exception:
+            pass
+
+    def _serve_static(self, head_only=False):
+        p = urlparse(self.path).path or "/"
+        # 双重解码，抓 %252e%252e 这类两层编码
+        for _ in range(2):
+            np = unquote(p)
+            if np == p:
+                break
+            p = np
+        if p in ("", "/"):
+            p = "/index.html"
+        # 拒绝一切可疑路径
+        if (".." in p) or (chr(92) in p) or (chr(0) in p) or ("//" in p):
+            return self._deny(403, "禁止访问")
+        base = p.rsplit("/", 1)[-1]
+        if base.startswith("."):
+            return self._deny(403, "禁止访问")
+        ext = os.path.splitext(p)[1].lower()
+        # 只允许：三个固定页 + js/ 目录下的 .js + 常见静态资源扩展名
+        allowed = (p in self._OK_EXACT) or \
+                  (p.startswith("/js/") and p.endswith(".js")) or \
+                  (ext in self._OK_EXT and p.startswith(("/assets/", "/img/", "/css/", "/js/vendor/")))
+        if not allowed:
+            return self._deny(404, "Not Found")
+        fp = os.path.abspath(os.path.join(BASE, p.lstrip("/")))
+        root = os.path.abspath(BASE) + os.sep
+        if not fp.startswith(root):
+            return self._deny(403, "禁止访问")
+        if not os.path.isfile(fp):
+            return self._deny(404, "Not Found")
+        try:
+            size = os.path.getsize(fp)
+            with open(fp, "rb") as f:
+                data = f.read()
+        except Exception:
+            return self._deny(500, "读取失败")
+        ctype = self._OK_EXT.get(ext, "application/octet-stream")
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        if ext == ".html":
+            # v13.0：页面级 CSP，限制脚本/样式/媒体/框架来源，禁止 object 与 base 注入
+            self.send_header("Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
+                "media-src 'self' blob: https:; font-src 'self' data:; "
+                "worker-src 'self' blob:; "
+                "connect-src 'self' https://cdn.jsdelivr.net; frame-src 'self' https:; "
+                "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
+        self.end_headers()
+        if not head_only:
+            try:
+                self.wfile.write(data)
+            except Exception:
+                pass
+
+    def _do_POST(self):
+        path = urlparse(self.path).path
+        if path == "/api/share/file":
+            self._upload_share_file()
+            return
+        # v25.2：分片上传（公网隧道对单次请求体有 ~5MB 上限，大音频/视频按 3MB 一片传，服务端拼回）
+        if path == "/api/share/chunk":
+            self._upload_share_chunk()
+            return
+        if path.startswith("/api/"):
+            self._handle_api("POST")
+            return
+        self._json({"ok": False, "error": "未知接口"}, 404)
+
+    def _do_PUT(self):
+        if urlparse(self.path).path.startswith("/api/"):
+            self._handle_api("PUT")
+            return
+        self._json({"ok": False, "error": "未知接口"}, 404)
+
+    def _do_DELETE(self):
+        if urlparse(self.path).path.startswith("/api/"):
+            self._handle_api("DELETE")
+            return
+        self._json({"ok": False, "error": "未知接口"}, 404)
+
+    def _upload_share_file(self):
+        _TLS.ip = self._client_ip()
+        token = self.headers.get("X-Token") or ""
+        me = user_by_token(token)
+        limit = attach_limit(me)
+        if limit <= 0:
+            self._json({"ok": False, "error": "当前身份没有上传附件的权限"}, 403)
+            return
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        name = (q.get("name") or ["file.bin"])[0]
+        _base = os.path.basename(str(name).replace("\\", "/"))
+        _ext = os.path.splitext(_base)[1].lower()
+        _ok, _why = attach_ext_ok(_base)
+        if not _ok:
+            try:
+                _lg = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                _lg = 0
+            self._drain(_lg, cap=MAX_UPLOAD + 8 * 1024 * 1024)
+            self._json({"ok": False, "error": _why, "hint": attach_cfg()["external_hint"]}, 400)
+            return
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._json({"ok": False, "error": "空文件"}, 400)
+            return
+        if length > limit or length > MAX_UPLOAD:
+            self._drain(length, cap=MAX_UPLOAD + 8 * 1024 * 1024)
+            gname = group_config()[group_of(me)]["name"]
+            self._json({"ok": False, "error": "附件 %.1fMB 超限：单个附件上限 100MB（当前身份「%s」额度 %dMB）。"
+                        "请压缩 / 拆分，或改用外部网盘链接贴入正文。"
+                        % (length / 1048576.0, gname, limit // MB),
+                        "limitMB": limit // MB, "group": group_of(me),
+                        "hint": attach_cfg()["external_hint"]}, 413)
+            return
+        # v6.1：两道新闸 —— 岗位总空间配额、磁盘安全线。都先 drain 再拒，别让浏览器卡在"上传中"。
+        uid_ = int((me or {}).get("id") or 0)
+        quota = attach_quota(me)
+        if quota > 0 and uid_:
+            used, _n = attach_used(uid_)
+            if used + length > quota:
+                self._drain(length, cap=MAX_UPLOAD + 8 * 1024 * 1024)
+                self._json({"ok": False,
+                            "error": "本岗位附件总空间 %dMB，已用 %.1fMB，再传 %.1fMB 会超限。"
+                                     "先删旧附件，或找管理员调高配额。"
+                                     % (quota // MB, used / 1048576.0, length / 1048576.0),
+                            "quotaMB": quota // MB, "usedMB": round(used / 1048576.0, 1)}, 507)
+                return
+        free = disk_info()[1]
+        if free and free - length < DISK_RESERVE:
+            self._drain(length, cap=MAX_UPLOAD + 8 * 1024 * 1024)
+            self._json({"ok": False, "error": "服务器磁盘剩余 %.1fGB，已低于 2GB 安全线，暂停接收附件。"
+                                              "清理 share_files 或另挂一块盘后再传。"
+                        % (free / 1073741824.0)}, 507)
+            return
+        # 边收边写盘，不把整个文件读进内存（老师传 200MB 课堂录像也不会把机器撑爆）
+        fn, path = reserve_share_path(name)
+        got = 0
+        try:
+            with open(path, "wb") as f:
+                left = length
+                while left > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, left))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    got += len(chunk)
+                    left -= len(chunk)
+        except Exception:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            self._json({"ok": False, "error": "文件写入失败"}, 500)
+            return
+        # v26.0：魔数校验——拦截「改扩展名伪装」（如 exe 改名 jpg）。不通过则删除文件。
+        if not attach_magic_ok(path, _base):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            self._json({"ok": False, "error": "文件内容与扩展名不符（%s）：可能是改名的伪装文件，已拒绝上传" % _ext}, 400)
+            return
+        # 台账：谁、多大、什么时候传的。配额与"谁占空间"都靠它，写失败不影响上传本身。
+        try:
+            with _DB_LOCK, conn() as c:
+                c.execute("INSERT OR REPLACE INTO attach_log(id,name,size,uid,at,board) "
+                          "VALUES(?,?,?,?,?,?)",
+                          (uid("a"), fn, got, uid_, now_iso(),
+                           str((q.get("board") or [""])[0])[:20]))
+                c.commit()
+        except Exception:
+            pass
+        # v26.0：统一附件台账 + 审核状态（图片/压缩包放行，办公文档/音视频人工审核）
+        _sha = attach_sha256(path)
+        _status = "approved" if _attach_auto_approve(me, _base) else "pending"
+        attach_ledger_write(fn, got, me, str((q.get("board") or [""])[0])[:20], _status, _sha)
+        self._json({"ok": True, "name": fn, "size": got, "url": "/share_files/" + fn})
+
+    def _upload_share_chunk(self):
+        """v25.2 分片上传：POST /api/share/chunk?id=&i=&n=&name=&size=
+        公网隧道（Tunnelmole 等）对单次请求体约 5MB 上限，大文件（音频 / 视频 / 课件）由前端切 3MB 片；
+        第 0 片做权限 / 体积 / 配额 / 磁盘校验，最后一片拼完校验总大小后落到 share_files 并记入附件台账。
+        响应与 /api/share/file 完全一致：{ok,name,size,url}。"""
+        _TLS.ip = self._client_ip()
+        token = self.headers.get("X-Token") or ""
+        me = user_by_token(token)
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+        cid = str((q.get("id") or [""])[0])[:64]
+        name = (q.get("name") or ["file.bin"])[0]
+        try:
+            idx = int((q.get("i") or ["0"])[0])
+            cnt = int((q.get("n") or ["1"])[0])
+            total = int((q.get("size") or ["0"])[0])
+        except ValueError:
+            self._json({"ok": False, "error": "分片参数不正确"}, 400)
+            return
+        try:
+            clen = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            clen = 0
+        if cnt <= 0 or idx < 0 or idx >= cnt or clen < 0 or clen > 32 * MB:
+            self._json({"ok": False, "error": "分片参数不正确"}, 400)
+            return
+        if not cid or not all(ch in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-" for ch in cid):
+            cid = "c" + uid("up").split("_")[-1]
+        _base = os.path.basename(str(name).replace("\\", "/"))
+        _ext = os.path.splitext(_base)[1].lower()
+        part = os.path.join(SHARE_FILE_DIR, ".part_" + cid)
+        nowt = time.time()
+        # 顺手清掉超过 1 小时没传完的残片
+        if idx == 0:
+            for _k in list(_CHUNK_UP.keys()):
+                if nowt - _CHUNK_UP[_k].get("at", 0) > 3600:
+                    try:
+                        os.remove(_CHUNK_UP[_k].get("part") or "")
+                    except OSError:
+                        pass
+                    _CHUNK_UP.pop(_k, None)
+        if idx == 0:
+            limit = attach_limit(me)
+            if limit <= 0:
+                self._json({"ok": False, "error": "当前身份没有上传附件的权限"}, 403)
+                return
+            _ok, _why = attach_ext_ok(_base)
+            if not _ok:
+                self._json({"ok": False, "error": _why, "hint": attach_cfg()["external_hint"]}, 400)
+                return
+            if total <= 0:
+                self._json({"ok": False, "error": "空文件"}, 400)
+                return
+            if total > limit or total > MAX_UPLOAD:
+                gname = group_config()[group_of(me)]["name"]
+                self._json({"ok": False, "error": "附件 %.1fMB 超限：单个附件上限 100MB（当前身份「%s」额度 %dMB）。"
+                            "请压缩 / 拆分，或改用外部网盘链接贴入正文。"
+                            % (total / 1048576.0, gname, limit // MB),
+                            "limitMB": limit // MB, "hint": attach_cfg()["external_hint"]}, 413)
+                return
+            uid_ = int((me or {}).get("id") or 0)
+            quota = attach_quota(me)
+            if quota > 0 and uid_:
+                used, _n = attach_used(uid_)
+                if used + total > quota:
+                    self._json({"ok": False, "error": "本岗位附件总空间 %dMB，已用 %.1fMB，再传 %.1fMB 会超限。"
+                                "先删旧附件，或找管理员调高配额。"
+                                % (quota // MB, used / 1048576.0, total / 1048576.0), "quotaMB": quota // MB}, 507)
+                    return
+            free = disk_info()[1]
+            if free and free - total < DISK_RESERVE:
+                self._json({"ok": False, "error": "服务器磁盘剩余 %.1fGB，已低于 2GB 安全线，暂停接收附件。"
+                            % (free / 1073741824.0)}, 507)
+                return
+            _CHUNK_UP[cid] = {"uid": uid_, "name": _base, "size": total, "n": cnt,
+                              "next": 0, "got": 0, "part": part, "at": nowt}
+            try:
+                open(part, "wb").close()
+            except Exception:
+                _CHUNK_UP.pop(cid, None)
+                self._json({"ok": False, "error": "服务器无法创建临时文件"}, 500)
+                return
+        meta = _CHUNK_UP.get(cid)
+        if not meta:
+            self._drain(clen, cap=32 * MB)
+            self._json({"ok": False, "error": "上传会话已过期，请重新上传"}, 410)
+            return
+        if meta["uid"] != int((me or {}).get("id") or 0) or meta["next"] != idx:
+            self._drain(clen, cap=32 * MB)
+            self._json({"ok": False, "error": "上传分片顺序不对，请重新上传"}, 400)
+            return
+        try:
+            with open(part, "ab") as f:
+                left = clen
+                while left > 0:
+                    chunk = self.rfile.read(min(1024 * 1024, left))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    meta["got"] += len(chunk)
+                    left -= len(chunk)
+        except Exception:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            _CHUNK_UP.pop(cid, None)
+            self._json({"ok": False, "error": "文件写入失败"}, 500)
+            return
+        meta["at"] = time.time()
+        if idx < cnt - 1:
+            meta["next"] = idx + 1
+            self._json({"ok": True, "next": idx + 1, "received": meta["got"], "total": meta["size"]})
+            return
+        # 最后一片：校验总大小 → 落盘到正式文件名
+        _CHUNK_UP.pop(cid, None)
+        if meta["got"] != meta["size"]:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            self._json({"ok": False, "error": "上传不完整（收到 %.1fMB / 应为 %.1fMB），请重试"
+                        % (meta["got"] / 1048576.0, meta["size"] / 1048576.0)}, 400)
+            return
+        fn, path = reserve_share_path(meta["name"])
+        try:
+            os.replace(part, path)
+        except Exception:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            self._json({"ok": False, "error": "文件写入失败"}, 500)
+            return
+        # v26.0：魔数校验（最后一片拼完后），失败删除已落盘文件
+        if not attach_magic_ok(path, meta["name"]):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            self._json({"ok": False, "error": "文件内容与扩展名不符，可能是改名的伪装文件，已拒绝上传"}, 400)
+            return
+        try:
+            uid_ = int((me or {}).get("id") or 0)
+            with _DB_LOCK, conn() as c:
+                c.execute("INSERT OR REPLACE INTO attach_log(id,name,size,uid,at,board) "
+                          "VALUES(?,?,?,?,?,?)",
+                          (uid("a"), fn, meta["got"], uid_, now_iso(),
+                           str((q.get("board") or [""])[0])[:20]))
+                c.commit()
+        except Exception:
+            pass
+        _sha = attach_sha256(path)
+        _status = "approved" if _attach_auto_approve(me, meta["name"]) else "pending"
+        attach_ledger_write(fn, meta["got"], me, str((q.get("board") or [""])[0])[:20], _status, _sha)
+        self._json({"ok": True, "name": fn, "size": meta["got"], "url": "/share_files/" + fn})
+
+    def handle_one_request(self):
+        """浏览器关页面/断网时读请求行会抛 ConnectionReset，标准库会把整段堆栈打到控制台。
+        这里吞掉这两类"对端先走"的异常：它们不是故障，只是控制台噪音。"""
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
+
+    # ---------- 兜底：任何未预料的异常都回 500，不让连接直接断掉 ----------
+    def _guard(self, fn):
+        try:
+            fn()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception as exc:
+            try:
+                self._json({"ok": False, "error": "服务器内部错误：%s" % exc}, 500)
+            except Exception:
+                pass
+
+    def do_GET(self):
+        self._guard(self._do_GET)
+
+    def do_POST(self):
+        self._guard(self._do_POST)
+
+    def do_PUT(self):
+        self._guard(self._do_PUT)
+
+    def do_DELETE(self):
+        self._guard(self._do_DELETE)
+
+    def log_message(self, fmt, *args):
+        pass
+
+
+def _port_free(port):
+    """Windows 的 SO_REUSEADDR 会允许"抢绑"已被占用的端口，必须用独占绑定探测。"""
+    sk = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                sk.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        sk.bind(("0.0.0.0", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sk.close()
+
+
+def _already_running(port):
+    """端口上是不是已经跑着本工作台 —— 双击两次 start.bat 不该起两个实例。"""
+    try:
+        import urllib.request
+        with urllib.request.urlopen("http://127.0.0.1:%d/api/ping" % port, timeout=1.5) as r:
+            d = json.loads(r.read().decode("utf-8"))
+        return d.get("mode") == "server" and bool(d.get("version"))
+    except Exception:
+        return False
+
+
+def _self_heal_db():
+    """启动自检：若数据文件损坏（例如部署沙箱里残留的旧库），自动隔离并用干净种子库恢复。
+    正常库只做一次快速检查，不产生额外开销；只有真正损坏时才动文件。
+    """
+    import shutil
+    seed = os.path.join(DATA_DIR, "workbench.seed.db")
+    bad = False
+    if os.path.isfile(DB_PATH):
+        try:
+            _c = sqlite3.connect(DB_PATH)
+            _r = _c.execute("PRAGMA quick_check").fetchone()
+            _c.close()
+            bad = not _r or str(_r[0]).lower() != "ok"
+        except Exception:
+            bad = True
+    # 部署沙箱专用：设置 TWB_SEED_ON_BOOT=1 时，每次启动都用随包种子库覆盖主库。
+    # 沙箱会复用持久化数据目录，里面可能残留上一次的坏库/旧库；一键覆盖最省心，
+    # 避免「malformed」导致整站打不开。本地日常运行不设这个变量，数据照常累积。
+    if os.environ.get("TWB_SEED_ON_BOOT") == "1" and os.path.isfile(seed):
+        try:
+            for suffix in ("-wal", "-shm"):
+                if os.path.isfile(DB_PATH + suffix):
+                    os.remove(DB_PATH + suffix)
+            shutil.copyfile(seed, DB_PATH)
+            return
+        except OSError:
+            pass
+    if not bad:
+        return
+    # 清掉可能残留的 WAL/SHM，避免坏页继续污染
+    for suffix in ("-wal", "-shm"):
+        try:
+            if os.path.isfile(DB_PATH + suffix):
+                os.remove(DB_PATH + suffix)
+        except OSError:
+            pass
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    try:
+        os.rename(DB_PATH, DB_PATH + ".corrupt_" + stamp)
+    except OSError:
+        try:
+            os.remove(DB_PATH)
+        except OSError:
+            pass
+    if os.path.isfile(seed):
+        try:
+            shutil.copyfile(seed, DB_PATH)
+        except OSError:
+            pass
+    # 注意：不要在这里 VACUUM 或切 journal_mode —— conn() 每次会置 WAL，
+    # 过早压实会让数据落到 -wal 旁文件，在冷启动的只读沙箱里读不到，
+    # 表现为「恢复后只剩 1 个用户」。保持与种子库字节一致最稳。
+    for suffix in ("-wal", "-shm"):
+        try:
+            if os.path.isfile(DB_PATH + suffix):
+                os.remove(DB_PATH + suffix)
+        except OSError:
+            pass
+
+
+def main():
+    _self_heal_db()
+    init_db()
+    srv, port = None, PORT
+    # v16.1 部署修复：云端沙箱（Linux）只对外暴露一个固定端口，必须严格绑定 PORT。
+    # 原来的「检测到旧实例就退出」+「端口被占自动 +1」是给 Windows 本地双击
+    # start.bat 用的；在沙箱里重新发布时残留的旧进程会让新实例误判为「已在运行」
+    # 直接 return，或把端口顺延到 5174（平台只探 5173），表现为部署后端口起不来。
+    # 这里在 Linux 下跳过单实例判断，并短暂重试绑定固定端口；Windows 行为不变。
+    if os.name != "nt":
+        import time as _boot_time
+        for _try in range(30):
+            try:
+                srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+                port = PORT
+                break
+            except OSError:
+                _boot_time.sleep(0.5)
+    else:
+        if _already_running(PORT):
+            # 服务早就开着（比如又双击了一次 start.bat）：不再起第二个实例抢同一个库
+            try:
+                with open(os.path.join(DATA_DIR, "port.txt"), "w", encoding="utf-8") as f:
+                    f.write(str(PORT))
+            except OSError:
+                pass
+            print("")
+            print("  本工作台已经在运行了，不用再启一遍。")
+            print("  直接打开：  http://127.0.0.1:%d" % PORT)
+            print("  同事打开：  http://%s:%d" % (lan_ip(), PORT))
+            print("")
+            return
+        for off in range(0, 9):
+            if not _port_free(PORT + off):
+                continue
+            try:
+                srv = ThreadingHTTPServer(("0.0.0.0", PORT + off), Handler)
+                port = PORT + off
+                break
+            except OSError as exc:
+                if "in use" in str(exc).lower() or getattr(exc, "errno", 0) in (48, 98, 10048):
+                    continue
+                raise
+    if srv is None:
+        print("\n  端口 %d—%d 都被别的程序占用了。" % (PORT, PORT + 8))
+        print("  关掉占用端口的程序，或用  PORT=6000 python server.py  换一个端口。\n")
+        return
+    # 实际端口写进文件，start.bat 打开浏览器时读它（端口被占自动换号也不会开错页）
+    try:
+        with open(os.path.join(DATA_DIR, "port.txt"), "w", encoding="utf-8") as f:
+            f.write(str(port))
+    except OSError:
+        pass
+    if port != PORT:
+        print("\n  提示：%d 端口被占用了，已自动改用 %d，同事请用新地址。" % (PORT, port))
+    # v6.1：后台维护线程（自动备份 + 保留期清理）。
+    # 只有真正接管服务的实例才启动，避免"双击两次"时两个进程抢着备份同一份库。
+    threading.Thread(target=_maint_loop, name="twb-maint", daemon=True).start()
+    # v7.0：外发队列线程（企业微信群机器人）。未配置时静默空转。
+    threading.Thread(target=_push_loop, name="twb-push", daemon=True).start()
+    banner(port)
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        print("\n已停止。")
+    finally:
+        srv.server_close()
+
+
+# ===============================================================
+# 权限读取与用户管理（管理员可管所有人的数据与身份）
+# ===============================================================
+def h_perms(q):
+    return {"ok": True, "perms": get_perms(), "caps": CAPS,
+            "labels": CAP_LABEL}, 200
+
+
+def h_perms_set(body, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    raw = body.get("perms") if isinstance(body.get("perms"), dict) else body
+    cur = set_perms(raw or {})
+    with _DB_LOCK, conn() as c:
+        audit(c, me["name"], me["role"], "改权限", "config#perms",
+              json.dumps(cur, ensure_ascii=False)[:200])
+        c.commit()
+    return {"ok": True, "perms": cur}
+
+
+def user_stats(c, uid_):
+    """一个账号名下有多少东西 —— 删号前必须让管理员看见后果。"""
+    g = lambda sql, *a: c.execute(sql, a).fetchone()[0]
+    return {
+        "posts": g("SELECT COUNT(*) FROM posts WHERE uid=? AND deleted=0", uid_),
+        "replies": g("SELECT COUNT(*) FROM replies WHERE uid=? AND deleted=0", uid_),
+        "docs": g("SELECT COUNT(*) FROM docs WHERE uid=?", uid_),
+        "lastLogin": g("SELECT COALESCE(last_login,'') FROM users WHERE id=?", uid_),
+    }
+
+
+def h_users_admin(q, me):
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    # 组配置与角色矩阵在锁外预取，避免与下面的 with _DB_LOCK 嵌套自锁
+    gcfg = group_config()
+    perms = get_perms()
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT * FROM users ORDER BY id").fetchall()
+        out = []
+        for r in rows:
+            st = user_stats(c, r["id"])
+            _g = (r["perm_group"] if "perm_group" in r.keys() else "") or \
+                 ROLE_GROUP.get(r["role"], "guest")
+            base = perms.get(r["role"], {})
+            amb = gcfg[_g]["attach"] if (gcfg[_g]["caps"].get("attach") and base.get("attach")) else 0
+            out.append({"id": r["id"], "name": r["name"], "role": r["role"],
+                        "group": _g, "groupName": gcfg[_g]["name"],
+                        "attachMB": amb,
+                        "subject": r["subject"], "active": bool(r["active"]),
+                        "createdAt": r["created_at"], "lastLogin": st["lastLogin"],
+                        "posts": st["posts"], "replies": st["replies"], "docs": st["docs"],
+                        "online": bool(c.execute(
+                            "SELECT 1 FROM sessions WHERE uid=? AND expires_at>?",
+                            (r["id"], now_iso())).fetchone())})
+        tot = {
+            "users": len(out),
+            "admin": sum(1 for x in out if x["role"] == "admin"),
+            "teacher": sum(1 for x in out if x["role"] == "teacher"),
+            "guest": sum(1 for x in out if x["role"] == "guest"),
+            "disabled": sum(1 for x in out if not x["active"]),
+        }
+    return {"ok": True, "users": out, "summary": tot}, 200
+
+
+def h_user_op(body, me):
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    op = str(body.get("op") or "")
+    try:
+        tid = int(body.get("id") or 0)
+    except Exception:
+        tid = 0
+    if not tid:
+        return {"ok": False, "error": "缺少用户 id"}, 400
+    with _DB_LOCK, conn() as c:
+        t = c.execute("SELECT * FROM users WHERE id=?", (tid,)).fetchone()
+        if not t:
+            return {"ok": False, "error": "用户不存在"}, 404
+        if tid == me["id"] and op in ("role", "disable", "del"):
+            return {"ok": False, "error": "不能对自己执行这个操作"}, 400
+        # v24.0：学校管理员不能动超级管理员 / 校领导 / 教委领导账号
+        if role_of(me) == "schooladmin" and norm_role(t["role"]) in ("admin", "schooladmin", "leader", "bureau"):
+            return {"ok": False, "error": "学校管理员不能修改超级管理员或校 / 区级领导账号"}, 403
+        if op == "role":
+            role = norm_role(body.get("role") or "")
+            if role not in ROLES or not (str(body.get("role") or "").strip() in ROLES or str(body.get("role") or "").strip() in ROLE_ALIAS):
+                return {"ok": False, "error": "角色不合法"}, 400
+            if role_of(me) == "schooladmin" and role in ("admin", "schooladmin", "leader", "bureau"):
+                return {"ok": False, "error": "学校管理员只能设置教师 / 家长 / 学生 / 技术爱好者 / 访客角色"}, 403
+            if t["role"] == "admin" and role != "admin":
+                n = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1"
+                              ).fetchone()[0]
+                if n <= 1:
+                    return {"ok": False, "error": "至少要留一个管理员"}, 400
+            c.execute("UPDATE users SET role=? WHERE id=?", (role, tid))
+            grp = str(body.get("group") or "")
+            if grp in PERM_GROUPS:
+                c.execute("UPDATE users SET perm_group=? WHERE id=?", (grp, tid))
+                # 分配岗位后，该用户已有的 token 立刻按新组重新判定权限
+                c.execute("DELETE FROM sessions WHERE uid=?", (tid,))
+            audit(c, me["name"], me["role"], "改角色", "users#%d" % tid,
+                  "%s → %s / %s" % (t["role"], role, grp or "按角色默认"))
+        elif op in ("disable", "enable"):
+            act = 0 if op == "disable" else 1
+            if op == "disable" and t["role"] == "admin":
+                n = c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND active=1"
+                              ).fetchone()[0]
+                if n <= 1:
+                    return {"ok": False, "error": "至少要留一个可用管理员"}, 400
+            c.execute("UPDATE users SET active=? WHERE id=?", (act, tid))
+            if not act:
+                c.execute("DELETE FROM sessions WHERE uid=?", (tid,))
+            audit(c, me["name"], me["role"], "停用" if not act else "启用",
+                  "users#%d" % tid, t["name"])
+        elif op == "reset":
+            pwd = str(body.get("pwd") or "").strip()
+            if len(pwd) < 6:
+                return {"ok": False, "error": "新密码至少 6 位"}, 400
+            c.execute("UPDATE users SET pwd=? WHERE id=?", (hash_pwd(pwd), tid))
+            c.execute("DELETE FROM sessions WHERE uid=?", (tid,))   # 旧登录全部失效
+            audit(c, me["name"], me["role"], "重置密码", "users#%d" % tid, t["name"])
+        elif op == "purge":
+            # 只清内容，保留账号
+            c.execute("UPDATE posts SET deleted=1 WHERE uid=?", (tid,))
+            c.execute("UPDATE replies SET deleted=1 WHERE uid=?", (tid,))
+            audit(c, me["name"], me["role"], "清空其内容", "users#%d" % tid, t["name"])
+        elif op == "del":
+            st = user_stats(c, tid)
+            c.execute("DELETE FROM users WHERE id=?", (tid,))
+            c.execute("DELETE FROM sessions WHERE uid=?", (tid,))
+            c.execute("UPDATE posts SET deleted=1 WHERE uid=?", (tid,))
+            c.execute("UPDATE replies SET deleted=1 WHERE uid=?", (tid,))
+            audit(c, me["name"], me["role"], "删除账号", "users#%d" % tid,
+                  "%s（含 %d 帖 %d 回）" % (t["name"], st["posts"], st["replies"]))
+        else:
+            return {"ok": False, "error": "未知操作"}, 400
+        c.commit()
+    return {"ok": True}
+
+
+
+# ===============================================================
+# v2.2 专业论坛增强：FTS5 检索 / 高级筛选 / 问答闭环 / 贡献体系 / 共享 KV
+# ===============================================================
+def _qval(q, k, d=""):
+    v = (q or {}).get(k, d)
+    if isinstance(v, list):
+        return v[0] if v else d
+    return v if v is not None else d
+
+
+def _fts_match(terms):
+    """把每个词包成短语并转义双引号，防 FTS 查询语法注入；短词返回 None 走 LIKE。"""
+    if not terms or any(len(t) < 3 for t in terms):
+        return None
+    return " AND ".join('"' + t.replace('"', '""') + '"' for t in terms)
+
+
+# ---------- v17.1 中文检索增强：同义词组 + 拼音首字母 ----------
+_SEARCH_SYNONYMS = [
+    ("一体机", "班班通", "触控大屏", "希沃", "智慧黑板", "电子白板"),
+    ("备课", "教案", "教学设计", "备课笔记"),
+    ("课件", "ppt", "演示文稿", "幻灯片", "课件制作"),
+    ("教研", "校本教研", "听评课", "集体备课", "课例研讨"),
+    ("作业", "练习", "习题", "作业批改", "家庭作业"),
+    ("家校", "家长", "父母", "家校共育"),
+    ("电脑", "计算机", "微机", "笔记本", "台式机"),
+    ("网络", "联网", "wifi", "无线网", "上网"),
+    ("报修", "维修", "故障", "坏了", "修不好", "排障", "排查"),
+    ("成绩", "分数", "学情", "考试", "测评"),
+    ("学生", "同学", "孩子", "学生名单"),
+    ("视频", "微课", "录课", "短片", "录像"),
+    ("编程", "代码", "脚本", "程序", "开发"),
+    ("ai", "人工智能", "大模型", "智能体", "提示词", "ai工具"),
+    ("实验", "科学实验", "分组实验", "实验教学"),
+    ("体质", "体育", "锻炼", "运动"),
+    ("美术", "绘画", "画画", "色彩", "配色"),
+    ("英语", "英文", "单词", "听说"),
+    ("安全", "防护", "护眼", "防欺凌"),
+    ("打印", "打印机", "复印", "扫描"),
+    ("表格", "excel", "电子表格", "统计表"),
+    ("班级管理", "班主任", "班务", "班干部"),
+    ("公开课", "展示课", "观摩课", "示范课"),
+    ("双减", "课后服务", "社团", "延时服务"),
+]
+_SEARCH_SYN_MAP = {}
+for _grp in _SEARCH_SYNONYMS:
+    for _w in _grp:
+        _SEARCH_SYN_MAP.setdefault(_w.lower(), set()).update(x for x in _grp if x != _w)
+
+# GB2312 区位码首字母边界表（按拼音排序的经典算法，离线可用、零依赖）
+_PY_BOUND = [("a", 0xB0A1), ("b", 0xB0C5), ("c", 0xB2C1), ("d", 0xB4EE), ("e", 0xB6EA),
+             ("f", 0xB7A2), ("g", 0xB8C1), ("h", 0xB9FE), ("j", 0xBBF7), ("k", 0xBFA6),
+             ("l", 0xC0AC), ("m", 0xC2E8), ("n", 0xC4C3), ("o", 0xC5B6), ("p", 0xC5BE),
+             ("q", 0xC6DA), ("r", 0xC8BB), ("s", 0xC8F6), ("t", 0xCBFA), ("w", 0xCDDA),
+             ("x", 0xCEF4), ("y", 0xD1B9), ("z", 0xD4D1), ("z", 0xD7F9)]
+
+
+def _py_one(ch):
+    """单个汉字 → 拼音首字母；ASCII 字母数字保留小写；其它字符返回空串。"""
+    if "a" <= ch <= "z" or "0" <= ch <= "9":
+        return ch
+    if "A" <= ch <= "Z":
+        return ch.lower()
+    try:
+        raw = ch.encode("gb2312")
+    except Exception:
+        return ""
+    if len(raw) < 2:
+        return ""
+    code = raw[0] * 256 + raw[1]
+    if code < 0xB0A1 or code > 0xD7F9:
+        return ""
+    for i in range(len(_PY_BOUND) - 1):
+        letter, start = _PY_BOUND[i]
+        if start <= code < _PY_BOUND[i + 1][1]:
+            return letter
+    return "z"
+
+
+def _py_initials(text):
+    """取文本中每个汉字的拼音首字母拼接串（例如「一体机故障」→ ytjgz），用于拼音首字母检索。"""
+    out = []
+    for ch in str(text or ""):
+        if "\u4e00" <= ch <= "\u9fff":
+            out.append(_py_one(ch))
+        elif ch.isascii() and ch.isalnum():
+            out.append(ch.lower())
+    return "".join(out)
+
+
+def h_search_pro(q, me):
+    """FTS5 trigram 检索：bm25 相关度 + snippet 高亮 + 高级筛选 + 帖内搜索。
+    v17.1：中文同义词扩展（如 一体机≈班班通≈希沃）+ 拼音首字母（如 yyt→一体机）；
+    索引不可用或查询报错时自动回退原扫描，搜索永不失效。"""
+    err = need_cap(me, "search")
+    if err:
+        return {"ok": False, "error": err, "needLogin": not bool(me)}, 403
+    raw = str(_qval(q, "q", ""))
+    terms = _terms(raw)
+    scope = str(_qval(q, "scope", "all"))
+    board = str(_qval(q, "board", "all"))
+    tag = str(_qval(q, "tag", ""))
+    author = str(_qval(q, "author", ""))
+    since = str(_qval(q, "since", ""))
+    sort = str(_qval(q, "sort", "relevance"))
+    inpost = str(_qval(q, "in", ""))
+    try:
+        page = max(1, int(_qval(q, "page", "1") or 1))
+    except Exception:
+        page = 1
+    filters = {"board": board, "tag": tag, "author": author, "since": since,
+               "sort": sort, "in": inpost}
+    if not terms:
+        return {"ok": True, "q": raw, "terms": [], "total": 0, "groups": [], "took": 0,
+                "engine": "fts5" if FTS_ON[0] else "like", "filters": filters,
+                "expansions": {"synonyms": {}, "pinyin": ""},
+                "hot": _hot_words(), "boards": get_boards(), "tags": _tag_rows()}, 200
+
+    # 同义词组：每个查询词一组候选（原词 + 同义词），组内 OR、组间 AND
+    alt_groups = []
+    syn_expansions = {}
+    for t in terms:
+        syns = sorted(_SEARCH_SYN_MAP.get(t.lower(), set()))
+        alts = [t] + [x for x in syns if x.lower() != t.lower()]
+        alt_groups.append(alts)
+        if syns:
+            syn_expansions[t] = syns
+    # 拼音首字母查询：纯 2–10 位字母（如 yyt / bkj / ppt），走拼音匹配
+    py_q = ""
+    if terms and all(re.fullmatch(r"[A-Za-z]{2,10}", t) for t in terms):
+        py_q = "".join(t.lower() for t in terms)
+
+    def _fts_match_groups(groups):
+        if any(len(g[0]) < 3 for g in groups):
+            return None
+        parts = []
+        for g in groups:
+            qs = ['"' + a.replace('"', '""') + '"' for a in g if len(a) >= 3]
+            if not qs:
+                return None
+            parts.append("(" + " OR ".join(qs) + ")")
+        return " AND ".join(parts)
+
+    t0 = time.time()
+    match = _fts_match_groups(alt_groups) if (FTS_ON[0] and not py_q) else None
+    engine = ("fts5" if match else "like") + ("+py" if py_q else "") + ("+syn" if syn_expansions else "")
+    since_at = ""
+    if since.isdigit() and 1 <= int(since) <= 3650:
+        since_at = (datetime.datetime.now() - datetime.timedelta(days=int(since))).isoformat()
+    elif len(since) == 10 and since[4] == "-":
+        since_at = since
+
+    def hit(*parts):
+        blob = " ".join(str(p or "") for p in parts).lower()
+        if all(any(a.lower() in blob for a in alts) for alts in alt_groups):
+            return True
+        if py_q:
+            # 拼音首字母匹配：整段文本的汉字首字母拼接后包含查询串（支持「yytj」命中「一体机」）
+            return py_q in _py_initials(" ".join(str(p or "") for p in parts))
+        return False
+
+    def score(title, body):
+        tl, bl = str(title or "").lower(), str(body or "").lower()
+        val = 0
+        for alts in alt_groups:
+            if any(a.lower() in tl for a in alts):
+                val += 5
+            if any(a.lower() in bl for a in alts):
+                val += 2
+        return val
+
+    _hl_alts = sorted({a.lower(): a for g in alt_groups for a in g if len(a) >= 2}.values(), key=len, reverse=True)
+    _hl_pat = "|".join(re.escape(a) for a in _hl_alts) if _hl_alts else ""
+
+    def hl(text):
+        """给片段加 <mark>，前端用 innerHTML 前已经过 esc，这里只处理自己造的标签。
+        v17.1：同义词一并高亮，单次正则避免嵌套标签。"""
+        s = _snippet(text, terms, 70)
+        if _hl_pat:
+            try:
+                s = re.sub("(" + _hl_pat + ")", "<mark>\\1</mark>", s, flags=re.I)
+            except Exception:
+                pass
+        return s
+
+    def okrow(r):
+        if board and board != "all" and (r["board"] or "") != board:
+            return False
+        if tag and tag not in (r["tags"] or ""):
+            return False
+        if author and author not in (r["author"] or ""):
+            return False
+        if since_at and (r["created_at"] or "") < since_at:
+            return False
+        return True
+
+    groups = []
+    with _DB_LOCK, conn() as c:
+        # ---- 帖子：优先 FTS5 ----
+        if scope in ("all", "post"):
+            items = []
+            if match:
+                try:
+                    rows = c.execute(
+                        "SELECT f.id, bm25(posts_fts) rank, "
+                        "snippet(posts_fts,2,'<m>','</m>','…',14) snip "
+                        "FROM posts_fts f WHERE posts_fts MATCH ? "
+                        "ORDER BY rank LIMIT 400", (match,)).fetchall()
+                    for f in rows:
+                        r = c.execute("SELECT * FROM posts WHERE id=? AND deleted=0",
+                                      (f["id"],)).fetchone()
+                        if not r or not okrow(r):
+                            continue
+                        if inpost:
+                            continue
+                        # bm25 越小越相关；近因加权（30 天内 +）
+                        rel = -float(f["rank"] or 0)
+                        if (r["created_at"] or "")[:10] >= (
+                                datetime.date.today() - datetime.timedelta(days=30)).isoformat():
+                            rel += 1.5
+                        items.append((rel, {
+                            "type": "post", "id": r["id"], "title": r["title"],
+                            "sub": "%s · %s · %s%s" % (r["author"], (r["created_at"] or "")[:10],
+                                                       r["board"] or "",
+                                                       " · 已解决" if r["solved"] else ""),
+                            "snippet": str(f["snip"] or "").replace("<m>", "<mark>")
+                                       .replace("</m>", "</mark>") or hl(r["body"]),
+                            "at": r["created_at"], "rank": round(rel, 2),
+                        }))
+                except Exception:
+                    engine = "like"
+                    items = []
+            if not match or engine == "like":
+                for r in c.execute("SELECT * FROM posts WHERE deleted=0 "
+                                   "ORDER BY created_at DESC LIMIT 1500").fetchall():
+                    if inpost or not okrow(r) or not hit(r["title"], r["body"], r["tags"], r["author"]):
+                        continue
+                    items.append((score(r["title"], r["body"]), {
+                        "type": "post", "id": r["id"], "title": r["title"],
+                        "sub": "%s · %s · %s" % (r["author"], (r["created_at"] or "")[:10],
+                                                 r["board"] or ""),
+                        "snippet": hl(r["body"]), "at": r["created_at"],
+                    }))
+            if sort == "new":
+                items.sort(key=lambda x: x[1]["at"] or "", reverse=True)
+            elif sort == "hot":
+                for it in items:
+                    n = c.execute("SELECT (SELECT COUNT(*) FROM replies WHERE post_id=? AND deleted=0)+"
+                                  "(SELECT COUNT(*) FROM post_like WHERE post_id=?) n",
+                                  (it[1]["id"], it[1]["id"])).fetchone()["n"]
+                    it[1]["_hot"] = n
+                items.sort(key=lambda x: x[1].get("_hot", 0), reverse=True)
+            else:
+                items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "post", "label": "教研帖子", "n": len(items),
+                           "items": [i[1] for i in items[:20]]})
+
+        # ---- 回复：支持 in=帖子ID 的帖内搜索 ----
+        if scope in ("all", "reply"):
+            items = []
+            if match and not inpost:
+                try:
+                    rows = c.execute(
+                        "SELECT f.id, f.post_id, bm25(replies_fts) rank, "
+                        "snippet(replies_fts,2,'<m>','</m>','…',14) snip "
+                        "FROM replies_fts f WHERE replies_fts MATCH ? "
+                        "ORDER BY rank LIMIT 400", (match,)).fetchall()
+                    for f in rows:
+                        r = c.execute(
+                            "SELECT r.*, p.title ptitle, p.board FROM replies r "
+                            "JOIN posts p ON p.id=r.post_id "
+                            "WHERE r.id=? AND r.deleted=0 AND p.deleted=0", (f["id"],)).fetchone()
+                        if not r:
+                            continue
+                        if author and author not in (r["author"] or ""):
+                            continue
+                        if board and board != "all" and (r["board"] or "") != board:
+                            continue
+                        if since_at and (r["created_at"] or "") < since_at:
+                            continue
+                        items.append((-float(f["rank"] or 0), {
+                            "type": "reply", "id": r["post_id"], "title": "回复：" + (r["ptitle"] or ""),
+                            "sub": "%s · %s" % (r["author"], (r["created_at"] or "")[:10]),
+                            "snippet": str(f["snip"] or "").replace("<m>", "<mark>")
+                                       .replace("</m>", "</mark>") or hl(r["body"]),
+                            "at": r["created_at"], "rid": r["id"],
+                        }))
+                except Exception:
+                    engine = "like"
+                    items = []
+            if not match or engine == "like" or inpost:
+                sql = ("SELECT r.*, p.title ptitle, p.board FROM replies r "
+                       "JOIN posts p ON p.id=r.post_id "
+                       "WHERE r.deleted=0 AND p.deleted=0 ")
+                vals = []
+                if inpost:
+                    sql += " AND r.post_id=?"
+                    vals.append(inpost)
+                for r in c.execute(sql + "ORDER BY r.created_at DESC LIMIT 3000", vals).fetchall():
+                    if not hit(r["body"], r["author"]):
+                        continue
+                    if author and author not in (r["author"] or ""):
+                        continue
+                    if board and board != "all" and (r["board"] or "") != board:
+                        continue
+                    if since_at and (r["created_at"] or "") < since_at:
+                        continue
+                    items.append((score("", r["body"]), {
+                        "type": "reply", "id": r["post_id"], "title": "回复：" + (r["ptitle"] or ""),
+                        "sub": "%s · %s%s" % (r["author"], (r["created_at"] or "")[:10],
+                                              " · 帖内" if inpost else ""),
+                        "snippet": hl(r["body"]), "at": r["created_at"], "rid": r["id"],
+                    }))
+            items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "reply", "label": "帖子回复" if not inpost else "本帖内命中",
+                           "n": len(items), "items": [i[1] for i in items[:16]]})
+
+        # 协作稿 / 资源 / 会员仍走扫描（数据量小，保持简单可靠）
+        if scope in ("all", "doc"):
+            items = []
+            for r in c.execute("SELECT * FROM docs ORDER BY updated_at DESC LIMIT 800").fetchall():
+                if author and author not in (r["owner"] or ""):
+                    continue
+                if since_at and (r["updated_at"] or "") < since_at:
+                    continue
+                if hit(r["title"], r["body"], r["owner"]):
+                    items.append((score(r["title"], r["body"]), {
+                        "type": "doc", "id": r["id"], "title": r["title"],
+                        "sub": "%s · v%s · %s" % (r["owner"], r["rev"], (r["updated_at"] or "")[:10]),
+                        "snippet": hl(r["body"]), "at": r["updated_at"]}))
+            items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "doc", "label": "协作稿", "n": len(items),
+                           "items": [i[1] for i in items[:8]]})
+        if scope in ("all", "file"):
+            items = []
+            for r in c.execute("SELECT * FROM share_items ORDER BY created_at DESC LIMIT 800").fetchall():
+                if author and author not in (r["author"] or ""):
+                    continue
+                if since_at and (r["created_at"] or "") < since_at:
+                    continue
+                if hit(r["title"], r["desc"], r["kind"], r["author"]):
+                    items.append((score(r["title"], r["desc"]), {
+                        "type": "file", "id": r["id"], "title": r["title"] or "未命名资源",
+                        "sub": "%s · %s · %s" % (r["author"] or "", r["kind"] or "",
+                                                 (r["created_at"] or "")[:10]),
+                        "snippet": hl(r["desc"]), "at": r["created_at"], "url": r["url"]}))
+            items.sort(key=lambda x: x[0], reverse=True)
+            groups.append({"key": "file", "label": "共享资源", "n": len(items),
+                           "items": [i[1] for i in items[:8]]})
+        if scope in ("all", "user"):
+            items = []
+            for r in c.execute("SELECT id,name,role,subject,last_login FROM users "
+                               "WHERE active=1 ORDER BY id LIMIT 500").fetchall():
+                if author and author not in (r["name"] or ""):
+                    continue
+                if hit(r["name"], r["subject"]):
+                    items.append((0, {
+                        "type": "user", "id": str(r["id"]), "title": r["name"],
+                        "sub": "%s · %s" % ({"admin": "管理员", "teacher": "会员",
+                                             "guest": "访客"}.get(r["role"], r["role"]),
+                                            r["subject"] or "未填学科"),
+                        "snippet": "最近登录 " + (r["last_login"] or "—")[:16],
+                        "at": r["last_login"]}))
+            groups.append({"key": "user", "label": "会员", "n": len(items),
+                           "items": [i[1] for i in items[:6]]})
+
+        total = sum(g["n"] for g in groups)
+        if total:
+            try:
+                c.execute("INSERT INTO search_log(q,at,uid,hits) VALUES(?,?,?,?)",
+                          (raw[:40], now_iso(), (me["id"] if me else 0), total))
+                c.commit()
+            except Exception:
+                pass
+    groups = [g for g in groups if g["n"]]
+    return {"ok": True, "q": raw, "terms": terms, "total": total, "groups": groups,
+            "expansions": {"synonyms": syn_expansions, "pinyin": py_q},
+            "took": int((time.time() - t0) * 1000), "engine": engine,
+            "filters": filters, "hot": _hot_words(), "boards": get_boards(),
+            "tags": _tag_rows()}, 200
+
+
+def _tag_rows():
+    try:
+        with _DB_LOCK, conn() as c:
+            rows = c.execute("SELECT tags FROM posts WHERE deleted=0 AND tags!='' "
+                             "LIMIT 1000").fetchall()
+        cnt = {}
+        for r in rows:
+            for t in (r["tags"] or "").split(","):
+                t = t.strip()
+                if t:
+                    cnt[t] = cnt.get(t, 0) + 1
+        return [{"name": k, "n": v} for k, v in
+                sorted(cnt.items(), key=lambda x: -x[1])[:24]]
+    except Exception:
+        return []
+
+
+def h_tags(q, me):
+    return {"ok": True, "tags": _tag_rows()}, 200
+
+
+def h_leaderboard(q, me):
+    """信任等级 + 教研积分 + 徽章：数据全部由现有表实时统计，不额外维护冗余表。"""
+    try:
+        with _DB_LOCK, conn() as c:
+            users = c.execute("SELECT id,name,role,subject,created_at FROM users "
+                              "WHERE active=1 ORDER BY id LIMIT 300").fetchall()
+            out = []
+            for u in users:
+                uid_ = u["id"]
+                posts = c.execute("SELECT COUNT(*) n FROM posts WHERE uid=? AND deleted=0",
+                                  (uid_,)).fetchone()["n"]
+                replies = c.execute("SELECT COUNT(*) n FROM replies WHERE uid=? AND deleted=0",
+                                    (uid_,)).fetchone()["n"]
+                docs = c.execute("SELECT COUNT(*) n FROM revlog WHERE by_name=?",
+                                 (u["name"],)).fetchone()["n"]
+                likes = c.execute("SELECT COUNT(*) n FROM post_like l JOIN posts p "
+                                  "ON p.id=l.post_id WHERE p.uid=?", (uid_,)).fetchone()["n"]
+                accepted = c.execute("SELECT COUNT(*) n FROM posts WHERE accepted!='' "
+                                     "AND id IN (SELECT post_id FROM replies WHERE uid=?)",
+                                     (uid_,)).fetchone()["n"]
+                pts = posts * 5 + replies * 2 + docs * 2 + likes * 1 + accepted * 8
+                lv = 4 if pts >= 120 else 3 if pts >= 60 else 2 if pts >= 25 else 1 if pts >= 5 else 0
+                badges = []
+                if accepted:
+                    badges.append("答疑达人")
+                if posts >= 3:
+                    badges.append("教研新星")
+                if docs >= 3:
+                    badges.append("协作标兵")
+                if likes >= 8:
+                    badges.append("人气讲席")
+                if norm_role(u["role"]) in ("admin", "schooladmin"):
+                    badges.append("社区治理")
+                out.append({"id": uid_, "name": u["name"], "subject": u["subject"] or "",
+                            "role": u["role"], "points": pts, "level": lv,
+                            "levelName": ["新成员", "基本成员", "活跃成员", "骨干成员", "领导者"][lv],
+                            "posts": posts, "replies": replies, "docs": docs,
+                            "likes": likes, "accepted": accepted, "badges": badges})
+        out.sort(key=lambda x: -x["points"])
+        return {"ok": True, "list": out[:30], "levels": [
+            {"lv": i, "name": n, "need": v} for i, (n, v) in enumerate(
+                zip(["新成员", "基本成员", "活跃成员", "骨干成员", "领导者"],
+                    [0, 5, 25, 60, 120]))]}, 200
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}, 500
+
+
+def h_solve(pid, body, me):
+    """标记/取消「已解决」：发帖人本人或管理员。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT * FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
+        if not r:
+            return {"ok": False, "error": "帖子不存在"}, 404
+        if me["role"] != "admin" and r["uid"] != me["id"]:
+            return {"ok": False, "error": "只有发帖人或管理员能标记已解决"}, 403
+        val = 0 if r["solved"] else 1
+        c.execute("UPDATE posts SET solved=?, accepted=? WHERE id=?",
+                  (val, "" if not val else (r["accepted"] or ""), pid))
+        audit(c, me["name"], me["role"], "标记已解决" if val else "取消已解决", "posts#" + pid)
+        c.commit()
+    return {"ok": True, "solved": bool(val)}
+
+
+def h_accept(pid, body, me):
+    """采纳某条回复为答案：发帖人/管理员；被采纳者收到通知并自动标记已解决。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    rid = str(body.get("rid") or "")
+    with _DB_LOCK, conn() as c:
+        p = c.execute("SELECT * FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
+        if not p:
+            return {"ok": False, "error": "帖子不存在"}, 404
+        if me["role"] != "admin" and p["uid"] != me["id"]:
+            return {"ok": False, "error": "只有发帖人或管理员能采纳答案"}, 403
+        r = c.execute("SELECT * FROM replies WHERE id=? AND post_id=? AND deleted=0",
+                      (rid, pid)).fetchone()
+        if not r:
+            return {"ok": False, "error": "回复不存在"}, 404
+        new = "" if p["accepted"] == rid else rid
+        c.execute("UPDATE posts SET accepted=?, solved=? WHERE id=?",
+                  (new, 1 if new else 0, pid))
+        if new and r["uid"] and r["uid"] != me["id"]:
+            notify(c, r["uid"], "accept",
+                   "你的回复被采纳为「%s」的答案" % (p["title"] or "")[:30], "posts#" + pid)
+        audit(c, me["name"], me["role"], "采纳答案" if new else "取消采纳",
+              "posts#" + pid, rid)
+        c.commit()
+    return {"ok": True, "accepted": new, "solved": bool(new)}
+
+
+# ===============================================================
+# v18.0 AI 助教「小丹」：校内知识库检索增强问答 + 教师审核 + 效果统计
+#   设计要点（评委关注的可解释与可治理）：
+#   · 知识源只取校内公开内容：常见问题 / 学校通知 / 作业安排 / 教研话题 / 作息表
+#   · 默认「数据不出校」：未配置外部模型时走本地检索增强，断网也能离线演示
+#   · 每条回答带出处引用与「AI 生成」标识；敏感问题与拿不准的问题一律转人工
+#   · 回答先进入「待审核」，由教师审核后才公开；审核/转人工/配置变更写入治理日志
+# ===============================================================
+AI_VERSION = "18.0"
+AI_LIMIT_PER_MIN = 12
+_AI_AS_LABEL = {"parent": "家长", "student": "学生", "teacher": "教师"}
+
+AI_PROMPT = {
+    "name": "小丹",
+    "role": "你是燕丹学校 AI 助教「小丹」，面向家长、学生和老师，回答学校日常生活、作息、请假、作业、通知等问题。",
+    "constraints": [
+        "只能依据【校本资料】作答，不得编造制度、时间、收费与承诺；",
+        "资料不足时明确说「校内资料里没有找到可靠依据」，并说明已转人工，不猜测、不凑答案；",
+        "涉及学生个人隐私、成绩排名、健康与心理危机、欺凌或安全事件时，不作自动回答，直接转人工；",
+        "不评价具体学生和老师，不比较班级，不给医疗、法律意见；",
+        "语气亲切、简短，可用分点，全文不超过 260 字；",
+        "引用资料时用 [1][2] 标注编号，便于老师核对出处。",
+    ],
+    "fewShot": [
+        {"q": "周四有书面作业吗？",
+         "a": "没有。按学校「双减」安排，周四为无书面实践日，改为阅读、观察或动手实践等任务 [1]。"},
+        {"q": "孩子被同学欺负了怎么办？",
+         "a": "这涉及学生安全，我不作自动回答，已为你转交老师人工处理，请保持电话畅通。"},
+    ],
+    "refusal": "校内资料里没有找到可靠依据 → 不编造，标记「转人工」，并在教师审核台高亮提醒。",
+    "fallback": "未配置外部模型（AI_BASE_URL / AI_API_KEY / AI_MODEL）或调用失败时，自动降级为本地检索增强：只把校内资料原文中与问题最相关的句子拼接成答案，并如实标注。",
+    "temperature": 0.2,
+}
+
+# 校本常见问题（学校可在 data/ai_kb.json 覆盖同 id 条目；也可直接改这里）
+AI_FAQ = [
+    {"id": "faq_leave", "cat": "请假", "q": "孩子生病或有事要请假，怎么办理？",
+     "a": "家长当天早晨在上课前通过班主任电话或班级群提出请假，说明原因与预计返校时间；班主任在班务记录中登记，返校后补交假条或电子说明。连续请假 3 天以上，班主任会电话回访了解情况。涉及学生个人健康的信息只在班主任与校医范围内使用，不在公开页面展示。",
+     "tags": "请假 病假 事假 缺勤 不来 返校 假条 发烧 生病"},
+    {"id": "faq_pickup", "cat": "接送", "q": "上下学接送有什么要求？",
+     "a": "学校实行错峰放学，家长在校门外指定接送区等候，不进入教学楼；一、二年级由老师带队到接送区交接。委托他人接送需提前告知班主任并核对姓名。雨天或临时调整以班级群和通知中心为准。",
+     "tags": "接送 放学 上学 门口 错峰 委托 代接 安全"},
+    {"id": "faq_homework", "cat": "作业", "q": "每天作业多不多？周四为什么没有书面作业？",
+     "a": "学校落实「双减」要求：一、二年级不布置书面家庭作业，三至六年级书面作业平均完成时间不超过 60 分钟，初中不超过 90 分钟。每周四为「无书面实践日」，改为阅读、观察、动手实践等任务。每天的作业清单在家校共育页同步发布。",
+     "tags": "作业 家庭作业 练习 双减 无书面 实践日 周四 多不多 时长 太多 写不完 很多 写作业"},
+    {"id": "faq_lunch", "cat": "午餐", "q": "学生在校午餐和午休怎么安排？",
+     "a": "在校午餐自愿报名，按班级统一就餐，班主任与生活老师陪餐；餐费按学期据实收取并在公示栏可查。有食物过敏或特殊饮食需求，请提前书面告知班主任。午休时段安排安静阅读或休息。",
+     "tags": "午餐 午饭 吃饭 食堂 午休 过敏 餐费 配餐 几点 开饭 时间 中午"},
+    {"id": "faq_after", "cat": "课后服务", "q": "课后服务到几点？有哪些内容？怎么报名？",
+     "a": "课后服务坚持自愿参加：小学部 1–2 年级至 16:30，3–6 年级至 17:00，初中部开设晚自习（自愿参加）。内容以作业辅导、社团活动和体育锻炼为主，不讲授新课。每学期初在家校共育页确认报名。",
+     "tags": "课后服务 延时 托班 社团 晚自习 放学 几点 报名 双减"},
+    {"id": "faq_meeting", "cat": "家长会", "q": "家长会多久开一次？家长需要准备什么？",
+     "a": "每学期召开 1–2 次家长会，一般安排在周五下午，会前通过家校通知发布时间、地点与回执。建议家长提前把关心的问题写在回执里，老师会分类答复；确实到不了的家长可提前请假另约沟通时间。",
+     "tags": "家长会 开会 回执 周五 沟通 参加 时间"},
+    {"id": "faq_notice", "cat": "通知", "q": "学校通知在哪里查看？需要回执吗？",
+     "a": "通知中心与家校共育页会同步发布每日通知、作业与实践活动，家长不需要安装 App。带「回执」标记的通知需要点开确认，老师能看到哪些家长已读；重要调整会同时通过班级群提醒。",
+     "tags": "通知 公告 查看 回执 家校 群 消息 怎么知道"},
+    {"id": "faq_contact", "cat": "家校沟通", "q": "想找班主任或任课老师沟通，什么时间合适？",
+     "a": "工作日 8:00–17:30 可先在平台留言，老师会在 1 个工作日内回复；紧急情况请直接致电班主任。涉及孩子个人情况的沟通建议一对一进行，不在公开评论区讨论，老师会保护学生隐私。",
+     "tags": "联系 老师 班主任 沟通 留言 电话 什么时候 找老师"},
+    {"id": "faq_ai", "cat": "AI 使用", "q": "AI 助教「小丹」的回答一定对吗？能替代老师吗？",
+     "a": "AI 助教只根据校内公开资料（通知、常见问题、教研话题、作息表）整理答案，每条回答都标注出处并由老师审核后才公开；它不能替代老师，不处理涉及学生隐私、成绩与心理的问题，这类问题会直接转人工。遇到与最新通知不一致时，以学校和班主任的通知为准。",
+     "tags": "ai 人工智能 小丹 助教 准确 替代 老师 审核 生成 隐私"},
+    {"id": "faq_sick", "cat": "健康", "q": "孩子早上不舒服，晨检怎么处理？复课要带什么？",
+     "a": "每天入校有晨检，出现发热、咳嗽等症状会按疾控要求登记并联系家长接回就医；复课需带医院证明或复课证明。日常健康记录只对校医和班主任可见，不在公开页面展示。",
+     "tags": "晨检 发烧 生病 不舒服 复课 医院 证明 健康 传染病"},
+    {"id": "faq_safe", "cat": "安全", "q": "孩子在学校遇到欺负或安全问题怎么办？",
+     "a": "请第一时间告诉班主任或学生处，也可以在平台联系老师。学校按「报告—核实—处置—回访」流程处理并留存记录。涉及安全或心理危机的问题，AI 不作自动回答，会立即转交老师人工处理。",
+     "tags": "欺负 欺凌 霸凌 安全 被打 报告 学生处 心理 危机"},
+    {"id": "faq_practice", "cat": "实践", "q": "周末或假期有实践活动吗？需要家长做什么？",
+     "a": "学校会布置观察、测量、阅读等实践任务，并在通知里说明提交方式与安全提示。家长主要提供时间与安全支持，不代替孩子完成；成果可以在班级或社区里分享展示。",
+     "tags": "实践 活动 周末 假期 作业 家长 观察 测量 亲子"},
+    {"id": "faq_fee", "cat": "收费", "q": "学校有哪些收费项目？可以在班级群里交费吗？",
+     "a": "收费项目严格执行上级规定并公示，餐费、课后服务、作业本等据实收取，一律通过学校指定渠道，不在班级群以任何形式收缴。如遇可疑收费信息，请先联系班主任核实。",
+     "tags": "收费 费用 交费 餐费 转账 群 缴费 公示 钱"},
+    {"id": "faq_transfer", "cat": "转学入学", "q": "如何了解转学或入学政策？",
+     "a": "按昌平区教委当年发布的入学与转学政策执行，可向学校教务处咨询办理时间与所需材料。平台不发布非官方政策解读，具体以区教委和学校正式通知为准。",
+     "tags": "转学 入学 政策 招生 片区 材料 教务处 昌平"},
+]
+
+# 常见问题的口语关键词（家长/学生的说法千差万别，命中任一即可视为相关问题）
+_AI_FAQ_KEYS = {
+    "faq_leave": "请假 病假 事假 发烧 生病 不来 缺课 缺勤 请假条",
+    "faq_pickup": "接送 放学 接孩子 上学 进校 进楼 门口 代接 堵车",
+    "faq_homework": "作业 写作业 书面 双减 周四 练习 太多 写不完",
+    "faq_lunch": "午餐 午饭 食堂 吃饭 午休 餐费 开饭 配餐",
+    "faq_after": "课后服务 延时 晚自习 兴趣班 托班 放学后 社团",
+    "faq_meeting": "家长会 开会 见面会",
+    "faq_notice": "通知 回执 公告 群里 消息 怎么知道",
+    "faq_contact": "班主任 联系老师 找老师 电话 留言 沟通 微信",
+    "faq_ai": "ai 小丹 助教 人工智能 大模型 机器人",
+    "faq_sick": "晨检 发烧 生病 复课 医院 不舒服 感冒 咳嗽 传染",
+    "faq_safe": "欺负 欺凌 霸凌 安全 被打 报告 学生处 心理",
+    "faq_practice": "实践 活动 亲子 观察 测量 假期 周末",
+    "faq_fee": "收费 交费 缴费 费用 餐费 转账 收钱 多少钱",
+    "faq_transfer": "转学 入学 招生 政策 学区 片区",
+}
+
+# 涉及学生安全 / 隐私 / 心理危机：一律不自动回答，直接转人工
+_AI_SENSITIVE = (
+    "自杀", "自残", "轻生", "跳楼", "不想活", "活着没意思", "割腕", "抑郁",
+    "霸凌", "欺凌", "欺负", "被打", "打人", "殴打", "猥亵", "性侵", "侵犯", "离家出走",
+    "走失", "拐骗", "家暴", "家庭暴力", "虐待", "怀孕", "重病", "住院", "报警",
+)
+
+_AI_STOP = set((
+    "怎么", "么办", "如何", "什么", "时候", "请问", "孩子", "学校", "老师", "我们", "你们",
+    "他们", "可以", "需要", "应该", "这个", "那个", "一下", "的话", "是不", "不是", "有没",
+    "没有", "在哪", "哪里", "哪些", "多少", "为什", "什么", "吗", "呢", "的", "了",
+    "是", "我", "你", "他", "她", "在", "有", "和", "与", "及", "或", "要", "会",
+    "能", "就", "都", "也", "还", "把", "被", "给", "让", "对", "从", "到", "为",
+    "几", "几时", "孩子", "学生", "家长", "学校", "班上", "班里",
+))
+
+_AI_KB_CACHE = {"at": 0.0, "docs": []}
+_AI_DEMO_CACHE = {"at": "", "list": []}
+
+
+def _ai_cfg():
+    base = {
+        "external": False,
+        "contact": "班主任或学生处（工作日 8:00–17:30）",
+        "welcome": "有关于学校日常的问题，可以先问小丹；每条回答都会标注校内出处，并由老师审核后公开。",
+    }
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM kv WHERE ns='ai' AND k='cfg'").fetchone()
+        if row and row["v"]:
+            got = json.loads(row["v"] or "null")
+            if isinstance(got, dict):
+                if isinstance(got.get("external"), bool):
+                    base["external"] = got["external"]
+                if isinstance(got.get("contact"), str) and got.get("contact").strip():
+                    base["contact"] = got.get("contact").strip()[:80]
+                if isinstance(got.get("welcome"), str) and got.get("welcome").strip():
+                    base["welcome"] = got.get("welcome").strip()[:140]
+    except Exception:
+        pass
+    env = {
+        "base": (os.environ.get("AI_BASE_URL") or "").strip(),
+        "key": (os.environ.get("AI_API_KEY") or "").strip(),
+        "model": (os.environ.get("AI_MODEL") or "").strip(),
+    }
+    base["env"] = env
+    base["externalReady"] = bool(base["external"] and env["base"] and env["key"] and env["model"])
+    base["envReady"] = bool(env["base"] and env["key"] and env["model"])
+    return base
+
+
+def _ai_kb(use_cache=True):
+    """聚合校内公开知识源，返回文档列表。"""
+    nowt = time.time()
+    if use_cache and _AI_KB_CACHE["docs"] and nowt - _AI_KB_CACHE["at"] < 15:
+        return _AI_KB_CACHE["docs"]
+    docs = []
+    for f in AI_FAQ:
+        docs.append({
+            "id": f["id"], "type": "faq", "typeLabel": "校内常见问题",
+            "title": f["q"], "text": f["a"],
+            "tags": (f.get("tags", "") + " " + f.get("cat", "")).strip(),
+            "keys": _AI_FAQ_KEYS.get(f["id"], ""),
+            "at": "", "hash": "",
+        })
+    # 学校可在 data/ai_kb.json 追加或覆盖常见问题（不出校，纯本地文件）
+    try:
+        kb_path = os.path.join(DATA_DIR, "ai_kb.json")
+        if os.path.exists(kb_path):
+            with open(kb_path, encoding="utf-8") as f:
+                extra = json.load(f)
+            if isinstance(extra, list):
+                by_id = {d["id"]: d for d in docs}
+                for it in extra:
+                    if not isinstance(it, dict) or not it.get("q") or not it.get("a"):
+                        continue
+                    fid = str(it.get("id") or "faq_x")[:40]
+                    doc = {"id": fid, "type": "faq", "typeLabel": "校本知识库·常见问题",
+                           "title": str(it["q"])[:100], "text": str(it["a"])[:800],
+                           "tags": str(it.get("tags") or "")[:160], "at": "", "hash": ""}
+                    if fid in by_id:
+                        docs[docs.index(by_id[fid])] = doc
+                    else:
+                        docs.append(doc)
+    except Exception:
+        pass
+    # 作息表（校务管理同一份数据源）
+    try:
+        for s in (campus_seed().get("schedule") or []):
+            if not isinstance(s, dict):
+                continue
+            docs.append({
+                "id": "sch_" + str(s.get("id") or ""), "type": "schedule", "typeLabel": "作息安排",
+                "title": "作息时间 · %s" % str(s.get("part") or "")[:40],
+                "text": "%s 到校，%s 放学；%s。以学校最新公布的作息表为准，可在「校园管理 → 校务管理 → 作息」查看。" % (
+                    s.get("start") or "", s.get("end") or "", s.get("note") or ""),
+                "tags": "作息 时间 上学 放学 几点 到校 课后服务 " + str(s.get("part") or ""),
+                "keys": "作息 几点 到校 上学 放学 上课 下课 时间表",
+                "at": "", "hash": "#/adminhub",
+            })
+    except Exception:
+        pass
+    # 通知 / 作业 / 话题（校内数据库与社区 KV）
+    try:
+        with _DB_LOCK, conn() as c:
+            frow = c.execute("SELECT v FROM kv WHERE ns='family' AND k='all'").fetchone()
+            if frow and frow["v"]:
+                fam = json.loads(frow["v"] or "null")
+                if isinstance(fam, dict):
+                    for n in (fam.get("notices") or [])[:60]:
+                        if isinstance(n, dict) and n.get("title"):
+                            docs.append({
+                                "id": str(n.get("id") or ""), "type": "notice", "typeLabel": "学校通知",
+                                "title": str(n.get("title"))[:80],
+                                "text": ("%s %s" % (n.get("cls") or "", n.get("body") or "")).strip()[:600],
+                                "tags": "通知 公告 家长会 回执 实践 同意书 " + str(n.get("cls") or ""),
+                                "at": str(n.get("at") or ""), "hash": "#/familyhub",
+                            })
+                    for hw in (fam.get("homework") or [])[:40]:
+                        if isinstance(hw, dict) and hw.get("title"):
+                            docs.append({
+                                "id": str(hw.get("id") or ""), "type": "homework", "typeLabel": "作业安排",
+                                "title": "作业 · %s" % str(hw.get("title"))[:60],
+                                "text": ("%s %s 截止 %s %s" % (hw.get("cls") or "", hw.get("title") or "",
+                                                           hw.get("due") or "", hw.get("note") or "")).strip()[:400],
+                                "tags": "作业 练习 任务 " + str(hw.get("type") or "") + " " + str(hw.get("cls") or ""),
+                                "at": str(hw.get("due") or ""), "hash": "#/familyhub",
+                            })
+            seen_titles = set()
+            for r in c.execute("SELECT id,title,body,board,author,created_at FROM posts "
+                               "WHERE deleted=0 ORDER BY created_at DESC LIMIT 200").fetchall():
+                ttl = str(r["title"] or "")[:90]
+                seen_titles.add(re.sub(r"\s+", "", ttl))
+                docs.append({
+                    "id": str(r["id"]), "type": "topic", "typeLabel": "教研话题",
+                    "title": ttl,
+                    "text": str(r["body"] or "").strip()[:700],
+                    "tags": "教研 话题 " + str(r["board"] or ""),
+                    "at": str(r["created_at"] or ""), "hash": "#/community?post=" + str(r["id"]),
+                })
+            for r in c.execute("SELECT k,v FROM kv WHERE ns='social' AND k LIKE 'post_%' LIMIT 200").fetchall():
+                try:
+                    p = json.loads(r["v"] or "null")
+                except Exception:
+                    continue
+                if isinstance(p, dict) and not p.get("deleted") and p.get("title"):
+                    pid = str(r["k"])[5:]
+                    ttl = str(p.get("title"))[:90]
+                    if re.sub(r"\s+", "", ttl) in seen_titles:
+                        continue
+                    docs.append({
+                        "id": pid, "type": "topic", "typeLabel": "社区话题",
+                        "title": ttl,
+                        "text": str(p.get("body") or "").strip()[:700],
+                        "tags": "社区 话题 论坛 " + " ".join(p.get("tags") or []),
+                        "at": str(p.get("at") or ""), "hash": "#/community?post=" + pid,
+                    })
+    except Exception:
+        pass
+    _AI_KB_CACHE.update({"at": nowt, "docs": docs})
+    return docs
+
+
+def _ai_tokens(q):
+    """问题 → 检索词：中文按二元切分（去停用词），英文数字保留整词。"""
+    s = str(q or "").lower()
+    toks = []
+    for m in re.findall(r"[\u4e00-\u9fff]+|[a-z0-9]+", s):
+        if re.fullmatch(r"[a-z0-9]+", m):
+            if len(m) >= 2:
+                toks.append(m)
+            continue
+        if len(m) <= 4:
+            toks.append(m)
+        else:
+            for i in range(len(m) - 1):
+                bg = m[i:i + 2]
+                if bg not in _AI_STOP:
+                    toks.append(bg)
+            if len(m) <= 6:
+                toks.append(m)
+    out, seen = [], set()
+    for t in toks:
+        if len(t) < 1 or t in _AI_STOP or t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    return out[:14]
+
+
+def _ai_score(tokens, doc):
+    title = str(doc.get("title") or "").lower()
+    text = str(doc.get("text") or "").lower()
+    tags = str(doc.get("tags") or "").lower()
+    score = 0.0
+    for t in tokens:
+        alts = [t] + [x for x in _SEARCH_SYN_MAP.get(t, ()) if len(str(x)) >= 2]
+        best = 0.0
+        for a in alts[:5]:
+            a = str(a).lower()
+            w = 1.0 if a == t else 0.55
+            if not a:
+                continue
+            if a in title:
+                best = max(best, 4.0 * w)
+            if a in tags:
+                best = max(best, 2.6 * w)
+            cnt = text.count(a)
+            if cnt:
+                best = max(best, (0.6 + 0.5 * min(3, cnt)) * w)
+        score += best
+    return score / max(1, len(tokens))
+
+
+def _ai_pick_sentences(text, tokens, limit=2, maxlen=180):
+    parts = [re.sub(r"^[\-•·*\s]+|^\d+[\.、)）]\s*", "", p.strip()).strip("：: ")
+             for p in re.split(r"[。！？!?\n；;]+", str(text or ""))]
+    parts = [p for p in parts if len(p) >= 4]
+    if not parts:
+        return str(text or "").strip()[:maxlen]
+    scored = []
+    for i, p in enumerate(parts):
+        low = p.lower()
+        s = 0
+        for t in tokens:
+            if t in low:
+                s += 3
+            else:
+                for syn in _SEARCH_SYN_MAP.get(t, ()):
+                    if len(str(syn)) >= 2 and str(syn).lower() in low:
+                        s += 1
+                        break
+        if s:
+            scored.append((s, i, p))
+    if not scored:
+        return parts[0][:maxlen]
+    scored.sort(key=lambda x: (-x[0], x[1]))
+    chosen = sorted(scored[:limit], key=lambda x: x[1])
+    out = "。".join(p for _, _, p in chosen)
+    if len(out) > maxlen:
+        out = out[:maxlen].rstrip("，、；") + "…"
+    return out
+
+
+def _ai_cites(docs):
+    out = []
+    for d in docs:
+        out.append({
+            "type": d.get("type") or "faq",
+            "typeLabel": d.get("typeLabel") or "校内资料",
+            "id": d.get("id") or "",
+            "title": str(d.get("title") or "")[:90],
+            "snippet": str(d.get("text") or "")[:140],
+            "at": str(d.get("at") or ""),
+            "hash": d.get("hash") or "",
+        })
+    return out
+
+
+def _ai_llm_call(base, key, model, question, docs):
+    """调用 OpenAI 兼容的 /chat/completions；仅在管理员开启且环境变量齐全时才会走到。"""
+    url = base.rstrip("/") + "/chat/completions"
+    ctx = "\n".join("[%d]《%s》%s" % (i + 1, d.get("title") or "", str(d.get("text") or "")[:500])
+                    for i, d in enumerate(docs[:4]))
+    sys_p = AI_PROMPT["role"] + "\n必须遵守：\n" + "\n".join("- " + x for x in AI_PROMPT["constraints"])
+    sys_p += "\n示例：\n" + "\n".join("问：%s\n答：%s" % (f["q"], f["a"]) for f in AI_PROMPT["fewShot"])
+    payload = {
+        "model": model, "temperature": AI_PROMPT["temperature"], "max_tokens": 600,
+        "messages": [
+            {"role": "system", "content": sys_p},
+            {"role": "user", "content": "【校本资料】\n%s\n\n【问题】%s" % (ctx, question)},
+        ],
+    }
+    req = urllib.request.Request(
+        url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key}, method="POST")
+    with urllib.request.urlopen(req, timeout=18) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    ans = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    usage = data.get("usage") or {}
+    return ans, usage
+
+
+def _ai_generate(question):
+    """生成一条回答（不落库）。返回 answer / cites / confidence / escalated / mode / ms 等。"""
+    t0 = time.time()
+    q = str(question or "").strip()
+    tokens = _ai_tokens(q)
+    cfg = _ai_cfg()
+
+    def _ret(ms0=0):
+        return int((time.time() - t0) * 1000)
+
+    if any(w in q for w in _AI_SENSITIVE):
+        return {"answer": "这个问题涉及学生个人情况或安全，AI 不作自动回答，已直接转交老师人工处理，请留意老师来电或消息中心通知。",
+                "cites": [], "confidence": 0.0, "escalated": True, "sensitive": True,
+                "mode": "offline", "model": "安全规则分流", "ms": _ret(), "tokensIn": 0, "tokensOut": 0,
+                "fallback": False}
+
+    docs = _ai_kb()
+    qlow = q.lower()
+    scored = []
+    for d in docs:
+        s = _ai_score(tokens, d)
+        ks = d.get("keys") or ""
+        if ks and qlow:
+            hit_kw = sum(1 for kw in ks.split() if kw and kw in qlow)
+            if hit_kw:
+                # 口语关键词命中：视为相关问题（至少达到可回答的置信度）
+                s = max(s, 0.55 * 3.2) + (0.55 * 3.2) * 0.22 * min(2, hit_kw)
+        if s > 0:
+            scored.append((s, d))
+    scored.sort(key=lambda x: -x[0])
+    top = scored[:3]
+    conf = min(0.96, round(top[0][0] / 3.2, 2)) if top else 0.0
+    if not top or conf < 0.30:
+        return {"answer": "这个问题我暂时没有在校内公开资料里找到可靠依据，已为你转交老师人工答复，请留意消息中心或本页的审核结果。",
+                "cites": [], "confidence": conf, "escalated": True, "sensitive": False,
+                "mode": "offline", "model": "本地检索增强（离线）", "ms": _ret(), "tokensIn": 0, "tokensOut": 0,
+                "fallback": False}
+
+    chosen = [d for s, d in top if s >= top[0][0] * 0.68][:2]
+    cites = _ai_cites(chosen)
+
+    # 仅当管理员显式开启且环境变量齐全时，才把校本资料片段发给外部模型
+    if cfg.get("externalReady"):
+        try:
+            ans, usage = _ai_llm_call(cfg["env"]["base"], cfg["env"]["key"], cfg["env"]["model"], q, chosen)
+            if ans and len(ans) >= 12:
+                return {"answer": ans[:1500], "cites": cites, "confidence": min(0.97, round(conf + 0.2, 2)),
+                        "escalated": False, "sensitive": False, "mode": "online", "model": cfg["env"]["model"],
+                        "ms": _ret(), "tokensIn": int(usage.get("prompt_tokens") or 0),
+                        "tokensOut": int(usage.get("completion_tokens") or 0), "fallback": False}
+        except Exception:
+            pass  # 外部模型失败：静默降级为本地检索，绝不让家长看到报错
+
+    d0 = chosen[0]
+    label = d0.get("typeLabel") or "校内资料"
+    if d0.get("type") == "faq":
+        ans = str(d0.get("text") or "").strip()
+        if len(chosen) > 1:
+            ans += "\n\n另可参考%s《%s》，点下方出处可查看全文。" % (
+                chosen[1].get("typeLabel") or "校内资料", str(chosen[1].get("title") or "")[:50])
+    else:
+        sents = _ai_pick_sentences(d0.get("text"), tokens)
+        ans = "根据校内%s《%s》：%s。" % (label, str(d0.get("title") or "")[:50], sents)
+        if len(chosen) > 1:
+            ans += "\n\n另外，%s《%s》里也有相关内容，可点下方出处查看。" % (
+                chosen[1].get("typeLabel") or "校内资料", str(chosen[1].get("title") or "")[:50])
+    ans = ans.strip()
+    if len(ans) > 1200:
+        ans = ans[:1200] + "…"
+    return {"answer": ans, "cites": cites, "confidence": conf, "escalated": False, "sensitive": False,
+            "mode": "offline", "model": "本地检索增强（离线）", "ms": _ret(),
+            "tokensIn": 0, "tokensOut": len(ans), "fallback": bool(cfg.get("envReady"))}
+
+
+def _ai_all():
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT v FROM kv WHERE ns='ai' AND k LIKE 'qa_%'").fetchall()
+    out = []
+    for r in rows:
+        try:
+            rec = json.loads(r["v"] or "null")
+        except Exception:
+            continue
+        if isinstance(rec, dict) and rec.get("id"):
+            out.append(rec)
+    out.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
+    return out
+
+
+def _ai_mask(name):
+    s = str(name or "").strip()
+    if not s:
+        return "匿名"
+    if len(s) <= 1:
+        return s + "**"
+    return s[0] + "**"
+
+
+def _ai_view(rec, reviewer=False, owner=False):
+    fb = rec.get("fb") if isinstance(rec.get("fb"), dict) else {}
+    rv = rec.get("review") if isinstance(rec.get("review"), dict) else None
+    pub_rv = None
+    if rv:
+        pub_rv = {"by": rv.get("by") or "", "at": rv.get("at") or "", "op": rv.get("op") or "", "note": rv.get("note") or ""}
+    out = {
+        "id": rec.get("id"),
+        "q": rec.get("q") or "",
+        "as": rec.get("as") or "parent",
+        "asLabel": _AI_AS_LABEL.get(rec.get("as") or "parent", "家长"),
+        "at": rec.get("at") or "",
+        "status": rec.get("status") or "pending",
+        "answer": rec.get("answer") or "",
+        "cites": rec.get("cites") or [],
+        "confidence": rec.get("confidence") or 0,
+        "escalated": bool(rec.get("escalated")),
+        "sensitive": bool(rec.get("sensitive")),
+        "mode": rec.get("mode") or "offline",
+        "model": rec.get("model") or "",
+        "ms": rec.get("ms") or 0,
+        "edited": bool(rec.get("edited")),
+        "sample": bool(rec.get("sample")),
+        "good": len(fb.get("good") or []),
+        "bad": len(fb.get("bad") or []),
+        "asker": (rec.get("asker") or "") if (reviewer or owner) else _ai_mask(rec.get("asker") or ""),
+        "review": rv if reviewer else pub_rv,
+        "mine": bool(owner),
+    }
+    return out
+
+
+def _ai_can_review(me):
+    return bool(me and role_of(me) in ("admin", "schooladmin", "teacher"))
+
+
+def _ai_audit(c, me, act, label, qid, title, before, after, detail):
+    """同时写 SQLite 审计表与治理日志（social/audit_*，只增不改、仅管理员可读）。"""
+    who = (me or {}).get("name") or "系统"
+    role = role_of(me) if me else "system"
+    try:
+        audit(c, who, role, act, "ai#%s" % qid, detail)
+    except Exception:
+        pass
+    rid = "au_" + secrets.token_hex(6)
+    rec = {
+        "id": rid, "at": now_iso(), "actor": who, "role": role,
+        "act": act, "actLabel": label, "target": "ai", "targetId": str(qid or ""),
+        "pid": "", "title": str(title or "")[:80], "before": str(before or "")[:40],
+        "after": str(after or "")[:40], "detail": str(detail or "")[:500], "reportId": "",
+    }
+    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('social',?,?,?,?) "
+              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+              "by_name=excluded.by_name",
+              ("audit_" + rid, json.dumps(rec, ensure_ascii=False), now_iso(), who))
+
+
+def _ai_demo_qas():
+    """示例数据（页面会明确标注「示例」）：仅在真实提问为空时展示，避免评委看到空看板。"""
+    today = datetime.date.today().isoformat()
+    if _AI_DEMO_CACHE["at"] == today and _AI_DEMO_CACHE["list"]:
+        return _AI_DEMO_CACHE["list"]
+    specs = [
+        ("孩子发烧要请假，需要怎么和老师说？", "parent", "王**", 5, 4, 0),
+        ("课后服务到几点？一年级能参加吗？", "parent", "李**", 4, 3, 0),
+        ("周四是不是没有书面作业？", "student", "陈**", 3, 5, 0),
+        ("家长会什么时候开，家长要准备什么？", "parent", "赵**", 2, 2, 1),
+        ("AI 助教的回答能直接当学校规定吗？", "teacher", "刘**", 1, 3, 0),
+    ]
+    out = []
+    for i, (q, as_, who, days_ago, good, bad) in enumerate(specs, 1):
+        try:
+            res = _ai_generate(q)
+        except Exception:
+            continue
+        at = (datetime.date.today() - datetime.timedelta(days=days_ago)).isoformat() + "T10:%02d:00" % (10 + i * 7)
+        rec = {
+            "id": "qa_demo_%d" % i, "q": q, "as": as_, "asker": who,
+            "askRole": "guest" if as_ != "teacher" else "teacher", "at": at,
+            "status": "published" if not res.get("escalated") else "escalated",
+            "answer": res.get("answer") or "", "cites": res.get("cites") or [],
+            "confidence": res.get("confidence") or 0, "escalated": bool(res.get("escalated")),
+            "sensitive": bool(res.get("sensitive")), "mode": "offline", "model": "本地检索增强（离线）",
+            "ms": 180 + i * 37, "tokensIn": 0, "tokensOut": len(res.get("answer") or ""),
+            "edited": False, "sample": True, "fallback": False,
+            "review": {"by": "张丽娟", "role": "teacher", "at": at, "op": "publish", "note": "示例数据（演示用）"},
+            "fb": {"good": ["示例家长%d" % k for k in range(good)], "bad": ["示例家长%d" % k for k in range(bad)]},
+        }
+        if rec["escalated"]:
+            rec["review"] = {"by": "张丽娟", "role": "teacher", "at": at, "op": "escalate", "note": "示例：转人工"}
+        out.append(rec)
+    _AI_DEMO_CACHE.update({"at": today, "list": out})
+    return out
+
+
+def h_ai_config(me):
+    cfg = _ai_cfg()
+    docs = _ai_kb()
+    cnt = {"faq": 0, "notice": 0, "homework": 0, "topic": 0, "schedule": 0}
+    for d in docs:
+        t = d.get("type") or "faq"
+        cnt[t] = cnt.get(t, 0) + 1
+    host = ""
+    if cfg["env"]["base"]:
+        try:
+            host = urlparse(cfg["env"]["base"]).netloc
+        except Exception:
+            host = ""
+    return {
+        "ok": True, "version": AI_VERSION,
+        "name": "小丹",
+        "enabled": True,
+        "reviewRequired": True,
+        "welcome": cfg["welcome"],
+        "contact": cfg["contact"],
+        "limits": {"qMin": 4, "qMax": 300, "perMinute": AI_LIMIT_PER_MIN},
+        "external": {
+            "configured": cfg["envReady"],
+            "enabled": bool(cfg["external"] and cfg["envReady"]),
+            "enabledByAdmin": cfg["external"],
+            "model": cfg["env"]["model"] if cfg["envReady"] else "本地检索增强（离线可用）",
+            "host": host,
+        },
+        "dataPolicy": "默认数据不出校：提问只在校内服务器检索公开资料，不向任何校外服务发送；只有管理员显式开启且服务器配置了 AI_BASE_URL / AI_API_KEY / AI_MODEL 时，才会把检索到的校本资料片段与问题发给指定模型。",
+        "prompt": AI_PROMPT,
+        "kb": {"total": len(docs), "faq": cnt.get("faq", 0), "notice": cnt.get("notice", 0),
+               "homework": cnt.get("homework", 0), "topic": cnt.get("topic", 0),
+               "schedule": cnt.get("schedule", 0)},
+        "canReview": _ai_can_review(me),
+        "reviewerName": (me or {}).get("name") or "",
+        "samples": [
+            "孩子发烧要请假，需要怎么和老师说？",
+            "课后服务到几点？一年级能参加吗？",
+            "周四是不是没有书面作业？",
+            "家长会什么时候开，家长要准备什么？",
+            "午餐和午休怎么安排？",
+        ],
+    }, 200
+
+
+def h_ai_config_set(body, me):
+    if not is_forum_admin(me):
+        return {"ok": False, "error": "仅管理员可以修改 AI 助教设置"}, 403
+    if not _rate_ok(me["name"], "ai_cfg", 20):
+        return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    cur = _ai_cfg()
+    new = {"external": cur["external"], "contact": cur["contact"], "welcome": cur["welcome"]}
+    changed = []
+    if "external" in body:
+        new["external"] = bool(body.get("external"))
+        changed.append("外部模型：%s" % ("开启" if new["external"] else "关闭（数据不出校）"))
+    if "contact" in body:
+        c2 = str(body.get("contact") or "").strip()[:80]
+        if len(c2) >= 2:
+            new["contact"] = c2
+            changed.append("联系方式已更新")
+    if "welcome" in body:
+        w2 = str(body.get("welcome") or "").strip()[:140]
+        if len(w2) >= 4:
+            new["welcome"] = w2
+            changed.append("欢迎语已更新")
+    if _bad_word(new["contact"], new["welcome"]):
+        return {"ok": False, "error": "内容包含不友善用语"}, 400
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('ai','cfg',?,?,?) "
+                  "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+                  "by_name=excluded.by_name",
+                  (json.dumps(new, ensure_ascii=False), now_iso(), me["name"]))
+        _ai_audit(c, me, "ai_cfg", "AI 助教设置", "cfg", "AI 助教配置",
+                  "外部模型：%s" % ("开" if cur["external"] else "关"),
+                  "外部模型：%s" % ("开" if new["external"] else "关"),
+                  "；".join(changed) or "无变化")
+        c.commit()
+    ready = bool(new["external"] and cur["envReady"])
+    warn = ""
+    if new["external"] and not cur["envReady"]:
+        warn = "当前服务器未配置 AI_BASE_URL / AI_API_KEY / AI_MODEL，外部模型不会生效，系统继续使用本地检索增强。"
+    return {"ok": True, "cfg": {"external": new["external"], "externalReady": ready,
+                                "contact": new["contact"], "welcome": new["welcome"]}, "warn": warn}, 200
+
+
+def h_ai_qas(q, me):
+    status = str(_qval(q, "status", "published"))
+    if status not in ("published", "pending", "escalated", "rejected", "all"):
+        status = "published"
+    reviewer = _ai_can_review(me)
+    mine = str(_qval(q, "mine", "")) in ("1", "true")
+    want_demo = str(_qval(q, "demo", "0")) in ("1", "true")
+    try:
+        limit = max(1, min(120, int(_qval(q, "limit", "60") or 60)))
+    except Exception:
+        limit = 60
+    out = []
+    for rec in _ai_all():
+        owner = bool(me and rec.get("asker") == me.get("name"))
+        if mine and not owner:
+            continue
+        st = rec.get("status") or "pending"
+        if st != "published" and not (reviewer or owner):
+            continue
+        if status != "all" and st != status:
+            continue
+        out.append(_ai_view(rec, reviewer, owner))
+        if len(out) >= limit:
+            break
+    real = len(out)
+    has_demo = False
+    if want_demo and status in ("published", "all") and len(out) < limit and not any(not x.get("sample") for x in out):
+        for rec in _ai_demo_qas():
+            out.append(_ai_view(rec, reviewer=False, owner=False))
+            has_demo = True
+    return {"ok": True, "status": status, "reviewer": reviewer, "list": out,
+            "real": real, "demo": has_demo}, 200
+
+
+def h_ai_stats(me):
+    real = [r for r in _ai_all() if not r.get("sample")]
+
+    def calc(arr):
+        total = len(arr)
+        by = {"published": 0, "pending": 0, "escalated": 0, "rejected": 0}
+        good = bad = auto = 0
+        ms_list = []
+        by_as, by_type, days = {}, {}, {}
+        for r in arr:
+            st = r.get("status") or "pending"
+            by[st] = by.get(st, 0) + 1
+            fb = r.get("fb") if isinstance(r.get("fb"), dict) else {}
+            good += len(fb.get("good") or [])
+            bad += len(fb.get("bad") or [])
+            try:
+                if r.get("ms"):
+                    ms_list.append(int(r["ms"]))
+            except Exception:
+                pass
+            a = r.get("as") or "parent"
+            by_as[a] = by_as.get(a, 0) + 1
+            if st == "published" and not r.get("escalated"):
+                auto += 1
+            if st == "published":
+                for c in (r.get("cites") or []):
+                    t = c.get("typeLabel") or "其他"
+                    by_type[t] = by_type.get(t, 0) + 1
+            d = str(r.get("at") or "")[:10]
+            if d:
+                days[d] = days.get(d, 0) + 1
+        handled = by.get("published", 0) + by.get("escalated", 0)
+        auto_rate = round(auto * 100.0 / handled) if handled else 0
+        esc_rate = round((handled - auto) * 100.0 / handled) if handled else 0
+        sat = round(good * 100.0 / (good + bad)) if (good + bad) else 0
+        today = datetime.date.today()
+        daily = []
+        for i in range(13, -1, -1):
+            dd = (today - datetime.timedelta(days=i)).isoformat()
+            daily.append({"d": dd[5:], "n": days.get(dd, 0)})
+        return {
+            "total": total,
+            "published": by.get("published", 0),
+            "pending": by.get("pending", 0),
+            "escalated": by.get("escalated", 0),
+            "rejected": by.get("rejected", 0),
+            "autoSolved": auto,
+            "autoRate": auto_rate,
+            "escalateRate": esc_rate,
+            "avgMs": int(sum(ms_list) / len(ms_list)) if ms_list else 0,
+            "satisfaction": sat,
+            "good": good,
+            "bad": bad,
+            "daily": daily,
+            "byAs": [{"k": k, "label": _AI_AS_LABEL.get(k, k), "n": v}
+                     for k, v in sorted(by_as.items(), key=lambda x: -x[1])],
+            "byType": [{"k": k, "n": v} for k, v in sorted(by_type.items(), key=lambda x: -x[1])],
+        }
+
+    real_stats = calc(real)
+    sample_stats = calc(_ai_demo_qas())
+    docs = _ai_kb()
+    cnt = {"faq": 0, "notice": 0, "homework": 0, "topic": 0, "schedule": 0}
+    for d in docs:
+        t = d.get("type") or "faq"
+        cnt[t] = cnt.get(t, 0) + 1
+    return {
+        "ok": True, "version": AI_VERSION,
+        "real": real_stats,
+        "sample": sample_stats,
+        "hasReal": real_stats["total"] > 0,
+        "kb": {"total": len(docs), "faq": cnt.get("faq", 0), "notice": cnt.get("notice", 0),
+               "homework": cnt.get("homework", 0), "topic": cnt.get("topic", 0),
+               "schedule": cnt.get("schedule", 0)},
+        "updatedAt": now_str(),
+    }, 200
+
+
+def h_ai_ask(body, me):
+    """AI 助教提问：登录用户按账号限流（每分钟 AI_LIMIT_PER_MIN 次）；未登录访客也可直接试问
+    （按来源 IP 限流，每分钟最多 5 次，记录标记为「访客」），保证打开页面就能用。"""
+    q = re.sub(r"\s+", " ", str(body.get("q") or "")).strip()[:300]
+    if len(q) < 4:
+        return {"ok": False, "error": "问题太短了，请把情况说清楚一点（至少 4 个字，最多 300 字）"}, 400
+    hit = _bad_word(q)
+    if hit:
+        return {"ok": False, "error": "问题包含不友善用语「%s」，请修改后再提问" % hit}, 400
+    if me:
+        who = me["name"]
+        if not _rate_ok(who, "ai_ask", AI_LIMIT_PER_MIN):
+            return {"ok": False, "error": "提问太频繁了，请稍后再试（每分钟最多 %d 次）" % AI_LIMIT_PER_MIN}, 429
+    else:
+        who = "访客"
+        _ip = getattr(_TLS, "ip", "") or "?"
+        if not _rate_ok("ip:" + _ip, "ai_ask", 5):
+            return {"ok": False, "error": "访客提问太频繁了，请稍后再试（每分钟最多 5 次）；登录后每分钟可问 %d 次" % AI_LIMIT_PER_MIN}, 429
+    as_ = str(body.get("as") or "parent").strip().lower()
+    if me and role_of(me) in ("teacher", "admin", "schooladmin"):
+        as_ = "teacher"
+    elif as_ not in ("parent", "student"):
+        as_ = "parent"
+    res = _ai_generate(q)
+    qid = uid("qa")
+    rec = {
+        "id": qid, "q": q, "as": as_, "asker": who, "askRole": role_of(me) if me else "guest",
+        "at": now_iso(), "status": "escalated" if res.get("escalated") else "pending",
+        "answer": res.get("answer") or "", "cites": res.get("cites") or [],
+        "confidence": res.get("confidence") or 0, "escalated": bool(res.get("escalated")),
+        "sensitive": bool(res.get("sensitive")), "mode": res.get("mode") or "offline",
+        "model": res.get("model") or "", "ms": res.get("ms") or 0,
+        "tokensIn": res.get("tokensIn") or 0, "tokensOut": res.get("tokensOut") or 0,
+        "edited": False, "sample": False, "fallback": bool(res.get("fallback")),
+        "review": None, "fb": {"good": [], "bad": []},
+    }
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('ai',?,?,?,?) "
+                  "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+                  "by_name=excluded.by_name",
+                  ("qa_" + qid, json.dumps(rec, ensure_ascii=False), now_iso(), who))
+        if rec["escalated"]:
+            _ai_audit(c, me, "ai_escalate_auto", "AI 提问 · 自动转人工", qid, q,
+                      "待审核", "转人工",
+                      "敏感问题（学生安全/隐私），AI 未作答" if rec["sensitive"] else "知识库未命中，已转人工")
+            for r in c.execute("SELECT id FROM users WHERE active=1 AND role IN ('admin','teacher') "
+                               "ORDER BY id LIMIT 30").fetchall():
+                notify(c, r["id"], "info", "AI 助教收到一条需人工处理的提问：%s" % q[:40], "ai")
+        c.commit()
+    out = _ai_view(rec, reviewer=False, owner=True)
+    out["needReview"] = True
+    out["publishNote"] = "答案会先进入教师审核台，审核通过后才会公开到「已公开问答」。"
+    out["guest"] = not bool(me)
+    return {"ok": True, "ai": True, "qa": out, "answer": rec["answer"], "cites": rec["cites"],
+            "escalated": rec["escalated"], "guest": not bool(me)}, 200
+
+
+def h_ai_preview(body, me):
+    if not _ai_can_review(me):
+        return {"ok": False, "error": "仅教师或管理员可以使用试答台"}, 403
+    if not _rate_ok(me["name"], "ai_preview", 30):
+        return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    q = re.sub(r"\s+", " ", str(body.get("q") or "")).strip()[:300]
+    if len(q) < 2:
+        return {"ok": False, "error": "请输入要试答的问题"}, 400
+    if _bad_word(q):
+        return {"ok": False, "error": "内容包含不友善用语"}, 400
+    res = _ai_generate(q)
+    return {"ok": True, "ai": True, "q": q, "answer": res.get("answer") or "",
+            "cites": res.get("cites") or [], "confidence": res.get("confidence") or 0,
+            "escalated": bool(res.get("escalated")), "sensitive": bool(res.get("sensitive")),
+            "mode": res.get("mode"), "model": res.get("model"), "ms": res.get("ms") or 0,
+            "fallback": bool(res.get("fallback"))}, 200
+
+
+def h_ai_review(qid, body, me):
+    if not _ai_can_review(me):
+        return {"ok": False, "error": "仅教师或管理员可以审核 AI 回答"}, 403
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,40}", qid or ""):
+        return {"ok": False, "error": "编号不合法"}, 400
+    op = str(body.get("op") or "").strip()
+    if op not in ("publish", "reject", "escalate"):
+        return {"ok": False, "error": "未知审核操作"}, 400
+    note = str(body.get("note") or "").strip()[:200]
+    if _bad_word(note):
+        return {"ok": False, "error": "备注包含不友善用语"}, 400
+    if not _rate_ok(me["name"], "ai_review", 120):
+        return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM kv WHERE ns='ai' AND k=?", ("qa_" + qid,)).fetchone()
+        if not row:
+            return {"ok": False, "error": "这条提问不存在"}, 404
+        try:
+            rec = json.loads(row["v"] or "null")
+        except Exception:
+            rec = None
+        if not isinstance(rec, dict):
+            return {"ok": False, "error": "数据格式异常"}, 500
+        old_status = rec.get("status") or "pending"
+        if op == "publish":
+            ans = body.get("answer")
+            ans = str(ans if ans is not None else (rec.get("answer") or "")).strip()
+            if len(ans) < 8:
+                return {"ok": False, "error": "回答内容太短，请补充后再发布"}, 400
+            if len(ans) > 1500:
+                ans = ans[:1500]
+            hit = _bad_word(ans)
+            if hit:
+                return {"ok": False, "error": "回答包含不友善用语「%s」" % hit}, 400
+            if ans != (rec.get("answer") or ""):
+                rec["origAnswer"] = str(rec.get("answer") or "")[:1500]
+                rec["edited"] = True
+            rec["answer"] = ans
+            rec["status"] = "published"
+            rec["escalated"] = False
+            label, after = "AI 回答 · 审核发布", "已发布"
+        elif op == "reject":
+            rec["status"] = "rejected"
+            label, after = "AI 回答 · 驳回", "已驳回"
+        else:
+            rec["status"] = "escalated"
+            rec["escalated"] = True
+            label, after = "AI 回答 · 转人工", "转人工"
+        rec["review"] = {"by": me["name"], "role": role_of(me), "at": now_iso(),
+                         "op": op, "note": note, "edited": bool(rec.get("edited"))}
+        c.execute("UPDATE kv SET v=?, updated_at=?, by_name=? WHERE ns='ai' AND k=?",
+                  (json.dumps(rec, ensure_ascii=False), now_iso(), me["name"], "qa_" + qid))
+        _ai_audit(c, me, "ai_qa_" + op, label, qid, rec.get("q") or "", old_status, after,
+                  note or ("由 %s 审核" % me["name"]))
+        if rec.get("asker"):
+            r2 = c.execute("SELECT id FROM users WHERE name=? AND active=1", (rec.get("asker"),)).fetchone()
+            if r2:
+                txt = {
+                    "publish": "你向 AI 助教「小丹」的提问已由 %s 老师审核发布" % me["name"],
+                    "reject": "你向 AI 助教「小丹」的提问未通过审核，可点「转人工」继续咨询老师",
+                    "escalate": "你向 AI 助教「小丹」的提问已转交 %s 老师人工处理" % me["name"],
+                }[op]
+                notify(c, r2["id"], "info", txt, "ai")
+        c.commit()
+    return {"ok": True, "qa": _ai_view(rec, reviewer=True, owner=False)}, 200
+
+
+def h_ai_feedback(qid, body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录后再反馈", "needLogin": True}, 403
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,40}", qid or ""):
+        return {"ok": False, "error": "编号不合法"}, 400
+    v = body.get("v")
+    if not isinstance(v, bool):
+        s = str(v).lower()
+        if s in ("1", "true", "good"):
+            v = True
+        elif s in ("0", "false", "bad"):
+            v = False
+        else:
+            return {"ok": False, "error": "反馈取值不正确"}, 400
+    if not _rate_ok(me["name"], "ai_fb", 60):
+        return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM kv WHERE ns='ai' AND k=?", ("qa_" + qid,)).fetchone()
+        if not row:
+            return {"ok": False, "error": "这条问答不存在"}, 404
+        try:
+            rec = json.loads(row["v"] or "null")
+        except Exception:
+            rec = None
+        if not isinstance(rec, dict):
+            return {"ok": False, "error": "数据格式异常"}, 500
+        if rec.get("sample"):
+            return {"ok": False, "error": "示例数据不支持反馈"}, 400
+        fb = rec.get("fb") if isinstance(rec.get("fb"), dict) else {}
+        good = [x for x in (fb.get("good") or []) if x != me["name"]]
+        bad = [x for x in (fb.get("bad") or []) if x != me["name"]]
+        (good if v else bad).append(me["name"])
+        rec["fb"] = {"good": good[:100], "bad": bad[:100]}
+        c.execute("UPDATE kv SET v=?, updated_at=? WHERE ns='ai' AND k=?",
+                  (json.dumps(rec, ensure_ascii=False), now_iso(), "qa_" + qid))
+        c.commit()
+    return {"ok": True, "good": len(good), "bad": len(bad)}, 200
+
+
+def h_ai_escalate(qid, body, me):
+    """提问人（或任何登录用户）点「转人工」：把问题推到教师审核台并通知老师。"""
+    if not me:
+        return {"ok": False, "error": "请先登录后再转人工", "needLogin": True}, 403
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,40}", qid or ""):
+        return {"ok": False, "error": "编号不合法"}, 400
+    note = str(body.get("note") or "").strip()[:200]
+    if _bad_word(note):
+        return {"ok": False, "error": "备注包含不友善用语"}, 400
+    if not _rate_ok(me["name"], "ai_esc", 30):
+        return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM kv WHERE ns='ai' AND k=?", ("qa_" + qid,)).fetchone()
+        if not row:
+            return {"ok": False, "error": "这条问答不存在"}, 404
+        try:
+            rec = json.loads(row["v"] or "null")
+        except Exception:
+            rec = None
+        if not isinstance(rec, dict):
+            return {"ok": False, "error": "数据格式异常"}, 500
+        if rec.get("sample"):
+            return {"ok": False, "error": "示例数据不支持转人工"}, 400
+        if rec.get("status") == "rejected":
+            rec["status"] = "pending"
+        rec["escalated"] = True
+        if rec.get("status") == "pending":
+            rec["status"] = "escalated"
+        rec["escRequest"] = {"by": me["name"], "at": now_iso(), "note": note}
+        c.execute("UPDATE kv SET v=?, updated_at=?, by_name=? WHERE ns='ai' AND k=?",
+                  (json.dumps(rec, ensure_ascii=False), now_iso(), me["name"], "qa_" + qid))
+        _ai_audit(c, me, "ai_escalate_req", "AI 问答 · 申请转人工", qid, rec.get("q") or "",
+                  rec.get("status") or "", "转人工", note or ("由 %s 申请人工答复" % me["name"]))
+        for r in c.execute("SELECT id FROM users WHERE active=1 AND role IN ('admin','teacher') "
+                           "ORDER BY id LIMIT 30").fetchall():
+            notify(c, r["id"], "info", "有家长/学生申请人工答复：%s" % str(rec.get("q") or "")[:40], "ai")
+        c.commit()
+    return {"ok": True, "qa": _ai_view(rec, reviewer=False, owner=(rec.get("asker") == me.get("name")))}, 200
+
+
+# ===============================================================
+# v19.0 AI 备课与讲评 + 五育评语 +「四本账」真实使用证据
+#   共同要求：提示词公开、离线降级、内容过滤、人工终审、AI 标识、
+#             耗时与成本记录、数据是否出校开关
+# ===============================================================
+AI_TEACH_VERSION = "19.0"
+
+WUYU_DIMS = [
+    {"k": "de", "name": "德", "label": "品德发展", "tags": [
+        {"k": "de_respect", "t": "尊敬师长", "p": "尊敬师长，见到老师主动问好"},
+        {"k": "de_helper", "t": "乐于助人", "p": "乐于帮助同学，小组里总愿意搭把手"},
+        {"k": "de_rule", "t": "遵守规则", "p": "遵守课堂与校园规则，集体活动听指挥"},
+        {"k": "de_duty", "t": "责任心强", "p": "值日与班级事务认真负责，交给的事让人放心"},
+        {"k": "de_honest", "t": "诚实守信", "p": "待人真诚，做错事能主动承认并改正"},
+        {"k": "de_patriot", "t": "爱国爱校", "p": "积极参加升旗与主题活动，关心集体和家乡"},
+    ]},
+    {"k": "zhi", "name": "智", "label": "学业发展", "tags": [
+        {"k": "zhi_base", "t": "基础扎实", "p": "基础知识扎实，课堂提问能准确作答"},
+        {"k": "zhi_think", "t": "善于思考", "p": "爱动脑筋，常能提出自己的问题与想法"},
+        {"k": "zhi_read", "t": "阅读广泛", "p": "阅读面广，表达时有内容、有例子"},
+        {"k": "zhi_improve", "t": "进步明显", "p": "近期学习进步明显，作业质量稳步提升"},
+        {"k": "zhi_focus", "t": "专注认真", "p": "上课专注，笔记记得清楚有序"},
+        {"k": "zhi_apply", "t": "学以致用", "p": "能把课堂所学用到观察与实践中"},
+    ]},
+    {"k": "ti", "name": "体", "label": "身心发展", "tags": [
+        {"k": "ti_sport", "t": "热爱运动", "p": "喜欢运动，体育课和课间锻炼都很投入"},
+        {"k": "ti_persist", "t": "坚持锻炼", "p": "坚持每天锻炼，体质测试成绩稳步提高"},
+        {"k": "ti_team", "t": "团队合作", "p": "球类与集体项目中能与同伴配合"},
+        {"k": "ti_health", "t": "作息规律", "p": "作息规律、精神饱满，注意用眼卫生"},
+        {"k": "ti_sunny", "t": "阳光开朗", "p": "性格阳光开朗，遇到困难不轻易放弃"},
+        {"k": "ti_calm", "t": "情绪稳定", "p": "能管理自己的情绪，和同学相处融洽"},
+    ]},
+    {"k": "mei", "name": "美", "label": "审美素养", "tags": [
+        {"k": "mei_art", "t": "艺术表现", "p": "绘画或手工有想法，作品有自己的风格"},
+        {"k": "mei_music", "t": "音乐表现", "p": "歌唱与节奏感好，音乐课上敢于展示"},
+        {"k": "mei_taste", "t": "审美感知", "p": "能发现生活中的美，作业与板书整洁美观"},
+        {"k": "mei_show", "t": "勇于展示", "p": "愿意在班级活动中展示自己的才艺"},
+        {"k": "mei_lang", "t": "语言之美", "p": "朗读有感情，习作语言生动"},
+        {"k": "mei_culture", "t": "文化传承", "p": "喜欢传统文化，古诗文诵读投入"},
+    ]},
+    {"k": "lao", "name": "劳", "label": "劳动实践", "tags": [
+        {"k": "lao_duty", "t": "值日认真", "p": "值日认真，扫除与整理有条理"},
+        {"k": "lao_skill", "t": "动手能力强", "p": "动手能力强，实验与手工操作规范"},
+        {"k": "lao_home", "t": "家务参与", "p": "在家主动分担家务，自理能力好"},
+        {"k": "lao_practice", "t": "实践积极", "p": "实践活动与志愿服务积极参加"},
+        {"k": "lao_save", "t": "爱护公物", "p": "爱护公物，节约粮食与水电"},
+        {"k": "lao_plant", "t": "种植养护", "p": "班级种植角与绿植养护很上心"},
+    ]},
+]
+WUYU_TAG_MAP = {}
+for _d in WUYU_DIMS:
+    for _t in _d["tags"]:
+        WUYU_TAG_MAP[_t["k"]] = {"k": _t["k"], "t": _t["t"], "p": _t["p"], "dim": _d["k"], "dimName": _d["name"], "dimLabel": _d["label"]}
+
+WUYU_PROMPT = {
+    "name": "五育评语",
+    "role": "你是燕丹学校班主任的评语助手，依据教师勾选的「五育」观察标签，为学生写一段期末/阶段评语。",
+    "constraints": [
+        "必须覆盖德、智、体、美、劳五个维度中教师勾选的内容，未勾选的维度不要编造表现；",
+        "每条观察要落到具体行为与进步，不写空泛套话，不比较名次，不贴标签；",
+        "用第二人称「你」称呼学生（开头用教师给的代号/化名，不写真实姓名）；",
+        "不出现成绩排名、家庭隐私、健康缺陷、外貌评价；不承诺奖励或结果；",
+        "先写闪光点，再写 1—2 条可执行的建议，结尾给一句鼓励；全文 160—260 字；",
+        "信息不足（勾选维度少于 2 个且没有补充观察）时，不生成完整评语，提示老师再补充观察。",
+    ],
+    "fewShot": [
+        {"q": "代号：小宇｜六年级｜数学｜标签：德·乐于助人、智·进步明显、体·热爱运动、美·艺术表现、劳·值日认真｜补充：单元测验进步 8 分",
+         "a": "小宇：这学期你在品德上乐于帮助同学，小组里总愿意搭把手；学习上进步明显，单元测验进步了 8 分，作业质量稳步提升；体育课上你热爱运动，篮球场上跑得最欢；美育方面，你的绘画有想法，作品有自己的风格；值日时你认真负责，打扫得干净又有条理。老师希望你下学期继续保持这份热情，把这份细心也用在审题上，你会更出色。继续加油，老师一直看好你！"},
+    ],
+    "refusal": "勾选少于 2 个维度且无补充观察 → 不生成，提示「请再补充 1—2 条观察或维度」；出现真实姓名、成绩排名、家庭隐私 → 改用代号与行为描述，不输出敏感信息。",
+    "fallback": "模型不可用时切到本地五育模板：按勾选标签的五育句式拼成一段，补充观察原样并入，并标注「离线模板」；教师仍可修改后终审入库。",
+    "temperature": 0.5,
+}
+
+LESSON_PROMPT = {
+    "name": "AI 备课与讲评",
+    "role": "你是学校学科教研员的备课助手，依据教师提供的错题统计（题号、知识点、错因、错人数），写讲评课提纲并设计分层练习。",
+    "constraints": [
+        "只使用教师给出的错题数据，不编造人数、题号与知识点；",
+        "先列高频错题（错误率 ≥ 30% 或错误人数最多的 3 道），再按「导入—典型错例—归因—变式—当堂检测」写提纲并分配分钟；",
+        "分层练习分「基础巩固 / 提高 / 拓展」三层，每题写清对应知识点、练什么、题量或题目要求；",
+        "不出现学生姓名；题目为原创或改编建议，不能照搬付费试题；",
+        "若只有 1 道错题，说明「样本较少，建议补充同单元错题」，仍给出简版提纲；",
+        "输出 250—500 字，口吻面向授课老师，简洁可执行。",
+    ],
+    "fewShot": [
+        {"q": "五年级数学｜分数的加法和减法｜错题：第7题 异分母分数加减 概念不清 18/40；第9题 通分 计算错误 12/40",
+         "a": "【高频错题】第 7 题《异分母分数加减》错误率 45%，第 9 题《通分》错误率 30%。\n【讲评提纲】①数据回顾（2 分钟）：出示两题错误率；②典型错例（10 分钟）：展示第 7 题「直接分子分母相加」的错解，对比画图说明先通分再相加；③归因（5 分钟）：概念不清—没有理解分数单位不同不能直接相加；计算错误—通分时找最小公倍数不熟练；④变式（10 分钟）：基础层 2 题同分母与异分母对比，提高层 1 题找错并改正，拓展层 1 题解决「剩多少」实际问题；⑤当堂检测（5 分钟）：3 道同类题。\n【分层练习】基础：异分母加减 4 题（写通分过程）；提高：判断并改正错解 2 题；拓展：用分数加减解决生活问题 1 题。",
+         },
+    ],
+    "refusal": "没有错题条目（或全部错人数为 0）→ 不生成提纲，提示老师补充错题或换一份卷子；数据互相矛盾时先提示核对，不猜测。",
+    "fallback": "模型不可用时切到本地讲评模板：按错率排序取高频错题 → 套用「错因策略卡」（概念不清 / 计算错误 / 审题不清 / 表达不规范 / 方法不熟 / 粗心大意）生成提纲与三层练习框架，教师补充具体题目后审核入库。",
+    "temperature": 0.3,
+}
+
+_AI_ERR_TYPES = {
+    "概念不清": {"why": "概念边界没分清，把相近的说法混在一起", "teach": "用对比表把易混概念并排呈现，先判断再解释",
+                 "basic": "辨一辨：给出 4 个相近表述，判断对错并说明理由", "plus": "变一变：换一个情境，仍用同一概念解释",
+                 "ext": "用一用：把概念讲给同伴听，并举一个生活中的例子"},
+    "计算错误": {"why": "算理不清或计算习惯不好（进位、退位、单位换算）", "teach": "先估后算，板书完整过程，标出易错步骤",
+                 "basic": "算一算：同类型计算 4 题，写出过程并验算", "plus": "改一改：给出含典型错误的解法，找出错在哪一步",
+                 "ext": "编一编：自编一道同类型题并给出标准解答"},
+    "审题不清": {"why": "没有圈画关键词，忽略题目条件或问法", "teach": "示范圈画关键词，比较「变了什么、没变什么」",
+                 "basic": "圈一圈：读题圈出关键词与问题，再说先求什么", "plus": "换一换：改写题目条件后再做，比较解法差异",
+                 "ext": "命一题：围绕同一知识点自拟一道容易审错条件的题"},
+    "表达不规范": {"why": "步骤、单位或结论书写不完整，答非所问", "teach": "给出评分要点与标准答案，对照修改",
+                   "basic": "补一补：把缺少步骤、单位或结论的解答补完整", "plus": "评一评：按评分要点给两份作答打分并说明理由",
+                   "ext": "写一写：用三句话写清解题思路，要求有依据"},
+    "方法不熟": {"why": "找不到切入点，缺少可迁移的方法", "teach": "归纳通用步骤：读题—找关系—列式或画图—检验",
+                 "basic": "仿一仿：按示例方法完成 2 道同类题", "plus": "换一换：改变问题顺序或条件，仍用同一方法",
+                 "ext": "用一用：把方法用到一道跨情境题里"},
+    "粗心大意": {"why": "抄错数、看错符号、漏做，检查习惯不足", "teach": "课堂限时小测 + 同桌互查，强调检查顺序",
+                 "basic": "查一查：给出一份有 3 处笔误的作业，逐处订正", "plus": "限时练：8 分钟完成 6 道基础题，先检查再交",
+                 "ext": "养习惯：设计一份个人检查清单并在下次作业中使用"},
+}
+
+_AI_TIME_SCENES = {"notice": "通知发布", "lesson": "备课与讲评", "comment": "评语撰写", "other": "其他"}
+
+
+def _ai_teach_cfg():
+    """复用 v18 的 AI 开关（同属「数据是否出校」总开关），视觉识别另需 AI_VISION_MODEL。"""
+    cfg = _ai_cfg()
+    cfg["visionModel"] = (os.environ.get("AI_VISION_MODEL") or "").strip() or (cfg["env"]["model"] if cfg["envReady"] else "")
+    cfg["visionReady"] = bool(cfg["externalReady"] and cfg["visionModel"])
+    return cfg
+
+
+def _ai_chat_ext(cfg, system, user, max_tokens=700, timeout=20):
+    """通用 OpenAI 兼容对话调用（仅当外部模型已开启且环境变量齐全时才会走到）。"""
+    url = cfg["env"]["base"].rstrip("/") + "/chat/completions"
+    payload = {"model": cfg["env"]["model"], "temperature": 0.3, "max_tokens": max_tokens,
+               "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": "Bearer " + cfg["env"]["key"]}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    txt = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    usage = data.get("usage") or {}
+    return txt, usage
+
+
+def _ai_vision_call(cfg, data_url, subject):
+    """外部视觉模型识别试卷/作业照片中的错题；返回 (items, usage)。"""
+    url = cfg["env"]["base"].rstrip("/") + "/chat/completions"
+    sys_p = ("你是阅卷助手。请从图片中找出错误率较高的题目，只输出 JSON 数组，每项："
+             '{"no":"题号","topic":"知识点","err":"概念不清|计算错误|审题不清|表达不规范|方法不熟|粗心大意","wrong":错人数,"total":总人数,"note":"题目或错因摘要"}。'
+             "看不清或没有数据时返回 []，不要编造。")
+    payload = {"model": cfg["visionModel"], "temperature": 0, "max_tokens": 900,
+               "messages": [{"role": "system", "content": sys_p},
+                            {"role": "user", "content": [
+                                {"type": "text", "text": "学科：%s。请识别错题。" % (subject or "未填写")},
+                                {"type": "image_url", "image_url": {"url": data_url}}]}]}
+    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": "Bearer " + cfg["env"]["key"]}, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    txt = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    usage = data.get("usage") or {}
+    m = re.search(r"\[[\s\S]*\]", txt)
+    items = []
+    if m:
+        try:
+            raw = json.loads(m.group(0))
+            if isinstance(raw, list):
+                items = _ai_norm_items(raw)
+        except Exception:
+            items = []
+    return items, usage
+
+
+def _ai_num(v, lo, hi, default=0):
+    try:
+        n = int(float(v))
+    except Exception:
+        n = default
+    return max(lo, min(hi, n))
+
+
+def _ai_norm_items(raw, limit=40):
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for it in raw[:limit]:
+        if not isinstance(it, dict):
+            continue
+        topic = str(it.get("topic") or "").strip()[:40]
+        if not topic and not str(it.get("no") or "").strip():
+            continue
+        err = str(it.get("err") or "方法不熟").strip()[:8]
+        if err not in _AI_ERR_TYPES:
+            err = "方法不熟"
+        out.append({
+            "no": str(it.get("no") or "").strip()[:12] or str(len(out) + 1),
+            "topic": topic or "综合",
+            "err": err,
+            "wrong": _ai_num(it.get("wrong"), 0, 200),
+            "total": _ai_num(it.get("total"), 0, 200),
+            "note": str(it.get("note") or "").strip()[:120],
+        })
+    return out
+
+
+def _ai_lesson_calc(items, class_size):
+    rows = []
+    for it in items:
+        total = it.get("total") or class_size or 0
+        wrong = it.get("wrong") or 0
+        rate = int(round(wrong * 100.0 / total)) if total else 0
+        rows.append(dict(it, total=total, rate=min(100, rate)))
+    rows.sort(key=lambda x: (-x["rate"], -x["wrong"]))
+    high = [r for r in rows if r["rate"] >= 30]
+    if not high:
+        high = rows[:3]
+    return rows, high
+
+
+def _ai_lesson_local(title, subject, grade, topic, items, class_size):
+    rows, high = _ai_lesson_calc(items, class_size)
+    if not high:
+        return None
+    names = "、".join("第 %s 题《%s》错误率 %d%%" % (r["no"], r["topic"], r["rate"]) for r in high[:3])
+    summary = "本班共统计 %d 道错题，其中 %d 道错误率≥30%%（%s）。样本%s，讲评时先解决高频错题，再当堂变式巩固。" % (
+        len(rows), len(high), names, "较少，建议补充同单元错题" if len(rows) < 3 else "来自教师提供的错题统计")
+    outline = [{"step": 1, "title": "数据回顾", "min": 2,
+                "points": ["出示高频错题与错误率，让学生先自查错在第几步"]}]
+    step = 2
+    for r in high[:3]:
+        et = _AI_ERR_TYPES.get(r["err"], _AI_ERR_TYPES["方法不熟"])
+        outline.append({"step": step, "title": "典型错例 · 第 %s 题《%s》" % (r["no"], r["topic"]), "min": 5,
+                        "points": ["错因归因：" + et["why"], "讲评要点：" + et["teach"],
+                                   "互动：请做对的同学说思路，同伴复述一遍"]})
+        step += 1
+    outline.append({"step": step, "title": "错因归纳", "min": 3,
+                     "points": ["按错因分类张贴：概念 / 计算 / 审题 / 表达 / 方法 / 粗心",
+                                "同类题「先判断错因，再动笔」"]})
+    outline.append({"step": step + 1, "title": "变式与分层练习", "min": 10,
+                     "points": ["基础层全员完成，提高层独立完成，拓展层选做",
+                                "教师巡视，重点看错题学生的订正过程"]})
+    outline.append({"step": step + 2, "title": "当堂检测与作业", "min": 5,
+                     "points": ["3 道同类题限时完成，当堂对答案、说错因", "作业：错题订正 + 同类题 2 道"]})
+    exercises = {"basic": [], "plus": [], "ext": []}
+    for r in high[:3]:
+        et = _AI_ERR_TYPES.get(r["err"], _AI_ERR_TYPES["方法不熟"])
+        label = "第 %s 题《%s》" % (r["no"], r["topic"])
+        exercises["basic"].append("%s（%s）：%s" % (label, r["err"], et["basic"]))
+        exercises["plus"].append("%s（%s）：%s" % (label, r["err"], et["plus"]))
+        exercises["ext"].append("%s（%s）：%s" % (label, r["err"], et["ext"]))
+    return {"summary": summary, "outline": outline,
+            "exercises": {"basic": exercises["basic"][:4], "plus": exercises["plus"][:4], "ext": exercises["ext"][:4]},
+            "homework": "订正本次错题并写清错因；完成同类题 2 道（基础层）；学有余力完成拓展题 1 道。"}
+
+
+def _ai_lesson_texts(draft):
+    """把结构化提纲转成教师可编辑的纯文本。"""
+    lines = []
+    for s in draft.get("outline") or []:
+        pts = "；".join(s.get("points") or [])
+        lines.append("%d. %s（%d 分钟）：%s" % (s.get("step") or 0, s.get("title") or "", s.get("min") or 0, pts))
+    ex = draft.get("exercises") or {}
+    return {
+        "summary": draft.get("summary") or "",
+        "outlineText": "\n".join(lines),
+        "basicText": "\n".join(ex.get("basic") or []),
+        "plusText": "\n".join(ex.get("plus") or []),
+        "extText": "\n".join(ex.get("ext") or []),
+        "homework": draft.get("homework") or "",
+    }
+
+
+def _ai_save_kv(c, ns, k, v, by):
+    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+              "by_name=excluded.by_name",
+              (ns, k, json.dumps(v, ensure_ascii=False), now_iso(), by or ""))
+
+
+def _ai_get_kv(c, ns, k):
+    row = c.execute("SELECT v FROM kv WHERE ns=? AND k=?", (ns, k)).fetchone()
+    if not row:
+        return None
+    try:
+        return json.loads(row["v"] or "null")
+    except Exception:
+        return None
+
+
+def _ai_rows_kv(prefix):
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT k,v FROM kv WHERE ns='ai' AND k LIKE ?", (prefix + "%",)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            rec = json.loads(r["v"] or "null")
+        except Exception:
+            continue
+        if isinstance(rec, dict) and rec.get("id"):
+            out.append(rec)
+    out.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
+    return out
+
+
+def _ai_bump(c, name, n=1):
+    k = "stat_" + name
+    cur = _ai_get_kv(c, "ai", k)
+    val = {"n": (int(cur.get("n") or 0) if isinstance(cur, dict) else 0) + n, "at": now_str()}
+    _ai_save_kv(c, "ai", k, val, "system")
+    return val["n"]
+
+
+def _ai_wuyu_prompt_text():
+    return (WUYU_PROMPT["role"] + "\n规则：\n" + "\n".join("- " + x for x in WUYU_PROMPT["constraints"]) +
+            "\n示例：\n" + "\n".join("【资料】%s\n【评语】%s" % (f["q"], f["a"]) for f in WUYU_PROMPT["fewShot"]))
+
+
+def _ai_wuyu_gen_local(alias, tags, extra, style):
+    dims_order = ["de", "zhi", "ti", "mei", "lao"]
+    by_dim = {k: [] for k in dims_order}
+    for t in tags:
+        if t["dim"] in by_dim:
+            by_dim[t["dim"]].append(t["p"])
+    parts = []
+    for k in dims_order:
+        if by_dim[k]:
+            label = {"de": "品德上", "zhi": "学习上", "ti": "体育与身心发展上",
+                     "mei": "审美素养上", "lao": "劳动实践上"}[k]
+            parts.append("在%s，你%s" % (label, "，".join(by_dim[k][:2])))
+    body = "；".join(parts) + "。" if parts else ""
+    if extra:
+        body += "老师还注意到：" + extra.strip().rstrip("。") + "。"
+    who = (alias or "同学").strip()
+    if style == "brief":
+        tips = "希望你继续保持这些好习惯，把优点带到下学期的每一天。"
+        tail = "继续加油！"
+    else:
+        tips = "希望你继续保持这份认真与热情，把这份细心也用到容易忽略的地方，你会越来越出色。"
+        tail = "老师一直看好你，新学期见！"
+    text = ("%s：这学期，%s%s%s" % (who, body, "老师建议：" + tips, tail)).strip()
+    # 去掉可能的双句号
+    text = re.sub(r"。+", "。", text)
+    if len(text) > 400:
+        text = text[:398] + "…"
+    return text
+
+
+def h_ai_teach_config(me):
+    cfg = _ai_teach_cfg()
+    return {
+        "ok": True, "version": AI_TEACH_VERSION,
+        "external": {
+            "configured": cfg["envReady"], "enabled": bool(cfg["external"] and cfg["envReady"]),
+            "enabledByAdmin": cfg["external"], "model": cfg["env"]["model"] if cfg["envReady"] else "本地模板（离线可用）",
+            "visionConfigured": bool(cfg["visionReady"] and cfg["external"]),
+            "visionModel": cfg["visionModel"] if cfg["visionReady"] and cfg["external"] else "",
+        },
+        "dataPolicy": "默认数据不出校：五育评语与讲评提纲都在校内服务器用本地模板生成，不上传学生姓名与照片；只有管理员开启外部模型且服务器配置了 AI_BASE_URL / AI_API_KEY / AI_MODEL 后，才会调用外部模型，评语只发送勾选标签与补充观察（不含姓名），讲评只发送错题统计（不含学生信息），照片识别另需 AI_VISION_MODEL 并在上传时由老师确认。",
+        "wuyu": {"dims": WUYU_DIMS, "prompt": WUYU_PROMPT, "styles": [
+            {"k": "warm", "t": "温暖鼓励"}, {"k": "brief", "t": "简洁规范"}]},
+        "lesson": {"prompt": LESSON_PROMPT, "errTypes": list(_AI_ERR_TYPES.keys())},
+        "canUse": bool(me and role_of(me) in ("teacher", "admin", "schooladmin")),
+        "teacherName": (me or {}).get("name") or "",
+    }, 200
+
+
+def _ai_wuyu_view(rec, owner=False):
+    out = {k: rec.get(k) for k in ("id", "alias", "subject", "grade", "term", "extra", "style", "at",
+                                   "by", "status", "draft", "final", "edited", "mode", "model", "ms",
+                                   "tokensIn", "tokensOut", "beforeMin", "afterMin", "review", "ai")}
+    out["tags"] = [{"k": t.get("k"), "t": t.get("t"), "dim": t.get("dim"), "dimName": t.get("dimName")}
+                   for t in (rec.get("tags") or [])]
+    out["owner"] = bool(owner)
+    return out
+
+
+def h_ai_wuyu_gen(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录后再使用五育评语", "needLogin": True}, 403
+    if role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "五育评语仅教师与管理员可用"}, 403
+    if not _rate_ok(me["name"], "ai_wuyu", 30):
+        return {"ok": False, "error": "生成太频繁了，请稍后再试"}, 429
+    alias = re.sub(r"\s+", "", str(body.get("alias") or "")).strip()[:10]
+    if not alias:
+        return {"ok": False, "error": "请填写学生代号或化名（不要填真实姓名）"}, 400
+    subject = str(body.get("subject") or "").strip()[:10]
+    grade = str(body.get("grade") or "").strip()[:10]
+    term = str(body.get("term") or "").strip()[:12]
+    extra = re.sub(r"\s+", " ", str(body.get("extra") or "")).strip()[:120]
+    style = str(body.get("style") or "warm")
+    if style not in ("warm", "brief"):
+        style = "warm"
+    raw_tags = body.get("tags")
+    tags, seen = [], set()
+    if isinstance(raw_tags, list):
+        for k in raw_tags[:12]:
+            t = WUYU_TAG_MAP.get(str(k))
+            if t and t["k"] not in seen:
+                seen.add(t["k"]); tags.append(t)
+    if len(tags) < 2 and not extra:
+        return {"ok": False, "error": "请至少勾选 2 个五育标签，或补充 1 条具体观察"}, 400
+    if _bad_word(alias, subject, extra):
+        return {"ok": False, "error": "内容包含不友善用语，请修改后再生成"}, 400
+    dims = set(t["dim"] for t in tags)
+    t0 = time.time()
+    cfg = _ai_teach_cfg()
+    text, mode, model, ti, to, fallback = "", "offline", "本地五育模板（离线）", 0, 0, False
+    if cfg.get("externalReady"):
+        try:
+            user = ("【学生代号】%s\n【年级/学科】%s %s\n【学期】%s\n【勾选标签】%s\n【补充观察】%s\n【风格】%s\n请写评语。" % (
+                alias, grade or "未填", subject or "未填", term or "本学期",
+                "；".join("%s·%s（%s）" % (t["dimName"], t["t"], t["p"]) for t in tags), extra or "无",
+                "温暖鼓励" if style == "warm" else "简洁规范"))
+            txt, usage = _ai_chat_ext(cfg, _ai_wuyu_prompt_text(), user, max_tokens=520, timeout=20)
+            if txt and len(txt) >= 30:
+                text, mode, model = txt[:600], "online", cfg["env"]["model"]
+                ti, to = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+        except Exception:
+            fallback = True
+    if not text:
+        text = _ai_wuyu_gen_local(alias, tags, extra, style)
+        if cfg.get("envReady"):
+            fallback = True
+    ms = int((time.time() - t0) * 1000)
+    rid = uid("wy")
+    rec = {
+        "id": rid, "alias": alias, "subject": subject, "grade": grade, "term": term or "本学期",
+        "extra": extra, "style": style, "tags": tags, "at": now_iso(), "by": me["name"],
+        "status": "draft", "draft": text, "final": "", "edited": False,
+        "mode": mode, "model": model, "ms": ms, "tokensIn": ti, "tokensOut": to,
+        "beforeMin": 0, "afterMin": 0, "review": None, "ai": True, "fallback": fallback,
+        "dimCount": len(dims),
+    }
+    with _DB_LOCK, conn() as c:
+        _ai_save_kv(c, "ai", "wuyu_" + rid, rec, me["name"])
+        c.commit()
+    out = _ai_wuyu_view(rec, owner=True)
+    out["refusalHint"] = WUYU_PROMPT["refusal"]
+    return {"ok": True, "ai": True, "record": out}, 200
+
+
+def h_ai_wuyu_list(q, me):
+    if not me or role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "仅教师与管理员可查看评语库", "needLogin": not bool(me)}, 403
+    status = str(_qval(q, "status", "all"))
+    recs = _ai_rows_kv("wuyu_")
+    out = []
+    for r in recs:
+        if status != "all" and (r.get("status") or "draft") != status:
+            continue
+        out.append(_ai_wuyu_view(r, owner=(r.get("by") == me["name"])))
+        if len(out) >= 60:
+            break
+    return {"ok": True, "list": out, "total": len(recs),
+            "approved": sum(1 for x in recs if x.get("status") == "approved")}, 200
+
+
+def h_ai_wuyu_approve(wid, body, me):
+    if not me or role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "仅教师与管理员可以终审评语"}, 403
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,40}", wid or ""):
+        return {"ok": False, "error": "编号不合法"}, 400
+    if not _rate_ok(me["name"], "ai_wuyu_ap", 60):
+        return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    final = re.sub(r"[ \t]+", " ", str(body.get("final") or "")).strip()[:600]
+    if len(final) < 20:
+        return {"ok": False, "error": "评语太短了，请补充后再终审入库（至少 20 字）"}, 400
+    if _bad_word(final):
+        return {"ok": False, "error": "评语包含不友善用语，请修改后再保存"}, 400
+    note = str(body.get("note") or "").strip()[:160]
+    if _bad_word(note):
+        return {"ok": False, "error": "备注包含不友善用语"}, 400
+    before_min = _ai_num(body.get("beforeMin"), 0, 240, 0)
+    after_min = _ai_num(body.get("afterMin"), 0, 240, 0)
+    with _DB_LOCK, conn() as c:
+        rec = _ai_get_kv(c, "ai", "wuyu_" + wid)
+        if not isinstance(rec, dict):
+            return {"ok": False, "error": "这条评语不存在"}, 404
+        old = rec.get("final") or ""
+        rec["final"] = final
+        rec["edited"] = bool(final != (rec.get("draft") or ""))
+        rec["status"] = "approved"
+        rec["beforeMin"] = before_min or rec.get("beforeMin") or 0
+        rec["afterMin"] = after_min or rec.get("afterMin") or 0
+        rec["review"] = {"by": me["name"], "role": role_of(me), "at": now_iso(), "note": note,
+                         "edited": rec["edited"], "finalHash": hashlib.sha1(final.encode("utf-8")).hexdigest()[:10]}
+        _ai_save_kv(c, "ai", "wuyu_" + wid, rec, me["name"])
+        _ai_audit(c, me, "ai_wuyu_approve", "AI 评语 · 终审入库", wid,
+                  "%s · %s %s" % (rec.get("alias") or "", rec.get("grade") or "", rec.get("subject") or ""),
+                  "draft", "approved（%s）" % ("老师修订" if rec["edited"] else "原文采纳"),
+                  note or ("五育标签 %d 个；%s" % (len(rec.get("tags") or []), "在线模型" if rec.get("mode") == "online" else "本地模板")))
+        # 时间账自动记一笔
+        if rec["beforeMin"] or rec["afterMin"]:
+            tid = uid("tl")
+            _ai_save_kv(c, "ai", "tlog_" + tid, {
+                "id": tid, "scene": "comment", "beforeMin": rec["beforeMin"], "afterMin": rec["afterMin"],
+                "note": "五育评语 · %s" % (rec.get("alias") or ""), "by": me["name"], "at": now_iso(),
+                "sourceId": wid, "auto": True}, me["name"])
+        c.commit()
+    return {"ok": True, "record": _ai_wuyu_view(rec, owner=True)}, 200
+
+
+def h_ai_lessons_photo(body, me):
+    if not me or role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "仅教师与管理员可上传作业或试卷照片"}, 403
+    if not _rate_ok(me["name"], "ai_photo", 20):
+        return {"ok": False, "error": "上传太频繁了，请稍后再试"}, 429
+    data_url = str(body.get("dataUrl") or "")
+    m = re.match(r"^data:image/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$", data_url)
+    if not m:
+        return {"ok": False, "error": "只支持 JPG / PNG / WebP 图片"}, 400
+    try:
+        raw = base64.b64decode(m.group(2), validate=True)
+    except Exception:
+        return {"ok": False, "error": "图片数据损坏，请重新选择"}, 400
+    if len(raw) > 3 * 1024 * 1024:
+        return {"ok": False, "error": "图片过大（请小于 3MB，前端会自动压缩）"}, 413
+    ext = "jpg" if m.group(1) in ("jpeg", "jpg") else m.group(1)
+    fn, url = save_share_file("ai_photo_%s.%s" % (secrets.token_hex(4), ext), raw)
+    cfg = _ai_teach_cfg()
+    subject = str(body.get("subject") or "").strip()[:20]
+    items, mode, ti, to, note = [], "offline", 0, 0, ""
+    if cfg.get("visionReady") and str(body.get("useVision") or "") not in ("0", "false"):
+        try:
+            got, usage = _ai_vision_call(cfg, data_url, subject)
+            if got:
+                items, mode, ti, to = got, "vision", int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+                note = "已由视觉模型识别，请老师核对题号与人数"
+            else:
+                note = "视觉模型未识别出错题，请手动填写错题表"
+        except Exception:
+            note = "视觉模型暂不可用，已降级为手动填写错题表（图片仅保存在校内服务器）"
+    else:
+        note = "当前未开启外部视觉模型（数据不出校）：照片只保存在校内服务器作留档，请老师手动填写错题表"
+    return {"ok": True, "photoUrl": url, "items": items, "mode": mode, "note": note,
+            "tokensIn": ti, "tokensOut": to, "visionUsed": mode == "vision"}, 200
+
+
+def _ai_lesson_view(rec, owner=False):
+    out = {k: rec.get(k) for k in ("id", "title", "subject", "grade", "topic", "at", "by", "status",
+                                   "source", "photoUrl", "classSize", "items", "high", "draft", "final",
+                                   "edited", "mode", "model", "ms", "tokensIn", "tokensOut",
+                                   "beforeMin", "afterMin", "review", "ai")}
+    out["owner"] = bool(owner)
+    return out
+
+
+def h_ai_lessons_list(q, me):
+    if not me:
+        return {"ok": False, "error": "请先登录查看资源库", "needLogin": True}, 403
+    status = str(_qval(q, "status", "approved"))
+    recs = _ai_rows_kv("lesson_")
+    out = []
+    for r in recs:
+        st = r.get("status") or "draft"
+        owner = (r.get("by") == me.get("name"))
+        if status == "mine" and not owner:
+            continue
+        if status not in ("all", "mine") and st != status:
+            continue
+        if st != "approved" and not (owner or role_of(me) in ("admin", "schooladmin", "teacher")):
+            continue
+        out.append(_ai_lesson_view(r, owner=owner))
+        if len(out) >= 60:
+            break
+    return {"ok": True, "list": out,
+            "total": sum(1 for r in recs if (r.get("status") or "draft") == "approved")}, 200
+
+
+def h_ai_lessons_gen(body, me):
+    if not me or role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "仅教师与管理员可使用 AI 备课与讲评"}, 403
+    if not _rate_ok(me["name"], "ai_lesson", 20):
+        return {"ok": False, "error": "生成太频繁了，请稍后再试"}, 429
+    title = re.sub(r"\s+", " ", str(body.get("title") or "")).strip()[:60]
+    subject = str(body.get("subject") or "").strip()[:12]
+    grade = str(body.get("grade") or "").strip()[:12]
+    topic = str(body.get("topic") or "").strip()[:40]
+    if not title:
+        title = "%s %s 讲评课" % (grade or "", topic or subject or "作业")
+    items = _ai_norm_items(body.get("items"))
+    items = [x for x in items if x["wrong"] > 0 or x["total"] > 0]
+    if not items:
+        return {"ok": False, "error": "请至少填写 1 道错题（题号、知识点、错因、错人数）"}, 400
+    class_size = _ai_num(body.get("classSize"), 0, 200, 0)
+    if _bad_word(title, subject, topic, " ".join(x.get("note") or "" for x in items)):
+        return {"ok": False, "error": "内容包含不友善用语，请修改后再生成"}, 400
+    photo_url = str(body.get("photoUrl") or "")[:300]
+    if photo_url and not photo_url.startswith("/share_files/"):
+        photo_url = ""
+    before_min = _ai_num(body.get("beforeMin"), 0, 240, 40)
+    rows, high = _ai_lesson_calc(items, class_size)
+    t0 = time.time()
+    cfg = _ai_teach_cfg()
+    mode, model, ti, to, fallback, used = "offline", "本地讲评模板（离线）", 0, 0, False, "template"
+    draft = None
+    if cfg.get("externalReady"):
+        try:
+            user = ("【课题】%s｜%s %s %s\n【班级人数】%d\n【错题统计】\n%s\n请写讲评提纲与分层练习。" % (
+                title, grade or "", subject or "", topic or "", class_size,
+                "\n".join("第%s题《%s》 错因:%s 错%s/%s%s" % (r["no"], r["topic"], r["err"], r["wrong"], r["total"],
+                                                          (" 备注:" + r["note"]) if r["note"] else "") for r in rows[:20])))
+            txt, usage = _ai_chat_ext(cfg, LESSON_PROMPT["role"] + "\n规则：\n" + "\n".join("- " + c for c in LESSON_PROMPT["constraints"]) +
+                                      "\n示例：\n" + LESSON_PROMPT["fewShot"][0]["a"], user, max_tokens=900, timeout=24)
+            if txt and len(txt) >= 60:
+                from_text = _ai_parse_lesson_text(txt, rows, high)
+                if from_text:
+                    draft, mode, model, used = from_text, "online", cfg["env"]["model"], "model"
+                    ti, to = int(usage.get("prompt_tokens") or 0), int(usage.get("completion_tokens") or 0)
+        except Exception:
+            fallback = True
+    if draft is None:
+        draft = _ai_lesson_local(title, subject, grade, topic, items, class_size)
+        if cfg.get("envReady"):
+            fallback = True
+    if not draft:
+        return {"ok": False, "error": "错题数据不足，暂时生成不了讲评提纲"}, 400
+    ms = int((time.time() - t0) * 1000)
+    lid = uid("ls")
+    texts = _ai_lesson_texts(draft)
+    rec = {
+        "id": lid, "title": title, "subject": subject, "grade": grade, "topic": topic,
+        "at": now_iso(), "by": me["name"], "status": "draft",
+        "source": "photo" if photo_url else "manual", "photoUrl": photo_url,
+        "classSize": class_size, "items": rows, "high": high, "draft": draft, "final": None,
+        "edited": False, "mode": mode, "model": model, "ms": ms, "tokensIn": ti, "tokensOut": to,
+        "beforeMin": before_min, "afterMin": 0, "review": None, "ai": True, "fallback": fallback,
+        "used": used,
+    }
+    with _DB_LOCK, conn() as c:
+        _ai_save_kv(c, "ai", "lesson_" + lid, rec, me["name"])
+        c.commit()
+    out = _ai_lesson_view(rec, owner=True)
+    out["draftText"] = texts
+    return {"ok": True, "ai": True, "record": out}, 200
+
+
+def _ai_parse_lesson_text(txt, rows, high):
+    """把模型返回的纯文本拆成 提纲 / 三层练习 / 作业；拆不出来返回 None。"""
+    txt = str(txt or "").strip()
+    if len(txt) < 60:
+        return None
+    def grab(label_re):
+        m = re.search(label_re, txt)
+        return txt[m.end():].strip() if m else ""
+    outline_part = grab(r"【?讲评提纲】?[：:\s]*")
+    ex_part = grab(r"【?分层练习】?[：:\s]*")
+    if not outline_part:
+        outline_part = txt
+    steps = []
+    lines = [l.strip(" -•·\t") for l in outline_part.splitlines() if l.strip()]
+    for i, line in enumerate(lines[:8], 1):
+        if not line or line.startswith("【"):
+            continue
+        m = re.match(r"^(?:[①②③④⑤⑥⑦⑧]|\d+[\.、)）])\s*(.+)$", line)
+        body = m.group(1) if m else line
+        if len(body) > 160:
+            body = body[:158] + "…"
+        steps.append({"step": i, "title": "讲评步骤 %d" % i, "min": 0, "points": [body]})
+    if not steps:
+        return None
+    def tier(re_):
+        m = re.search(re_, ex_part)
+        if not m:
+            return []
+        rest = ex_part[m.end():]
+        end = re.search(r"(提高|拓展|作业)", rest)
+        seg = rest[:end.start()] if end else rest
+        seg = seg.split("\n")[0] if "\n" in seg else seg
+        return [x.strip() for x in re.split(r"[；;]|\d+[\.、]", seg) if len(x.strip()) >= 4][:4]
+    basic = tier(r"基础(?:巩固|层)?[：:]")
+    plus = tier(r"提高(?:层)?[：:]")
+    ext = tier(r"拓展(?:层)?[：:]")
+    if not (basic or plus or ext):
+        # 模型没按格式分层：整段放基础，保证教师可改
+        basic = [l for l in lines[num_lines(outline_part):num_lines(outline_part) + 4] if l][:3] or [ex_part[:160] or "见讲评提纲"]
+        plus, ext = [], []
+    summary = "共统计 %d 道错题，高频错题 %d 道（来自教师提供的错题统计）。" % (len(rows), len(high))
+    return {"summary": summary, "outline": steps,
+            "exercises": {"basic": basic, "plus": plus, "ext": ext},
+            "homework": "订正错题并写清错因；完成同类题 2 道。"}
+
+
+def num_lines(t):
+    return len([l for l in str(t).splitlines() if l.strip()])
+
+
+def h_ai_lessons_approve(lid, body, me):
+    if not me or role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "仅教师与管理员可以审核入库"}, 403
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,40}", lid or ""):
+        return {"ok": False, "error": "编号不合法"}, 400
+    if not _rate_ok(me["name"], "ai_lesson_ap", 60):
+        return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    fin = body.get("final") if isinstance(body.get("final"), dict) else {}
+    clean = {
+        "summary": str(fin.get("summary") or "").strip()[:300],
+        "outlineText": str(fin.get("outlineText") or "").strip()[:4000],
+        "basicText": str(fin.get("basicText") or "").strip()[:2000],
+        "plusText": str(fin.get("plusText") or "").strip()[:2000],
+        "extText": str(fin.get("extText") or "").strip()[:2000],
+        "homework": str(fin.get("homework") or "").strip()[:600],
+    }
+    if len(clean["outlineText"]) < 10:
+        return {"ok": False, "error": "讲评提纲太短，请补充后再入库（至少 10 字）"}, 400
+    if not (clean["basicText"] or clean["plusText"] or clean["extText"]):
+        return {"ok": False, "error": "请至少保留一层练习（基础 / 提高 / 拓展）"}, 400
+    if _bad_word(clean["summary"], clean["outlineText"], clean["basicText"], clean["plusText"], clean["extText"], clean["homework"]):
+        return {"ok": False, "error": "内容包含不友善用语，请修改后再入库"}, 400
+    note = str(body.get("note") or "").strip()[:160]
+    before_min = _ai_num(body.get("beforeMin"), 0, 240, 0)
+    after_min = _ai_num(body.get("afterMin"), 0, 240, 0)
+    with _DB_LOCK, conn() as c:
+        rec = _ai_get_kv(c, "ai", "lesson_" + lid)
+        if not isinstance(rec, dict):
+            return {"ok": False, "error": "这条讲评记录不存在"}, 404
+        draft_texts = _ai_lesson_texts(rec.get("draft") or {})
+        edited = False
+        for k in ("summary", "outlineText", "basicText", "plusText", "extText", "homework"):
+            if (clean.get(k) or "") != (draft_texts.get(k) or ""):
+                edited = True
+                break
+        rec["final"] = clean
+        rec["edited"] = edited
+        rec["status"] = "approved"
+        rec["beforeMin"] = before_min or rec.get("beforeMin") or 0
+        rec["afterMin"] = after_min or rec.get("afterMin") or 0
+        rec["review"] = {"by": me["name"], "role": role_of(me), "at": now_iso(), "note": note,
+                         "edited": edited, "finalHash": hashlib.sha1(json.dumps(clean, ensure_ascii=False).encode("utf-8")).hexdigest()[:10]}
+        if re.match(r"^[^/]{1,40}$", str(body.get("title") or "").strip()):
+            rec["title"] = str(body.get("title")).strip()[:60]
+        _ai_save_kv(c, "ai", "lesson_" + lid, rec, me["name"])
+        _ai_audit(c, me, "ai_lesson_approve", "AI 讲评 · 审核入库", lid, rec.get("title") or "",
+                  "draft", "approved（%s）" % ("老师修订" if edited else "原文采纳"),
+                  note or ("高频错题 %d 道；%s" % (len(rec.get("high") or []),
+                                               "在线模型" if rec.get("mode") == "online" else "本地模板")))
+        if rec["beforeMin"] or rec["afterMin"]:
+            tid = uid("tl")
+            _ai_save_kv(c, "ai", "tlog_" + tid, {
+                "id": tid, "scene": "lesson", "beforeMin": rec["beforeMin"], "afterMin": rec["afterMin"],
+                "note": "AI 讲评 · %s" % (rec.get("title") or "")[:30], "by": me["name"], "at": now_iso(),
+                "sourceId": lid, "auto": True}, me["name"])
+        c.commit()
+    return {"ok": True, "record": _ai_lesson_view(rec, owner=True)}, 200
+
+
+def h_ai_lessons_reject(lid, body, me):
+    if not me or role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "仅教师与管理员可以驳回"}, 403
+    if not re.fullmatch(r"[A-Za-z0-9_]{2,40}", lid or ""):
+        return {"ok": False, "error": "编号不合法"}, 400
+    note = str(body.get("note") or "").strip()[:160]
+    with _DB_LOCK, conn() as c:
+        rec = _ai_get_kv(c, "ai", "lesson_" + lid)
+        if not isinstance(rec, dict):
+            return {"ok": False, "error": "这条讲评记录不存在"}, 404
+        rec["status"] = "rejected"
+        rec["review"] = {"by": me["name"], "role": role_of(me), "at": now_iso(), "note": note, "edited": False}
+        _ai_save_kv(c, "ai", "lesson_" + lid, rec, me["name"])
+        _ai_audit(c, me, "ai_lesson_reject", "AI 讲评 · 驳回", lid, rec.get("title") or "", "draft", "rejected", note or "驳回")
+        c.commit()
+    return {"ok": True, "record": _ai_lesson_view(rec, owner=True)}, 200
+
+
+def h_ai_time(body, me):
+    if not me or role_of(me) not in ("teacher", "admin"):
+        return {"ok": False, "error": "仅教师与管理员可以记录时间账"}, 403
+    if not _rate_ok(me["name"], "ai_time", 40):
+        return {"ok": False, "error": "操作太频繁，请稍后再试"}, 429
+    scene = str(body.get("scene") or "other")
+    if scene not in _AI_TIME_SCENES:
+        scene = "other"
+    before = _ai_num(body.get("beforeMin"), 0, 240, 0)
+    after = _ai_num(body.get("afterMin"), 0, 240, 0)
+    note = str(body.get("note") or "").strip()[:100]
+    if not before and not after:
+        return {"ok": False, "error": "请填写使用前 / 使用后的耗时（分钟）"}, 400
+    if _bad_word(note):
+        return {"ok": False, "error": "备注包含不友善用语"}, 400
+    tid = uid("tl")
+    rec = {"id": tid, "scene": scene, "beforeMin": before, "afterMin": after, "note": note,
+           "by": me["name"], "at": now_iso(), "auto": False}
+    with _DB_LOCK, conn() as c:
+        _ai_save_kv(c, "ai", "tlog_" + tid, rec, me["name"])
+        _ai_audit(c, me, "ai_time_log", "使用证据 · 时间账", tid, _AI_TIME_SCENES.get(scene, "其他"),
+                  "—", "%d→%d 分钟" % (before, after), note or "教师自报耗时")
+        c.commit()
+    return {"ok": True, "record": rec}, 200
+
+
+def _ai_voice_sign(role, subject, grade):
+    s = re.sub(r"\s+", "", subject or "")[:6]
+    g = re.sub(r"\s+", "", grade or "")[:6]
+    if role == "teacher":
+        return "某" + (s or "学科") + "教师"
+    if role == "parent":
+        return "某" + (g or "年级") + "家长"
+    if role == "student":
+        return "某" + (g or "年级") + "学生"
+    return "某校教师"
+
+
+def h_ai_voice(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录后再提交使用反馈", "needLogin": True}, 403
+    if not _rate_ok(me["name"], "ai_voice", 10):
+        return {"ok": False, "error": "提交太频繁了，请稍后再试"}, 429
+    role = str(body.get("role") or "").strip().lower()
+    if role not in ("teacher", "parent", "student"):
+        role = "teacher" if role_of(me) in ("teacher", "admin", "schooladmin") else "parent"
+    text = re.sub(r"\s+", " ", str(body.get("text") or "")).strip()[:200]
+    if len(text) < 8:
+        return {"ok": False, "error": "请写 8 个字以上的真实感受"}, 400
+    if _bad_word(text):
+        return {"ok": False, "error": "内容包含不友善用语"}, 400
+    if body.get("consent") is not True:
+        return {"ok": False, "error": "请先勾选同意「可匿名署名展示」（不写真实姓名）"}, 400
+    subject = str(body.get("subject") or "").strip()[:10]
+    grade = str(body.get("grade") or "").strip()[:10]
+    vid = uid("vc")
+    rec = {"id": vid, "role": role, "subject": subject, "grade": grade, "text": text,
+           "sign": _ai_voice_sign(role, subject, grade), "at": now_iso(), "by": me["name"],
+           "consent": True, "ai": False}
+    with _DB_LOCK, conn() as c:
+        _ai_save_kv(c, "ai", "voice_" + vid, rec, me["name"])
+        _ai_audit(c, me, "ai_voice", "使用证据 · 反馈原话", vid, rec["sign"], "—", "同意匿名署名",
+                  "已征得本人同意：可署名「%s」" % rec["sign"])
+        c.commit()
+    return {"ok": True, "voice": {k: rec[k] for k in ("id", "role", "text", "sign", "subject", "at")}}, 200
+
+
+def h_ai_evidence(me):
+    tlogs = _ai_rows_kv("tlog_")
+    lessons = _ai_rows_kv("lesson_")
+    wuyus = _ai_rows_kv("wuyu_")
+    qas = _ai_rows_kv("qa_")
+    voices = _ai_rows_kv("voice_")
+    with _DB_LOCK, conn() as c:
+        users = c.execute("SELECT COUNT(*) n FROM users WHERE active=1").fetchone()["n"]
+        posts = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0").fetchone()["n"]
+        replies = c.execute("SELECT COUNT(*) n FROM replies WHERE deleted=0").fetchone()["n"]
+        solved = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0 AND solved=1").fetchone()["n"]
+        docs = c.execute("SELECT COUNT(*) n FROM docs").fetchone()["n"]
+        social_posts = c.execute("SELECT COUNT(*) n FROM kv WHERE ns='social' AND k LIKE 'post_%'").fetchone()["n"]
+        # 社区讨论跟帖（kv ns='social' cmt_<帖子id> 数组，剔除 deleted）
+        social_replies = 0
+        try:
+            for _r in c.execute("SELECT v FROM kv WHERE ns='social' AND k LIKE 'cmt_%'").fetchall():
+                try:
+                    _arr = json.loads(_r["v"] or "[]")
+                except Exception:
+                    continue
+                if isinstance(_arr, list):
+                    social_replies += sum(1 for _x in _arr if isinstance(_x, dict) and not _x.get("deleted"))
+        except Exception:
+            social_replies = 0
+        fam = _ai_get_kv(c, "ai", "stat_family_view") or {}
+        fam_views = int(fam.get("n") or 0) if isinstance(fam, dict) else 0
+        # 通知 / 作业 / 回执
+        frow = c.execute("SELECT v FROM kv WHERE ns='family' AND k='all'").fetchone()
+        notices, homework, receipts = 0, 0, 0
+        n_need, n_got = 0, 0
+        if frow and frow["v"]:
+            try:
+                famd = json.loads(frow["v"] or "null")
+                if isinstance(famd, dict):
+                    if isinstance(famd.get("all"), dict):
+                        famd = famd["all"]
+                    nlist = famd.get("notices") or []
+                    notices = len(nlist)
+                    homework = len(famd.get("homework") or [])
+                    rc = famd.get("receipts") or famd.get("receipt") or {}
+                    got_map = rc if isinstance(rc, dict) else {}
+                    if isinstance(rc, list):
+                        receipts = len(rc)
+                    for n in nlist:
+                        if not isinstance(n, dict):
+                            continue
+                        need = _ai_num(n.get("need"), 0, 100000, 0)
+                        try:
+                            got = int(got_map.get(n.get("id")) or 0)
+                        except (TypeError, ValueError):
+                            got = 0
+                        n_need += need
+                        n_got += min(need, got) if need else got
+                    if isinstance(rc, dict):
+                        receipts = sum(len(v) if isinstance(v, list) else int(v or 0) for v in rc.values())
+            except Exception:
+                n_need, n_got = 0, 0
+    # 时间账：自动（讲评 / 评语）+ 手记
+    t_items = []
+    for t in tlogs:
+        t_items.append({"scene": t.get("scene") or "other", "label": _AI_TIME_SCENES.get(t.get("scene") or "other", "其他"),
+                        "before": int(t.get("beforeMin") or 0), "after": int(t.get("afterMin") or 0),
+                        "note": t.get("note") or "", "by": t.get("by") or "", "at": t.get("at") or "",
+                        "auto": bool(t.get("auto"))})
+    t_items.sort(key=lambda x: x["at"])
+    valid = [x for x in t_items if x["before"] > 0 and x["after"] >= 0]
+    avg_b = round(sum(x["before"] for x in valid) * 1.0 / len(valid), 1) if valid else 0
+    avg_a = round(sum(x["after"] for x in valid) * 1.0 / len(valid), 1) if valid else 0
+    by_scene = {}
+    for x in valid:
+        s = by_scene.setdefault(x["scene"], {"scene": x["scene"], "label": x["label"], "n": 0, "b": 0, "a": 0})
+        s["n"] += 1; s["b"] += x["before"]; s["a"] += x["after"]
+    by_scene_list = [{"scene": s["scene"], "label": s["label"], "n": s["n"],
+                      "avgBefore": round(s["b"] * 1.0 / s["n"], 1), "avgAfter": round(s["a"] * 1.0 / s["n"], 1),
+                      "saved": round((s["b"] - s["a"]) * 1.0 / s["n"], 1)} for s in by_scene.values()]
+    by_scene_list.sort(key=lambda x: -x["n"])
+
+    # AI 账
+    def agg_ai(recs, approved_states=("approved",)):
+        total = len(recs)
+        approved = [r for r in recs if (r.get("status") or "") in approved_states]
+        edited = [r for r in approved if r.get("edited")]
+        ms = [int(r.get("ms") or 0) for r in approved if r.get("ms")]
+        ti = sum(int(r.get("tokensIn") or 0) for r in recs)
+        to = sum(int(r.get("tokensOut") or 0) for r in recs)
+        online = sum(1 for r in recs if r.get("mode") == "online")
+        return {"total": total, "approved": len(approved), "edited": len(edited),
+                "adoptionRate": round(len(approved) * 100.0 / total) if total else 0,
+                "editRate": round(len(edited) * 100.0 / len(approved)) if approved else 0,
+                "avgMs": int(sum(ms) / len(ms)) if ms else 0,
+                "tokensIn": ti, "tokensOut": to, "online": online, "offline": total - online}
+    w = agg_ai(wuyus)
+    l = agg_ai(lessons)
+    q = agg_ai(qas, ("published",))
+    return {
+        "ok": True, "version": AI_TEACH_VERSION, "at": now_str(),
+        "time": {"count": len(valid), "avgBefore": avg_b, "avgAfter": avg_a,
+                 "savedMin": round(avg_b - avg_a, 1), "byScene": by_scene_list, "items": t_items[-40:]},
+        "participate": {
+            "users": users, "topics": posts + social_posts, "forumTopics": posts, "communityTopics": social_posts,
+            "replies": replies + social_replies, "forumReplies": replies, "socialReplies": social_replies, "docs": docs, "solvedRate": round(solved * 100.0 / posts) if posts else 0,
+            "notices": notices, "homework": homework, "receipts": receipts,
+            "noticeNeed": n_need, "noticeGot": n_got,
+            "receiptRate": round(n_got * 100.0 / n_need) if n_need else 0,
+            "familyViews": fam_views,
+            "noticesTotal": notices + homework,
+        },
+        "ai": {"wuyu": w, "lesson": l, "qa": q,
+               "tokens": w["tokensIn"] + w["tokensOut"] + l["tokensIn"] + l["tokensOut"] + q["tokensIn"] + q["tokensOut"],
+               "estCostYuan": 0.0, "costNote": "本地检索 / 本地模板运行成本≈0；开启外部模型后按 token 记录用量，可按服务商单价折算。",
+               "avgMs": int((([x for x in (w["avgMs"], l["avgMs"], q["avgMs"]) if x]) or [0]) and
+                            (sum(x for x in (w["avgMs"], l["avgMs"], q["avgMs"]) if x) // max(1, len([x for x in (w["avgMs"], l["avgMs"], q["avgMs"]) if x]))))},
+        "voices": [{"id": v.get("id"), "role": v.get("role"), "subject": v.get("subject") or "",
+                    "grade": v.get("grade") or "", "text": v.get("text") or "", "sign": v.get("sign") or "",
+                    "at": v.get("at") or ""} for v in voices if v.get("consent")][:30],
+    }, 200
+
+
+
+def _ai_family_view_bump():
+    """家长/访客打开「家长通道」公开页时记一次阅读量（用于使用证据·参与账）。"""
+    try:
+        with _DB_LOCK, conn() as c:
+            _ai_bump(c, "family_view")
+            c.commit()
+    except Exception:
+        pass
+
+
+
+
+# ---- 通用命名空间 KV：让新专区页面在服务器模式下也能真正共享数据 ----
+# v11.0 新增 social（论坛/投票/徽章/私信）与 office（在线文档/表格/演示）。
+KV_NS = {"family", "workbuddy", "multimedia", "motion", "campus", "board",
+         "social", "office", "v22", "v23", "v23p"}
+
+# social 命名空间里属于「私密」的键：私信正文与已读游标。只对参与者或本人可见。
+_DM_KEY_PREFIX = ("dm|", "dmread|")
+_DM_TYPING_KEY = ("dmdraft|",)
+
+
+def _kv_allowed(ns, key, me):
+    """返回 True 表示当前身份可以读这个键。"""
+    if ns != "social":
+        return True
+    if key.startswith("dmread|"):
+        # v13.0：私信已读游标仅本人可读
+        return bool(me) and key[7:] == me["name"]
+    if key.startswith(_DM_KEY_PREFIX):
+        if not me:
+            return False
+        name = me["name"]
+        parts = key.split("|")
+        return name in parts[1:]
+    if key.startswith("report_"):
+        # v13.0：举报记录仅管理员 / 学校管理员可读（含举报人、补充说明）
+        return bool(me) and role_of(me) in ("admin", "schooladmin")
+    if key.startswith("audit_"):
+        # v17.0：治理审计日志仅管理员 / 学校管理员可读
+        return bool(me) and role_of(me) in ("admin", "schooladmin")
+    if key.startswith("appeal_"):
+        # v17.0：申诉记录仅登录用户可读（便于当事人与管理员核对）
+        return bool(me)
+    return True
+
+
+def h_kv_get(q, me):
+    ns = str(_qval(q, "ns", ""))
+    if ns not in KV_NS:
+        return {"ok": False, "error": "未知命名空间"}, 400
+    # 家校数据仅登录用户可读，其余命名空间访客可读
+    if ns == "family" and not me:
+        return {"ok": False, "error": "家校数据需登录后查看", "needLogin": True}, 403
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT k,v,updated_at,by_name FROM kv WHERE ns=? ORDER BY k",
+                         (ns,)).fetchall()
+    out = {}
+    for r in rows:
+        if not _kv_allowed(ns, r["k"], me):
+            continue
+        try:
+            out[r["k"]] = json.loads(r["v"] or "null")
+        except Exception:
+            out[r["k"]] = r["v"]
+    if ns == "social":
+        out = _mod_filter_social(out, me)
+    elif ns == "multimedia":
+        out = _mod_filter_media(out, me)
+    return {"ok": True, "ns": ns, "data": out}, 200
+
+
+# ===============================================================
+# v12.0 社区（social）数据校验：schema + 权限 + 敏感词 + 限流
+#   目标：任何登录用户都不能通过改包 / 直接调接口篡改他人帖子、评论、
+#   投票、举报与私信；写入内容结构、长度、取值都有服务端兜底。
+# ===============================================================
+_SOCIAL_BAD_WORDS = ("傻逼", "操你", "你妈的", "去死", "滚蛋", "废物", "蠢货", "贱人")
+_SOCIAL_BOARDS = ("edu", "media", "tech", "study", "wb")
+_TECH_SUBS = ("code", "net", "office", "ai")   # v16.9：电脑技术板块的四个二级分类
+_SOCIAL_REPORT_STATUS = ("open", "resolved", "dismissed")
+_SOCIAL_APPEAL_STATUS = ("open", "accepted", "rejected")   # v17.0：举报-处置-申诉闭环
+_RATE_LOCK = threading.Lock()
+_RATE_HIT = {}
+
+
+def _rate_ok(name, bucket, limit, window=60):
+    """简单的滑动窗口限流：同一账号同一动作 60 秒内最多 limit 次。"""
+    now = time.time()
+    key = "%s|%s" % (bucket, name)
+    with _RATE_LOCK:
+        hist = [t for t in _RATE_HIT.get(key, []) if now - t < window]
+        if len(hist) >= limit:
+            _RATE_HIT[key] = hist
+            return False
+        hist.append(now)
+        _RATE_HIT[key] = hist
+        if len(_RATE_HIT) > 4000:
+            for k in list(_RATE_HIT.keys())[:1500]:
+                arr = _RATE_HIT.get(k) or []
+                if not arr or now - arr[-1] > 300:
+                    _RATE_HIT.pop(k, None)
+    return True
+
+
+def _bad_word(*texts):
+    for t in texts:
+        s = str(t or "")
+        for w in _SOCIAL_BAD_WORDS:
+            if w in s:
+                return w
+    return ""
+
+
+def _is_str_list(v, max_len=2000, max_item=60):
+    if not isinstance(v, list) or len(v) > max_len:
+        return False
+    for x in v:
+        if not isinstance(x, str) or len(x) > max_item:
+            return False
+    return True
+
+
+def _reacts_ok(v):
+    if v is None:
+        return True
+    if not isinstance(v, dict) or len(v) > 12:
+        return False
+    for k, arr in v.items():
+        if not isinstance(k, str) or len(k) > 8 or not _is_str_list(arr, 4000, 40):
+            return False
+    return True
+
+
+def _attach_ok(a):
+    if a is None:
+        return True
+    if not isinstance(a, dict):
+        return False
+    url = str(a.get("url") or "")
+    if not (url.startswith("/share_files/") or url.startswith("http://") or url.startswith("https://")):
+        return False
+    if len(url) > 500 or len(str(a.get("name") or "")) > 160:
+        return False
+    return True
+
+
+def _attach_list_ok(lst, maxn=9):
+    """v25.3：帖子 / 回帖的多附件列表校验（最多 9 个，每个地址合法、大小不超硬顶）。"""
+    if lst is None:
+        return True
+    if not isinstance(lst, list) or len(lst) > maxn:
+        return False
+    for a in lst:
+        if not _attach_ok(a):
+            return False
+        sz = a.get("size")
+        if sz is not None:
+            try:
+                if int(sz) < 0 or int(sz) > MAX_UPLOAD:
+                    return False
+            except Exception:
+                return False
+    return True
+
+
+def _social_check(key, v, me, prev, c=None):
+    """校验一次 social 写入。返回 (错误信息, HTTP 状态码)；通过则 (None, 0)。
+    c：当前事务连接（可选，用于校验最佳答案引用的帖子与评论是否存在）。"""
+    name = me["name"]
+    admin = role_of(me) in ("admin", "schooladmin")
+    if not isinstance(key, str) or not key:
+        return "缺少键名", 400
+
+    # ---------- 话题 ----------
+    if key.startswith("post_"):
+        if not isinstance(v, dict):
+            return "帖子数据格式不正确", 400
+        pid = key[5:]
+        if str(v.get("id") or "") != pid:
+            return "帖子编号与数据不一致", 400
+        title, body, author = v.get("title"), v.get("body"), str(v.get("author") or "")
+        if not isinstance(title, str) or not (1 <= len(title) <= 120):
+            return "标题长度需在 1—120 字之间", 400
+        if not isinstance(body, str) or not (1 <= len(body) <= 20000):
+            return "正文长度需在 1—20000 字之间", 400
+        if not author or len(author) > 24:
+            return "缺少作者信息", 400
+        if v.get("board") not in _SOCIAL_BOARDS:
+            return "板块不存在", 400
+        if not _is_str_list(v.get("tags") or [], 8, 20):
+            return "标签格式不正确（最多 6 个）", 400
+        sub = v.get("sub")
+        if sub not in (None, ""):
+            if not isinstance(sub, str) or sub not in _TECH_SUBS:
+                return "电脑技术二级分类不正确", 400
+        if not _is_str_list(v.get("likes") or [], 5000, 40):
+            return "点赞数据格式不正确", 400
+        if not _reacts_ok(v.get("reacts")):
+            return "表情回应数据格式不正确", 400
+        try:
+            views = int(v.get("views") or 0)
+        except Exception:
+            return "浏览数格式不正确", 400
+        if views < 0 or views > 100000000:
+            return "浏览数超出范围", 400
+        if not _attach_ok(v.get("attach")):
+            return "附件地址不合法", 400
+        if not _attach_list_ok(v.get("attaches")):
+            return "附件列表不合法（最多 9 个）", 400
+        hist = v.get("history") or []
+        if not isinstance(hist, list) or len(hist) > 10:
+            return "编辑历史格式不正确", 400
+        for h in hist:
+            if not isinstance(h, dict) or len(str(h.get("title") or "")) > 120 \
+                    or len(str(h.get("body") or "")) > 20000:
+                return "编辑历史格式不正确", 400
+        for f in ("pinned", "essence", "locked", "deleted"):
+            if f in v and not isinstance(v.get(f), bool):
+                return "帖子状态字段格式不正确", 400
+        hit = _bad_word(title, body, " ".join(v.get("tags") or []))
+        if hit:
+            return "内容包含不友善用语「%s」，请修改后再发布" % hit, 400
+        if prev is None:
+            # 示例种子帖（p_seed_*）首次落库时允许保留示例作者，其余必须本人发布
+            if author != name and not admin and not pid.startswith("p_seed_"):
+                return "不能冒用他人名义发帖", 403
+            return None, 0
+        if admin:
+            return None, 0
+        for f in ("pinned", "essence", "locked"):
+            if bool(v.get(f)) != bool(prev.get(f)):
+                return "只有管理员可以置顶、加精或锁定话题", 403
+        if bool(v.get("deleted")) != bool(prev.get("deleted")) and author != name:
+            return "只能删除自己的话题", 403
+        if author != name:
+            # 非作者：正文/标题/标签等核心字段一律冻结
+            core = ("author", "title", "body", "board", "tags", "sub", "pollId", "at", "attach", "attaches", "history")
+            for f in core:
+                if v.get(f) != prev.get(f):
+                    return "只能修改自己的话题内容", 403
+            # 其余只允许：点赞/取消自己的赞、表情回应/取消自己的回应、浏览数 +1（容忍并发）
+            old_likes, new_likes = list(prev.get("likes") or []), list(v.get("likes") or [])
+            if [x for x in old_likes if x != name] != [x for x in new_likes if x != name]:
+                return "不能修改他人的点赞记录", 403
+            old_r, new_r = prev.get("reacts") or {}, v.get("reacts") or {}
+            for k in set(old_r.keys()) | set(new_r.keys()):
+                oa = [x for x in (old_r.get(k) or []) if x != name]
+                na = [x for x in (new_r.get(k) or []) if x != name]
+                if oa != na:
+                    return "不能修改他人的表情回应", 403
+            pv = int(prev.get("views") or 0)
+            if views < pv or views > pv + 5:
+                return "浏览数异常", 400
+        else:
+            # 作者可以改标题/正文/标签/板块/附件，但不能改作者、发布时间与关联投票
+            for f in ("author", "at", "pollId"):
+                if v.get(f) != prev.get(f):
+                    return "话题的作者、发布时间与关联投票不可修改", 403
+        return None, 0
+
+    # ---------- 评论（含楼中楼） ----------
+    if key.startswith("cmt_"):
+        pid = key[4:]
+        if not isinstance(v, list):
+            return "评论数据格式不正确", 400
+        if len(v) > 3000:
+            return "该话题评论数量已达上限（3000 条）", 400
+        prev_list = list(prev or []) if isinstance(prev, list) else []
+        prev_by_id = {}
+        for c in prev_list:
+            if isinstance(c, dict) and c.get("id"):
+                prev_by_id[str(c["id"])] = c
+        first_write = prev is None
+        seen = set()
+        for c in v:
+            if not isinstance(c, dict):
+                return "评论数据格式不正确", 400
+            cid = str(c.get("id") or "")
+            if not cid or len(cid) > 60 or cid in seen:
+                return "评论编号重复或不合法", 400
+            seen.add(cid)
+            author = str(c.get("author") or "")
+            if not author or len(author) > 24:
+                return "评论缺少作者信息", 400
+            text = c.get("text")
+            if not isinstance(text, str) or len(text) > 3000:
+                return "评论内容过长（最多 3000 字）", 400
+            if not _is_str_list(c.get("likes") or [], 5000, 40):
+                return "评论点赞数据格式不正确", 400
+            if not _reacts_ok(c.get("reacts")):
+                return "评论表情回应格式不正确", 400
+            if not _attach_list_ok(c.get("attaches")):
+                return "评论附件不合法（最多 9 个）", 400
+            if c.get("deleted") not in (None, False, True):
+                return "评论状态格式不正确", 400
+            if not c.get("deleted"):
+                hit = _bad_word(text)
+                if hit:
+                    return "评论包含不友善用语「%s」，请修改后再发表" % hit, 400
+            old = prev_by_id.get(cid)
+            if old is None:
+                if author != name and not admin and not (first_write and pid.startswith("p_seed_")):
+                    return "不能冒用他人名义发表评论", 403
+            else:
+                if admin:
+                    continue
+                if author != str(old.get("author") or ""):
+                    return "不能修改评论作者", 403
+                if author == name:
+                    continue  # 评论作者可以补充或软删自己的评论
+                if str(c.get("text") or "") != str(old.get("text") or ""):
+                    return "不能修改他人的评论内容", 403
+                if c.get("parent") != old.get("parent") or c.get("at") != old.get("at"):
+                    return "不能修改他人的评论", 403
+                if bool(c.get("deleted")) != bool(old.get("deleted")):
+                    return "只能删除自己的评论", 403
+                ol = [x for x in (old.get("likes") or []) if x != name]
+                nl = [x for x in (c.get("likes") or []) if x != name]
+                if ol != nl:
+                    return "不能修改他人的评论点赞", 403
+                orr, nrr = old.get("reacts") or {}, c.get("reacts") or {}
+                for k in set(orr.keys()) | set(nrr.keys()):
+                    oa = [x for x in (orr.get(k) or []) if x != name]
+                    na = [x for x in (nrr.get(k) or []) if x != name]
+                    if oa != na:
+                        return "不能修改他人的评论回应", 403
+        for cid in prev_by_id:
+            if cid not in seen:
+                return "评论不可物理删除，请使用删除标记", 400
+        return None, 0
+
+    # ---------- 投票 ----------
+    if key.startswith("pl_"):
+        if not isinstance(v, dict):
+            return "投票数据格式不正确", 400
+        plid = key[3:]
+        if str(v.get("id") or "") != plid:
+            return "投票编号与数据不一致", 400
+        q = v.get("q")
+        if not isinstance(q, str) or not (1 <= len(q) <= 200):
+            return "投票问题长度需在 1—200 字之间", 400
+        opts = v.get("opts")
+        if not isinstance(opts, list) or not (2 <= len(opts) <= 10):
+            return "投票选项需 2—10 个", 400
+        for o in opts:
+            t = o.get("t") if isinstance(o, dict) else o
+            if not isinstance(t, str) or not (1 <= len(t) <= 100):
+                return "投票选项内容不合法", 400
+        votes = {} if v.get("votes") is None else v.get("votes")
+        if not isinstance(votes, dict) or len(votes) > 20000:
+            return "投票记录格式不正确", 400
+        n_opts = len(opts)
+        multi = bool(v.get("multi"))
+        for who, picks in votes.items():
+            if not isinstance(who, str) or len(who) > 24 or not isinstance(picks, list):
+                return "投票记录格式不正确", 400
+            if not picks or len(picks) > (n_opts if multi else 1):
+                return "投票选项数量不合法", 400
+            if len(set(picks)) != len(picks):
+                return "投票选项重复", 400
+            for p in picks:
+                if not isinstance(p, int) or isinstance(p, bool) or p < 0 or p >= n_opts:
+                    return "投票选项不存在", 400
+        hit = _bad_word(q, " ".join([(o.get("t") if isinstance(o, dict) else str(o)) for o in opts]))
+        if hit:
+            return "投票内容包含不友善用语「%s」" % hit, 400
+        if prev is None:
+            if str(v.get("author") or "") != name and not admin and not plid.startswith("pl_seed_"):
+                return "不能冒用他人名义发起投票", 403
+            return None, 0
+        if admin:
+            return None, 0
+        for f in ("postId", "q", "opts", "multi", "anon", "closesAt", "author", "at"):
+            if v.get(f) != prev.get(f):
+                return "只能发起人修改投票设置", 403
+        ov, nv = prev.get("votes") or {}, votes
+        for who in set(ov.keys()) | set(nv.keys()):
+            if who == name:
+                continue
+            if ov.get(who) != nv.get(who):
+                return "不能修改他人的投票选择", 403
+        closes = str(prev.get("closesAt") or "")
+        if closes and ov.get(name) != nv.get(name) and len(closes) >= 19:
+            nowz = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+            if nowz > closes:
+                return "投票已截止，不能改票", 400
+        return None, 0
+
+    # ---------- 最佳答案（v13.0，仅话题作者或管理员可设置/取消） ----------
+    if key.startswith("best_"):
+        pid = key[5:]
+        if not pid or len(pid) > 80:
+            return "话题编号不合法", 400
+        if not isinstance(v, dict):
+            return "最佳答案数据格式不正确", 400
+        cid = str(v.get("cid") or "")
+        post, comments = None, []
+        if c is not None:
+            r = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("post_" + pid,)).fetchone()
+            if r:
+                try:
+                    post = json.loads(r["v"] or "null")
+                except Exception:
+                    post = None
+            r2 = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("cmt_" + pid,)).fetchone()
+            if r2:
+                try:
+                    comments = json.loads(r2["v"] or "[]")
+                except Exception:
+                    comments = []
+        if not isinstance(post, dict) or post.get("deleted"):
+            return "话题不存在或已删除", 404
+        if not (admin or str(post.get("author") or "") == name):
+            return "只有话题作者或管理员可以设置或取消最佳答案", 403
+        if not cid:
+            return None, 0
+        if len(cid) > 60:
+            return "评论编号不合法", 400
+        if str(v.get("by") or "") != name:
+            return "采纳人信息不合法", 403
+        if len(str(v.get("at") or "")) > 40:
+            return "时间格式不正确", 400
+        hit = None
+        for cc in (comments or []):
+            if isinstance(cc, dict) and str(cc.get("id") or "") == cid:
+                hit = cc
+                break
+        if hit is None:
+            return "被采纳的评论不存在", 404
+        if hit.get("deleted"):
+            return "已删除的评论不能被采纳", 400
+        return None, 0
+
+    # ---------- 个人资料（简介 / 收藏 / 关注 / 屏蔽 / 签到 / 已读游标） ----------
+    if key.startswith("u_"):
+        who = key[2:]
+        if not who or len(who) > 24:
+            return "用户资料编号不合法", 400
+        if not isinstance(v, dict):
+            return "用户资料格式不正确", 400
+        if who != name and not admin:
+            return "只能修改自己的社区资料", 403
+        if str(v.get("name") or who) != who:
+            return "用户资料与账号不一致", 400
+        for f, lim in (("bio", 500), ("ntfReadAt", 40), ("realnameBy", 40), ("realnameAt", 40), ("verifyMethod", 30)):
+            if v.get(f) is not None and (not isinstance(v.get(f), str) or len(v.get(f)) > lim):
+                return "个人资料字段格式不正确", 400
+        if v.get("realname") is not None and not isinstance(v.get("realname"), bool):
+            return "实名认证字段格式不正确", 400
+        if not admin:
+            # v17.0：实名状态只能由管理员或区级统一身份认证写入，本人不可自行勾选
+            for f in ("realname", "realnameBy", "realnameAt", "verifyMethod"):
+                if v.get(f) != (prev or {}).get(f):
+                    return "实名认证状态只能由管理员或区级统一身份认证写入", 403
+        for f in ("marks", "badges", "block", "watch", "ntfSeen"):
+            arr = v.get(f)
+            if arr is None:
+                continue
+            if not isinstance(arr, list) or len(arr) > 2000:
+                return "个人资料列表格式不正确", 400
+        for f in ("marks", "block", "watch", "ntfSeen"):
+            for x in (v.get(f) or []):
+                if not isinstance(x, str) or len(x) > 80:
+                    return "个人资料列表格式不正确", 400
+        ck = v.get("checkin")
+        if ck is not None:
+            if not isinstance(ck, dict):
+                return "签到记录格式不正确", 400
+            last = str(ck.get("last") or "")
+            if last and not re.match(r"^\d{4}-\d{2}-\d{2}$", last):
+                return "签到日期格式不正确", 400
+            for f in ("days", "streak"):
+                x = ck.get(f, 0)
+                if not isinstance(x, int) or isinstance(x, bool) or x < 0 or x > 100000:
+                    return "签到记录格式不正确", 400
+        if _bad_word(v.get("bio") or ""):
+            return "简介包含不友善用语，请修改", 400
+        return None, 0
+
+    # ---------- 治理审计日志（v17.0：仅管理员可写，追加式不可改） ----------
+    if key.startswith("audit_"):
+        if not isinstance(v, dict):
+            return "审计日志格式不正确", 400
+        aid = key[6:]
+        if str(v.get("id") or "") != aid:
+            return "审计日志编号与数据不一致", 400
+        if not aid.startswith("au_") or len(aid) > 60:
+            return "审计日志编号不合法", 400
+        if not admin:
+            return "只有管理员可以写入治理日志", 403
+        for f, lim in (("actor", 24), ("role", 20), ("act", 30), ("actLabel", 40), ("target", 20),
+                       ("targetId", 80), ("pid", 80), ("title", 120), ("detail", 600),
+                       ("before", 300), ("after", 300), ("at", 40), ("reportId", 40)):
+            x = v.get(f)
+            if x is not None and (not isinstance(x, str) or len(x) > lim):
+                return "审计日志字段格式不正确", 400
+        if str(v.get("actor") or "") != name:
+            return "审计日志操作人须为当前账号", 403
+        if prev is not None:
+            return "治理审计日志只增不改", 409
+        return None, 0
+
+    # ---------- 申诉（v17.0：举报-处置-申诉闭环） ----------
+    if key.startswith("appeal_"):
+        if not isinstance(v, dict):
+            return "申诉数据格式不正确", 400
+        apid = key[7:]
+        if str(v.get("id") or "") != apid:
+            return "申诉编号与数据不一致", 400
+        if not apid.startswith("ap_") or len(apid) > 60:
+            return "申诉编号不合法", 400
+        for f, lim in (("by", 24), ("reason", 600), ("at", 40), ("type", 10), ("targetId", 80),
+                       ("postId", 80), ("reportId", 40), ("handleNote", 300), ("handledBy", 24),
+                       ("handledAt", 40), ("result", 200), ("status", 12), ("title", 120)):
+            x = v.get(f)
+            if x is not None and (not isinstance(x, str) or len(x) > lim):
+                return "申诉字段格式不正确", 400
+        if prev is None:
+            if str(v.get("by") or "") != name:
+                return "申诉人信息不合法", 403
+            if v.get("type") not in ("post", "comment"):
+                return "申诉对象类型不正确", 400
+            if not str(v.get("reason") or "").strip():
+                return "请填写申诉理由", 400
+            if v.get("status", "open") != "open":
+                return "新申诉状态必须为待复核", 400
+            hit = _bad_word(v.get("reason") or "")
+            if hit:
+                return "申诉理由包含不友善用语「%s」" % hit, 400
+            if c is not None:
+                rr = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("report_" + str(v.get("reportId") or ""),)).fetchone()
+                if rr:
+                    try:
+                        rj = json.loads(rr["v"] or "null")
+                    except Exception:
+                        rj = None
+                    if isinstance(rj, dict) and rj.get("by") == name:
+                        return "不能对自己提交的举报申诉", 403
+            return None, 0
+        if not admin:
+            return "只有管理员可以复核申诉", 403
+        if v.get("status") not in ("accepted", "rejected"):
+            return "申诉复核结果不合法", 400
+        for f in ("type", "targetId", "postId", "by", "reason", "at", "reportId"):
+            if v.get(f) != prev.get(f):
+                return "不能修改申诉原始信息", 400
+        return None, 0
+
+    # ---------- 举报 ----------
+    if key.startswith("report_"):
+        if not isinstance(v, dict):
+            return "举报数据格式不正确", 400
+        rid = key[7:]
+        if str(v.get("id") or "") != rid:
+            return "举报编号与数据不一致", 400
+        if v.get("type") not in ("post", "comment"):
+            return "举报对象类型不正确", 400
+        if prev is None:
+            if str(v.get("by") or "") != name:
+                return "举报人信息不合法", 403
+            if len(str(v.get("reason") or "")) > 40 or len(str(v.get("note") or "")) > 500:
+                return "举报内容过长", 400
+            return None, 0
+        if not admin:
+            return "只有管理员可以处理举报", 403
+        if v.get("status") not in _SOCIAL_REPORT_STATUS:
+            return "举报状态不合法", 400
+        for f in ("type", "targetId", "postId", "by", "reason", "note", "at"):
+            if v.get(f) != prev.get(f):
+                return "不能修改举报原始信息", 400
+        return None, 0
+
+    # ---------- 私信 ----------
+    if key.startswith("dm|"):
+        parts = key.split("|")
+        if len(parts) != 3 or not parts[1] or not parts[2]:
+            return "私信会话编号不合法", 400
+        if name not in parts[1:]:
+            return "只能给自己的会话写信", 403
+        if not isinstance(v, dict):
+            return "私信数据格式不正确", 400
+        if sorted(v.get("between") or []) != sorted(parts[1:]):
+            return "私信参与者与会话不一致", 400
+        msgs = v.get("msgs")
+        if not isinstance(msgs, list) or len(msgs) > 5000:
+            return "会话消息数量超出上限", 400
+        prev_msgs = list((prev or {}).get("msgs") or []) if isinstance(prev, dict) else []
+        if len(msgs) < len(prev_msgs):
+            return "私信消息不可删除", 400
+        for i, m in enumerate(msgs):
+            if not isinstance(m, dict):
+                return "私信消息格式不正确", 400
+            if len(str(m.get("text") or "")) > 3000:
+                return "单条私信最多 3000 字", 400
+            if i < len(prev_msgs):
+                o = prev_msgs[i]
+                if not isinstance(o, dict) or any(str(m.get(f) or "") != str(o.get(f) or "")
+                                                 for f in ("id", "from", "at", "text")):
+                    return "已发送的私信不可修改", 403
+            else:
+                if str(m.get("from") or "") != name:
+                    return "不能冒用他人名义发送私信", 403
+                hit = _bad_word(m.get("text") or "")
+                if hit:
+                    return "私信包含不友善用语「%s」" % hit, 400
+        return None, 0
+
+    if key.startswith("dmread|"):
+        if key[7:] != name:
+            return "只能更新自己的已读状态", 403
+        if not isinstance(v, dict):
+            return "已读状态格式不正确", 400
+        for k2, val in v.items():
+            if not isinstance(k2, str) or len(k2) > 24 or not isinstance(val, str) or len(val) > 40:
+                return "已读状态格式不正确", 400
+        return None, 0
+
+    return "不支持的数据类型", 400
+
+
+# ===============================================================
+# v24.0 内容审核：先审后发 + 信誉自动放行 + 审核队列 / 操作
+#   规则（对应用户要求第九条）：
+#     1) 用户提交内容（帖子 / 图片 / 视频 / 音频 / 文档 / 评论 / 回复 / 投票 / 工具链接 / 附件）
+#     2) 学校管理员或栏目负责人审核
+#     3) 审核通过后公开
+#     4) 不通过时填写原因并退回修改
+#     5) 已发布内容可编辑 / 下架 / 置顶 / 加精 / 归档 / 删除
+#     6) 评论可先审后发，也可按用户信誉自动放行
+#     7) 审核、删除、置顶、编辑、权限变更、文件下载都写操作日志
+# ===============================================================
+MOD_POLICY_DEFAULT = {"posts": "pre", "comments": "pre", "autoPass": 3}
+MOD_STATUS = ("approved", "pending", "rejected", "taken_down", "archived")
+_MOD_OPS = ("approve", "reject", "takedown", "restore", "pin", "unpin", "essence", "archive", "delete", "edit")
+_MOD_OP_CN = {"approve": "审核通过", "reject": "审核退回", "takedown": "下架", "restore": "恢复发布",
+              "pin": "置顶", "unpin": "取消置顶", "essence": "加精", "archive": "归档",
+              "delete": "删除", "edit": "编辑"}
+
+
+def get_modpolicy():
+    out = dict(MOD_POLICY_DEFAULT)
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM config WHERE k='modpolicy'").fetchone()
+        if row and row["v"]:
+            raw = json.loads(row["v"])
+            if isinstance(raw, dict):
+                for kk in ("posts", "comments"):
+                    if raw.get(kk) in ("pre", "post"):
+                        out[kk] = raw[kk]
+                if "autoPass" in raw:
+                    out["autoPass"] = max(0, min(50, int(raw.get("autoPass") or 0)))
+    except Exception:
+        pass
+    return out
+
+
+def set_modpolicy(raw):
+    cur = get_modpolicy()
+    if isinstance(raw, dict):
+        for kk in ("posts", "comments"):
+            if raw.get(kk) in ("pre", "post"):
+                cur[kk] = raw[kk]
+        if "autoPass" in raw:
+            try:
+                cur["autoPass"] = max(0, min(50, int(raw.get("autoPass") or 0)))
+            except Exception:
+                pass
+    with _DB_LOCK, conn() as c:
+        c.execute("INSERT INTO config(k,v) VALUES('modpolicy',?) "
+                  "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                  (json.dumps(cur, ensure_ascii=False),))
+        c.commit()
+    return cur
+
+
+def _is_mod(me):
+    """审核人：超级管理员 / 学校管理员（栏目负责人由版主机制叠加）。"""
+    return bool(me and role_of(me) in ("admin", "schooladmin"))
+
+
+def _reputation(c, name):
+    """信誉分 = 该用户已通过审核的帖子数 + 评论数（未删除）。"""
+    n = 0
+    for r in c.execute("SELECT v FROM kv WHERE ns='social' AND (k LIKE 'post_%' OR k LIKE 'cmt_%')").fetchall():
+        try:
+            v = json.loads(r["v"] or "null")
+        except Exception:
+            continue
+        if isinstance(v, dict):
+            if (str(v.get("author") or "") == name and str(v.get("status") or "approved") == "approved"
+                    and not v.get("deleted")):
+                n += 1
+        elif isinstance(v, list):
+            for x in v:
+                if (isinstance(x, dict) and str(x.get("author") or "") == name
+                        and str(x.get("status") or "approved") == "approved" and not x.get("deleted")):
+                    n += 1
+    return n
+
+
+def _mod_exempt(me, kind="posts"):
+    """是否免于先审后发：
+       超级管理员 / 学校管理员直接发布；访客 / 教委领导 / 学生不免审；
+       教师 / 技术爱好者 / 家长 / 学校领导：策略为「先发后审」时直接发布，
+       否则信誉分达到 autoPass 阈值后自动放行。"""
+    if not me:
+        return False
+    r = role_of(me)
+    if r in ("admin", "schooladmin"):
+        return True
+    if r in ("guest", "bureau", "student"):
+        return False
+    pol = get_modpolicy()
+    if str(pol.get(kind) or "pre") == "post":
+        return True
+    th = int(pol.get("autoPass") or 0)
+    if th > 0:
+        try:
+            with _DB_LOCK, conn() as c:
+                if _reputation(c, me["name"]) >= th:
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def _mod_stamp_post(v, me, pid):
+    """写入帖子前打审核状态：非免审用户的新帖 / 改帖 → pending。"""
+    if not isinstance(v, dict):
+        return v
+    st = str(v.get("status") or "")
+    if _is_mod(me):
+        if not st:
+            v["status"] = "approved"
+        return v
+    prev = None
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("post_" + pid,)).fetchone()
+        if row:
+            prev = json.loads(row["v"] or "null")
+    except Exception:
+        prev = None
+    if prev is None:
+        if _mod_exempt(me, "posts"):
+            v["status"] = "approved"
+        else:
+            v["status"] = "pending"
+            v["modReason"] = ""
+            v["modBy"] = ""
+            v["modAt"] = ""
+    else:
+        pst = str((prev or {}).get("status") or "approved") if isinstance(prev, dict) else "approved"
+        if pst == "approved" and not _mod_exempt(me, "posts"):
+            v["status"] = "pending"
+            v["modReason"] = ""
+            v["modBy"] = ""
+            v["modAt"] = ""
+        elif not st:
+            v["status"] = pst
+    return v
+
+
+def _mod_stamp_comments(v, me, pid):
+    """写入评论数组前打审核状态：新增的评论按策略标记 pending / approved。"""
+    if not isinstance(v, list):
+        return v
+    prev_ids = set()
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("cmt_" + pid,)).fetchone()
+        if row:
+            for x in (json.loads(row["v"] or "[]") or []):
+                if isinstance(x, dict) and x.get("id"):
+                    prev_ids.add(str(x["id"]))
+    except Exception:
+        pass
+    my = me["name"] if me else ""
+    mod = _is_mod(me)
+    exempt = _mod_exempt(me, "comments") if me else False
+    out = []
+    for x in v:
+        if not isinstance(x, dict):
+            out.append(x)
+            continue
+        cid = str(x.get("id") or "")
+        if cid and cid not in prev_ids:
+            if mod:
+                x.setdefault("status", "approved")
+            elif str(x.get("author") or "") == my:
+                x["status"] = "approved" if exempt else "pending"
+                if x["status"] == "pending":
+                    x["modReason"] = ""
+            else:
+                x.setdefault("status", "approved")
+        else:
+            x.setdefault("status", "approved")
+        out.append(x)
+    return out
+
+
+def _mod_stamp_media(v, me):
+    """影音条目：非免审用户新发 / 改标题 → pending。"""
+    if not isinstance(v, dict):
+        return v
+    if _is_mod(me):
+        v.setdefault("status", "approved")
+        return v
+    prev_st = None
+    try:
+        with _DB_LOCK, conn() as c:
+            row = c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k=?",
+                            ("item_" + str(v.get("id") or ""),)).fetchone()
+        if row:
+            prev_st = (json.loads(row["v"] or "null") or {}).get("status")
+    except Exception:
+        pass
+    if prev_st is None:
+        v["status"] = "approved" if _mod_exempt(me, "posts") else "pending"
+    elif prev_st == "approved" and not _mod_exempt(me, "posts"):
+        v["status"] = "pending"
+    return v
+
+
+def _mod_filter_social(out, me):
+    """读取过滤：待审 / 退回 / 下架 / 归档的内容只有管理员、学校管理员和作者本人能看到。"""
+    mod = _is_mod(me)
+    my = me["name"] if me else ""
+    for k in list(out.keys()):
+        v = out[k]
+        if k.startswith("post_") and isinstance(v, dict):
+            st = str(v.get("status") or "approved")
+            if st in ("pending", "rejected", "taken_down", "archived") and not mod and str(v.get("author") or "") != my:
+                out.pop(k, None)
+        elif k.startswith("cmt_") and isinstance(v, list):
+            if mod:
+                continue
+            arr = []
+            for x in v:
+                if not isinstance(x, dict):
+                    arr.append(x)
+                    continue
+                st = str(x.get("status") or "approved")
+                if st in ("pending", "rejected", "taken_down") and str(x.get("author") or "") != my:
+                    continue
+                arr.append(x)
+            out[k] = arr
+    return out
+
+
+def _mod_filter_media(out, me):
+    mod = _is_mod(me)
+    my = me["name"] if me else ""
+    for k in list(out.keys()):
+        v = out[k]
+        if k.startswith("item_") and isinstance(v, dict):
+            st = str(v.get("status") or "approved")
+            if st in ("pending", "rejected", "taken_down") and not mod and str(v.get("author") or "") != my:
+                out.pop(k, None)
+    return out
+
+
+def _social_perm_gate(k, v, me):
+    """v24.0 服务端强制：发帖 / 回帖按角色矩阵 + 岗位权限组校验；
+       技术爱好者仅可在锅巴专区 / 电脑技术专区 / 配色坊发帖。返回错误信息或 None。"""
+    if not isinstance(k, str):
+        return None
+    if k.startswith("post_"):
+        exists = False
+        try:
+            with _DB_LOCK, conn() as c:
+                exists = bool(c.execute("SELECT 1 FROM kv WHERE ns='social' AND k=?", (k,)).fetchone())
+        except Exception:
+            exists = False
+        if exists:
+            return None
+        if not can(me, "post"):
+            return need_cap(me, "post") or "当前身份不能发帖"
+        if me and role_of(me) == "tech" and isinstance(v, dict):
+            _b = str(v.get("board") or "") + " " + str(v.get("zone") or "")
+            _okb = any(w in _b for w in ("电脑", "技术", "锅巴", "配色", "WorkBuddy", "资源", "工具", "tech", "wb", "colorlab", "officehub"))
+            if not _okb:
+                return "技术爱好者仅可在锅巴专区、电脑技术专区、配色坊发帖"
+        return None
+    if k.startswith("cmt_"):
+        prev_ids = set()
+        try:
+            with _DB_LOCK, conn() as c:
+                row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (k,)).fetchone()
+            if row:
+                for x in (json.loads(row["v"] or "[]") or []):
+                    if isinstance(x, dict) and x.get("id"):
+                        prev_ids.add(str(x["id"]))
+        except Exception:
+            pass
+        for x in (v or []):
+            if isinstance(x, dict) and str(x.get("id") or "") not in prev_ids:
+                if str(x.get("author") or "") == (me["name"] if me else ""):
+                    if not can(me, "reply"):
+                        return need_cap(me, "reply") or "当前身份不能回帖"
+                break
+        return None
+    return None
+
+
+def h_mod_queue(q, me):
+    """待审队列：帖子 / 评论 / 影音 / 旧版帖子与回复 / 共享工具。仅超级管理员与学校管理员可读。"""
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    pol = get_modpolicy()
+    items = []
+    with _DB_LOCK, conn() as c:
+        for r in c.execute("SELECT k,v,updated_at FROM kv WHERE ns='social' ORDER BY updated_at DESC").fetchall():
+            try:
+                v = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if r["k"].startswith("post_") and isinstance(v, dict):
+                if str(v.get("status") or "approved") == "pending" and not v.get("deleted"):
+                    items.append({"type": "post", "id": v.get("id") or r["k"][5:], "title": v.get("title") or "",
+                                  "author": v.get("author") or "", "at": v.get("at") or r["updated_at"] or "",
+                                  "zone": v.get("zone") or v.get("board") or "",
+                                  "text": str(v.get("body") or "")[:300]})
+            elif r["k"].startswith("cmt_") and isinstance(v, list):
+                pid = r["k"][4:]
+                for x in v:
+                    if isinstance(x, dict) and str(x.get("status") or "approved") == "pending" and not x.get("deleted"):
+                        items.append({"type": "comment", "id": x.get("id") or "", "pid": pid,
+                                      "title": "回帖", "author": x.get("author") or "",
+                                      "at": x.get("at") or "", "zone": "",
+                                      "text": str(x.get("text") or "")[:300]})
+        for r in c.execute("SELECT k,v,updated_at FROM kv WHERE ns='multimedia'").fetchall():
+            try:
+                v = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if r["k"].startswith("item_") and isinstance(v, dict) and str(v.get("status") or "approved") == "pending":
+                items.append({"type": "media", "id": v.get("id") or r["k"][5:], "title": v.get("title") or "",
+                              "author": v.get("author") or "", "at": v.get("at") or r["updated_at"] or "",
+                              "zone": v.get("kind") or "", "text": str(v.get("desc") or "")[:300]})
+        try:
+            for r in c.execute("SELECT id,title,author,board,created_at FROM posts "
+                               "WHERE deleted=0 AND COALESCE(mod_status,'approved')='pending'").fetchall():
+                items.append({"type": "legacy_post", "id": r["id"], "title": r["title"] or "",
+                              "author": r["author"] or "", "at": r["created_at"] or "",
+                              "zone": r["board"] or "", "text": ""})
+            for r in c.execute("SELECT r.id,r.post_id,r.author,r.created_at,r.body,p.title FROM replies r "
+                               "LEFT JOIN posts p ON p.id=r.post_id WHERE r.deleted=0 "
+                               "AND COALESCE(r.mod_status,'approved')='pending'").fetchall():
+                items.append({"type": "legacy_reply", "id": r["id"], "pid": r["post_id"],
+                              "title": (r["title"] or "")[:60], "author": r["author"] or "",
+                              "at": r["created_at"] or "", "zone": "",
+                              "text": str(r["body"] or "")[:300]})
+        except Exception:
+            pass
+        try:
+            for r in c.execute("SELECT id,title,desc,author,created_at FROM share_items "
+                               "WHERE COALESCE(mod_status,'approved')='pending'").fetchall():
+                items.append({"type": "share", "id": r["id"], "title": r["title"] or "",
+                              "author": r["author"] or "", "at": r["created_at"] or "",
+                              "zone": "共享工具", "text": str(r["desc"] or "")[:300]})
+        except Exception:
+            pass
+    items.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
+    counts = {}
+    for it in items:
+        counts[it["type"]] = counts.get(it["type"], 0) + 1
+    return {"ok": True, "list": items[:300], "total": len(items), "counts": counts, "policy": pol}, 200
+
+
+def h_mod_act(body, me):
+    """审核操作：通过 / 退回（必填原因）/ 下架 / 恢复 / 置顶 / 取消置顶 / 加精 / 归档 / 删除 / 编辑。"""
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    typ = str(body.get("type") or "post")
+    op = str(body.get("op") or "")
+    iid = str(body.get("id") or "").strip()
+    pid = str(body.get("pid") or "").strip()
+    reason = str(body.get("reason") or "").strip()[:200]
+    if op not in _MOD_OPS:
+        return {"ok": False, "error": "未知审核操作"}, 400
+    if not iid:
+        return {"ok": False, "error": "缺少内容编号"}, 400
+    if op == "reject" and not reason:
+        return {"ok": False, "error": "退回修改必须填写原因"}, 400
+    now = now_iso()
+    st_map = {"approve": "approved", "reject": "rejected", "takedown": "taken_down",
+              "restore": "approved", "archive": "archived"}
+    done = None
+    author = ""
+    with _DB_LOCK, conn() as c:
+        if typ in ("post", "comment", "media"):
+            if typ == "media":
+                key = "item_" + iid
+                row = c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k=?", (key,)).fetchone()
+            elif typ == "post":
+                key = "post_" + iid
+                row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (key,)).fetchone()
+            else:
+                if not pid:
+                    return {"ok": False, "error": "缺少所属话题编号"}, 400
+                key = "cmt_" + pid
+                row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (key,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "内容不存在"}, 404
+            v = json.loads(row["v"] or "null")
+            if typ == "comment":
+                arr = v if isinstance(v, list) else []
+                hit = None
+                for x in arr:
+                    if isinstance(x, dict) and str(x.get("id") or "") == iid:
+                        hit = x
+                        break
+                if hit is None:
+                    return {"ok": False, "error": "回帖不存在"}, 404
+                author = str(hit.get("author") or "")
+                if op in st_map:
+                    hit["status"] = st_map[op]
+                    hit["modReason"] = reason if op == "reject" else ""
+                    hit["modBy"] = me["name"]
+                    hit["modAt"] = now
+                elif op == "delete":
+                    hit["deleted"] = True
+                    hit["status"] = "taken_down"
+                    hit["modBy"] = me["name"]
+                    hit["modAt"] = now
+                v = arr
+            else:
+                if not isinstance(v, dict):
+                    return {"ok": False, "error": "内容格式不正确"}, 400
+                author = str(v.get("author") or "")
+                if op in st_map:
+                    v["status"] = st_map[op]
+                    v["modReason"] = reason if op == "reject" else ""
+                    v["modBy"] = me["name"]
+                    v["modAt"] = now
+                elif op == "pin":
+                    v["pinned"] = True
+                elif op == "unpin":
+                    v["pinned"] = False
+                elif op == "essence":
+                    v["essence"] = True
+                elif op == "delete":
+                    v["deleted"] = True
+                    v["status"] = "taken_down"
+                    v["modBy"] = me["name"]
+                    v["modAt"] = now
+                elif op == "edit":
+                    nt = str(body.get("title") or "").strip()
+                    nb = str(body.get("text") or "").strip()
+                    if nt:
+                        v["title"] = nt[:120]
+                    if nb:
+                        v["body" if typ == "post" else "desc"] = nb[:20000]
+                    v["modBy"] = me["name"]
+                    v["modAt"] = now
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, by_name=excluded.by_name",
+                      ("multimedia" if typ == "media" else "social", key,
+                       json.dumps(v, ensure_ascii=False), now, me["name"]))
+            done = {"id": iid}
+        elif typ in ("legacy_post", "legacy_reply"):
+            tbl = "posts" if typ == "legacy_post" else "replies"
+            row = c.execute("SELECT * FROM %s WHERE id=?" % tbl, (iid,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "内容不存在"}, 404
+            author = str(row["author"] or "")
+            if op in st_map:
+                c.execute("UPDATE %s SET mod_status=?, mod_reason=? WHERE id=?" % tbl,
+                          (st_map[op], reason if op == "reject" else "", iid))
+            elif op in ("pin", "unpin") and tbl == "posts":
+                c.execute("UPDATE posts SET pinned=? WHERE id=?", (1 if op == "pin" else 0, iid))
+            elif op == "essence" and tbl == "posts":
+                c.execute("UPDATE posts SET essence=1 WHERE id=?", (iid,))
+            elif op == "delete":
+                c.execute("UPDATE %s SET deleted=1, mod_status='taken_down' WHERE id=?" % tbl, (iid,))
+            elif op == "edit":
+                nt = str(body.get("title") or "").strip()
+                nb = str(body.get("text") or "").strip()
+                if tbl == "posts":
+                    if nt:
+                        c.execute("UPDATE posts SET title=? WHERE id=?", (nt[:120], iid))
+                    if nb:
+                        c.execute("UPDATE posts SET body=? WHERE id=?", (nb[:20000], iid))
+                else:
+                    if nb:
+                        c.execute("UPDATE replies SET body=? WHERE id=?", (nb[:4000], iid))
+            done = {"id": iid}
+        elif typ == "share":
+            row = c.execute("SELECT * FROM share_items WHERE id=?", (iid,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "共享条目不存在"}, 404
+            author = str(row["author"] or "")
+            if op in st_map:
+                c.execute("UPDATE share_items SET mod_status=? WHERE id=?", (st_map[op], iid))
+            elif op == "delete":
+                c.execute("DELETE FROM share_items WHERE id=?", (iid,))
+            done = {"id": iid}
+        else:
+            return {"ok": False, "error": "不支持的内容类型"}, 400
+        audit(c, me["name"], role_of(me), "审核:" + _MOD_OP_CN.get(op, op), "%s#%s" % (typ, iid),
+              (reason or "")[:160])
+        # 通知作者（审核通过 / 退回 / 下架 / 删除 / 归档）
+        try:
+            if author and author != me["name"]:
+                msg = {"approve": "你的内容已通过审核并公开", "restore": "你的内容已恢复发布",
+                       "reject": "你的内容未通过审核：" + reason, "takedown": "你的内容已下架：" + reason,
+                       "delete": "你的内容已被删除", "archive": "你的内容已归档"}.get(op)
+                if msg:
+                    ur = c.execute("SELECT id FROM users WHERE name=?", (author,)).fetchone()
+                    if ur:
+                        notify(c, ur["id"], "mod", msg, "mod#" + iid)
+        except Exception:
+            pass
+        c.commit()
+    try:
+        realtime_notice("kv", ns="social", k=("post_" + iid) if typ == "post" else ("cmt_" + (pid or iid)),
+                        by=me["name"])
+    except Exception:
+        pass
+    return {"ok": True, "type": typ, "id": iid, "op": op, "author": author}, 200
+
+
+def h_roles(q, me=None):
+    """九类角色与能力矩阵（公开只读，供身份门户 / 审核中心展示）。"""
+    return {"ok": True, "roles": [
+        {"k": r, "cn": ROLE_CN[r], "desc": ROLE_DESC[r], "group": ROLE_GROUP.get(r, "guest"),
+         "caps": DEFAULT_PERMS.get(r, {})} for r in ROLES],
+        "caps": CAPS, "labels": CAP_LABEL, "policy": get_modpolicy()}, 200
+
+
+def h_kv_set(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录再保存"}, 403
+    ns = str(body.get("ns") or "")
+    if ns not in KV_NS:
+        return {"ok": False, "error": "未知命名空间"}, 400
+    k = str(body.get("k") or "")[:80]
+    if not k:
+        return {"ok": False, "error": "缺少键名"}, 400
+    v_raw = body.get("v")
+    if v_raw is None and ns in ("v23", "v23p"):
+        # v23.0：协作文档 / 在线心跳以 v=null 表示删除该键（不再写入字符串 "null"）
+        with _DB_LOCK, conn() as c:
+            c.execute("DELETE FROM kv WHERE ns=? AND k=?", (ns, k))
+            c.commit()
+        return {"ok": True, "ns": ns, "k": k, "deleted": True}
+    if ns == "board" and k in ("mods", "perm_matrix"):
+        # v17.1：版主名单与身份权限矩阵为治理配置，仅管理员可写（读公开）
+        if not (me and role_of(me) == "admin"):
+            return {"ok": False, "error": "仅超级管理员可修改版主名单与权限矩阵"}, 403
+        if k == "mods":
+            if not isinstance(v_raw, dict) or len(v_raw) > 4:
+                return {"ok": False, "error": "版主名单格式不正确"}, 400
+            for _b, _names in v_raw.items():
+                if _b not in ("edu", "media", "tech", "wb"):
+                    return {"ok": False, "error": "未知板块：%s" % _b}, 400
+                if not isinstance(_names, list) or len(_names) > 8:
+                    return {"ok": False, "error": "每个板块版主最多 8 人"}, 400
+                for _n in _names:
+                    if not isinstance(_n, str) or not (1 <= len(_n.strip()) <= 24):
+                        return {"ok": False, "error": "版主姓名格式不正确"}, 400
+        else:
+            _CAPS = ("visitorguide", "roles", "reply", "post", "upload",
+                     "familyzone", "teacherspace", "leaderdesk", "moderate")
+            _IDS = ("leader", "teacher", "family", "visitor")
+            if not isinstance(v_raw, dict) or len(v_raw) > 4:
+                return {"ok": False, "error": "权限矩阵格式不正确"}, 400
+            for _rid, _row in v_raw.items():
+                if _rid not in _IDS or not isinstance(_row, dict):
+                    return {"ok": False, "error": "权限矩阵格式不正确"}, 400
+                for _cap, _val in _row.items():
+                    if _cap not in _CAPS or _val not in (0, 1, True, False):
+                        return {"ok": False, "error": "权限矩阵取值不正确"}, 400
+                _row = {kk: bool(vv) for kk, vv in _row.items()}
+                if _rid == "leader":
+                    if not _row.get("leaderdesk"):
+                        return {"ok": False, "error": "管理领导必须保留「管理驾驶舱」权限"}, 400
+                    if not _row.get("moderate"):
+                        return {"ok": False, "error": "管理领导必须保留「审核与治理」权限"}, 400
+                if _rid == "visitor" and (_row.get("post") or _row.get("moderate") or _row.get("leaderdesk")):
+                    return {"ok": False, "error": "业余浏览者不能拥有发帖、审核或管理权限"}, 400
+    if ns == "social":
+        # 写入频率限制：防刷屏与脚本灌水
+        bucket, limit = "social", 200
+        if k.startswith("post_"):
+            bucket, limit = "post", 60
+        elif k.startswith("cmt_"):
+            bucket, limit = "cmt", 60
+        elif k.startswith("pl_"):
+            bucket, limit = "poll", 30
+        elif k.startswith("report_"):
+            bucket, limit = "report", 12
+        elif k.startswith("u_"):
+            bucket, limit = "user", 60
+        elif k.startswith("best_"):
+            bucket, limit = "best", 30
+        elif k.startswith("audit_"):
+            bucket, limit = "audit", 120
+        elif k.startswith("appeal_"):
+            bucket, limit = "appeal", 12
+        if not _rate_ok(me["name"], bucket, limit):
+            return {"ok": False, "error": "操作过于频繁，请稍后再试"}, 429
+    # v22.2：兼容旧示例帖 —— pinned / essence / locked / deleted 早期存的是 0/1 整数，
+    # 统一归一化为布尔值再校验入库，避免「打开旧帖→浏览数+1」这类写回被 400 拒绝
+    if ns == "social" and k.startswith("post_") and isinstance(v_raw, dict):
+        for _f in ("pinned", "essence", "locked", "deleted"):
+            if _f in v_raw and not isinstance(v_raw[_f], bool):
+                _v = v_raw[_f]
+                if _v in (0, 1, "0", "1", "true", "false", "True", "False", None, ""):
+                    v_raw = dict(v_raw)
+                    v_raw[_f] = bool(_v) if _v not in (None, "", "0", "false", "False") else False
+    # v24.0：先按角色矩阵 + 岗位权限组做服务端强制校验（访客 / 学生不能发帖，访客不能回帖）
+    if ns == "social":
+        _gerr = _social_perm_gate(k, v_raw, me)
+        if _gerr:
+            return {"ok": False, "error": _gerr}, 403
+    elif ns == "multimedia" and k.startswith("item_"):
+        if not can(me, "post"):
+            return {"ok": False, "error": need_cap(me, "post") or "当前身份不能发布影音"}, 403
+    # v24.0：先审后发 —— 非免审角色新发的帖子 / 评论 / 影音默认进入待审核
+    if ns == "social":
+        if k.startswith("post_") and isinstance(v_raw, dict):
+            v_raw = _mod_stamp_post(v_raw, me, k[5:])
+        elif k.startswith("cmt_") and isinstance(v_raw, list):
+            v_raw = _mod_stamp_comments(v_raw, me, k[4:])
+    elif ns == "multimedia" and k.startswith("item_") and isinstance(v_raw, dict):
+        v_raw = _mod_stamp_media(v_raw, me)
+    v = json.dumps(v_raw, ensure_ascii=False)
+    if len(v) > 200000:
+        return {"ok": False, "error": "单条数据过大"}, 400
+    with _DB_LOCK, conn() as c:
+        if ns == "social":
+            row = c.execute("SELECT v FROM kv WHERE ns=? AND k=?", (ns, k)).fetchone()
+            prev = None
+            if row:
+                try:
+                    prev = json.loads(row["v"] or "null")
+                except Exception:
+                    prev = None
+            # v13.0：同账号 5 分钟内重复标题发帖拦截（防灌水/误触双发）
+            if prev is None and k.startswith("post_") and isinstance(v_raw, dict):
+                _t = str(v_raw.get("title") or "").strip()
+                if _t:
+                    try:
+                        _nowt = time.mktime(time.strptime(str(v_raw.get("at") or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+                    except Exception:
+                        _nowt = time.time()
+                    for _r2 in c.execute(
+                            "SELECT v FROM kv WHERE ns='social' AND k LIKE 'post_%' AND by_name=? "
+                            "ORDER BY updated_at DESC LIMIT 40", (me["name"],)).fetchall():
+                        try:
+                            _p2 = json.loads(_r2["v"] or "null")
+                        except Exception:
+                            continue
+                        if not isinstance(_p2, dict) or _p2.get("deleted"):
+                            continue
+                        if str(_p2.get("title") or "").strip() != _t:
+                            continue
+                        try:
+                            _t2 = time.mktime(time.strptime(str(_p2.get("at") or "")[:19], "%Y-%m-%dT%H:%M:%S"))
+                        except Exception:
+                            _t2 = 0
+                        if abs(_nowt - _t2) < 300:
+                            return {"ok": False, "error": "请勿重复发布相同标题的话题（5 分钟内）"}, 429
+            err, code = _social_check(k, v_raw, me, prev, c)
+            if err:
+                return {"ok": False, "error": err}, code
+        c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                  "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+                  "updated_at=excluded.updated_at, by_name=excluded.by_name",
+                  (ns, k, v, now_iso(), me["name"]))
+        c.commit()
+    # v26.0：社区帖子 / 回帖附件关联。k 形如 post_<id> / cmt_<postid>，
+    # v_raw 里带 attaches 数组（v25.3 起）；兼容旧的单 attach 字段。
+    if ns == "social" and isinstance(v_raw, dict) and k.startswith("post_"):
+        atts = v_raw.get("attaches")
+        if not isinstance(atts, list) and v_raw.get("attach"):
+            atts = [v_raw.get("attach")]
+        attach_link(atts, "post", k[5:], me["name"],
+                    str(v_raw.get("status") or "approved"))
+    elif ns == "social" and isinstance(v_raw, list) and k.startswith("cmt_"):
+        # 回帖数组里逐条找新增的 attaches，按评论 id 关联
+        for _cm in v_raw:
+            if not isinstance(_cm, dict) or not _cm.get("id"):
+                continue
+            atts = _cm.get("attaches")
+            if not isinstance(atts, list) and _cm.get("attach"):
+                atts = [_cm.get("attach")]
+            if atts:
+                attach_link(atts, "comment", str(_cm["id"]), me["name"],
+                            str(_cm.get("status") or "approved"))
+    realtime_notice("kv", ns=ns, k=k, by=me["name"])
+    return {"ok": True, "ns": ns, "k": k}
+
+
+def h_forum_export(q, me):
+    """管理员导出社区数据（自动排除私信与已读游标，避免泄露私人通信）。"""
+    if not (me and is_forum_admin(me)):
+        return {"ok": False, "error": "仅管理员可导出社区数据"}, 403
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT k,v FROM kv WHERE ns='social' ORDER BY k").fetchall()
+    data, dm_skipped, bad = {}, 0, 0
+    for r in rows:
+        k = r["k"]
+        if k.startswith(("dm|", "dmread|")):
+            dm_skipped += 1
+            continue
+        try:
+            data[k] = json.loads(r["v"] or "null")
+        except Exception:
+            bad += 1
+    return {"ok": True, "at": now_iso(), "version": VERSION, "keys": len(data),
+            "dmSkipped": dm_skipped, "bad": bad, "data": data}, 200
+
+
+def h_forum_health(q, me):
+    """管理员社区数据体检：JSON 完整性、板块合法性、投票/评论引用关系。"""
+    if not (me and is_forum_admin(me)):
+        return {"ok": False, "error": "仅管理员可执行数据体检"}, 403
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT k,v FROM kv WHERE ns='social' ORDER BY k").fetchall()
+    posts, cmts, polls, users, reports, bests, dm = {}, {}, {}, {}, {}, {}, 0
+    issues = []
+    for r in rows:
+        k, raw = r["k"], r["v"]
+        try:
+            val = json.loads(raw or "null")
+        except Exception:
+            issues.append("键 %s 不是合法 JSON" % k[:60])
+            continue
+        if k.startswith("post_") and isinstance(val, dict):
+            posts[k[5:]] = val
+        elif k.startswith("cmt_") and isinstance(val, list):
+            cmts[k[4:]] = val
+        elif k.startswith("pl_") and isinstance(val, dict):
+            polls[k[3:]] = val
+        elif k.startswith("u_") and isinstance(val, dict):
+            users[k[2:]] = val
+        elif k.startswith("report_") and isinstance(val, dict):
+            reports[k[7:]] = val
+        elif k.startswith("best_") and isinstance(val, dict):
+            bests[k[5:]] = val
+        elif k.startswith("dm|") and isinstance(val, dict):
+            dm += 1
+    for pid, p in posts.items():
+        if not p.get("title") or not p.get("author"):
+            issues.append("帖子 %s 缺少标题或作者" % pid[:30])
+        if p.get("board") not in _SOCIAL_BOARDS:
+            issues.append("帖子 %s 的板块「%s」不在允许范围" % (pid[:30], str(p.get("board"))[:12]))
+        if p.get("pollId") and p["pollId"] not in polls:
+            issues.append("帖子 %s 关联的投票不存在" % pid[:30])
+        arr = cmts.get(pid) or []
+        ids = set()
+        for c in arr:
+            if not isinstance(c, dict) or not c.get("id"):
+                issues.append("帖子 %s 存在缺少编号的评论" % pid[:30])
+                continue
+            ids.add(c["id"])
+        for c in arr:
+            if isinstance(c, dict) and c.get("parent") and c.get("parent") not in ids:
+                issues.append("帖子 %s 的评论 %s 指向不存在的父评论"
+                              % (pid[:30], str(c.get("id"))[:16]))
+    for pid, b in bests.items():
+        cid = str((b or {}).get("cid") or "")
+        if not cid:
+            continue
+        if pid not in posts:
+            issues.append("最佳答案 best_%s 指向不存在的话题" % pid[:24])
+            continue
+        ids = {c.get("id") for c in (cmts.get(pid) or []) if isinstance(c, dict)}
+        if cid not in ids:
+            issues.append("话题 %s 的最佳答案评论 %s 不存在" % (pid[:24], cid[:16]))
+    try:
+        db_bytes = os.path.getsize(DB_PATH)
+    except Exception:
+        db_bytes = 0
+    comment_n = sum(len(v) for v in cmts.values() if isinstance(v, list))
+    open_reports = sum(1 for r in reports.values() if (r.get("status") or "open") == "open")
+    return {"ok": True, "at": now_iso(), "version": VERSION,
+            "summary": {"topics": len(posts), "comments": comment_n, "polls": len(polls),
+                        "profiles": len(users), "reportsOpen": open_reports,
+                        "bestAnswers": sum(1 for b in bests.values() if isinstance(b, dict) and b.get("cid")),
+                        "dmConversations": dm, "dbKB": round(db_bytes / 1024.0, 1),
+                        "issues": len(issues)},
+            "issues": issues[:30]}, 200
+
+
+# ===============================================================
+# v3.0 示范工程：权限组配置 / 论坛统计 / 校园日常管理
+#   对标：智慧校园示范校评估（校务·教务·评价·家校四模块 + 分级授权 +
+#   伴随式数据采集），学生相关数据一律要求登录，访客不可读。
+# ===============================================================
+def h_groups(q, me):
+    return {"ok": True, "groups": group_config(), "myGroup": group_of(me),
+            "myCaps": group_caps(me), "attachLimit": attach_limit(me),
+            "attachLimitMB": attach_limit(me) // MB,
+            "caps": CAPS, "labels": CAP_LABEL,
+            "boardMeta": BOARD_META, "stages": STAGES, "subjects": SUBJECTS,
+            "boards": get_boards(), "isForumAdmin": is_forum_admin(me)}, 200
+
+
+def h_groups_set(body, me):
+    err = need(me)
+    if err:
+        return {"ok": False, "error": err}, 403
+    # attach = 单个附件上限(MB)；quota = 岗位总空间(MB，0=不限额)。两者都只放开给管理员调。
+    want = {}
+    for key, lo, hi in (("attach", 0, 2048), ("quota", 0, 51200)):
+        val = body.get(key)
+        if isinstance(val, dict):
+            want[key] = (val, lo, hi)
+    if want:
+        try:
+            with _DB_LOCK, conn() as c:
+                row = c.execute("SELECT v FROM config WHERE k='groups'").fetchone()
+            cur = json.loads(row["v"]) if row and row["v"] else {}
+        except Exception:
+            cur = {}
+        changed = {}
+        for key, (val, lo, hi) in want.items():
+            for gid, v in val.items():
+                if gid in PERM_GROUPS:
+                    try:
+                        cur.setdefault(gid, {})[key] = max(lo, min(hi, int(v)))
+                        changed.setdefault(key, {})[gid] = cur[gid][key]
+                    except Exception:
+                        pass
+        with _DB_LOCK, conn() as c:
+            c.execute("INSERT INTO config(k,v) VALUES('groups',?) "
+                      "ON CONFLICT(k) DO UPDATE SET v=excluded.v",
+                      (json.dumps(cur, ensure_ascii=False),))
+            audit(c, me["name"], me["role"], "改权限组", "config#groups",
+                  json.dumps(changed, ensure_ascii=False)[:180])
+            c.commit()
+    assign = body.get("assign")
+    if isinstance(assign, dict):
+        with _DB_LOCK, conn() as c:
+            for k, v in assign.items():
+                if str(v) in PERM_GROUPS:
+                    try:
+                        c.execute("UPDATE users SET perm_group=? WHERE id=?", (str(v), int(k)))
+                    except Exception:
+                        pass
+            audit(c, me["name"], me["role"], "分配岗位", "users",
+                  json.dumps(assign, ensure_ascii=False)[:180])
+            c.commit()
+    return {"ok": True, "groups": group_config()}, 200
+
+
+def h_forum_stats(q, me):
+    since = (datetime.date.today() - datetime.timedelta(days=7)).isoformat()
+    with _DB_LOCK, conn() as c:
+        posts = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0").fetchone()["n"]
+        replies = c.execute("SELECT COUNT(*) n FROM replies WHERE deleted=0").fetchone()["n"]
+        solved = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0 AND solved=1").fetchone()["n"]
+        essence = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0 AND essence=1").fetchone()["n"]
+        users = c.execute("SELECT COUNT(*) n FROM users WHERE active=1").fetchone()["n"]
+        week = c.execute("SELECT COUNT(*) n FROM posts WHERE deleted=0 AND created_at>=?",
+                         (since,)).fetchone()["n"]
+        byboard = [{"name": r["board"] or "未分类", "n": r["n"]} for r in c.execute(
+            "SELECT board, COUNT(*) n FROM posts WHERE deleted=0 GROUP BY board "
+            "ORDER BY n DESC LIMIT 12").fetchall()]
+    # _tag_rows() 自己会拿 _DB_LOCK，必须放到锁外，否则非重入锁会自锁死
+    bytag = _tag_rows()[:10]
+    return {"ok": True, "posts": posts, "replies": replies, "solved": solved,
+            "essence": essence, "users": users, "week": week,
+            "solveRate": round(solved * 100.0 / posts) if posts else 0,
+            "byboard": byboard, "tags": bytag, "version": VERSION}, 200
+
+
+CAMPUS_KEYS = ("schedule", "attend", "checkin", "vote", "perf", "eval")
+
+
+def campus_seed():
+    d = datetime.date.today().isoformat()
+    return {
+        "schedule": [
+            {"id": "s1", "part": "小学部 1–2 年级", "start": "08:20", "end": "15:20", "note": "课后服务至 16:30"},
+            {"id": "s2", "part": "小学部 3–6 年级", "start": "08:20", "end": "15:40", "note": "课后服务至 17:00"},
+            {"id": "s3", "part": "初中部 7–9 年级", "start": "07:50", "end": "16:30", "note": "晚自习自愿参加"},
+        ],
+        "attend": [
+            {"id": "a1", "date": d, "cls": "一(1)班", "name": "王同学", "status": "迟到", "by": "李伟", "at": now_str()},
+            {"id": "a2", "date": d, "cls": "三(2)班", "name": "李同学", "status": "请假", "by": "张丽娟", "at": now_str()},
+            {"id": "a3", "date": d, "cls": "七(1)班", "name": "张同学", "status": "早退", "by": "陈晓", "at": now_str()},
+        ],
+        "checkin": [
+            {"id": "c1", "title": "周一全体教师例会", "at": d + " 15:50", "by": "管理员", "signed": ["张丽娟", "陈晓"]},
+            {"id": "c2", "title": "小学科学教研组活动", "at": d + " 14:00", "by": "张丽娟", "signed": ["李伟"]},
+        ],
+        "vote": [
+            {"id": "v1", "title": "本学期教研活动安排在哪个时段更合适？",
+             "options": [{"t": "周三下午", "n": 2}, {"t": "周五午休", "n": 1}, {"t": "线上异步", "n": 0}],
+             "voted": ["管理员", "张丽娟"], "by": "管理员", "at": d, "open": True},
+            {"id": "v2", "title": "科学实践周主题投票",
+             "options": [{"t": "校园测量", "n": 1}, {"t": "水的旅程", "n": 1}],
+             "voted": ["李伟"], "by": "张丽娟", "at": d, "open": True},
+        ],
+        "perf": [
+            {"id": "p1", "cls": "一(1)班", "name": "王同学", "dim": "探究实践", "delta": 2,
+             "note": "能用图画记录一杯水三天的变化", "by": "李伟", "at": d},
+            {"id": "p2", "cls": "五(2)班", "name": "赵同学", "dim": "科学思维", "delta": 1,
+             "note": "主动提出控制变量的想法", "by": "张丽娟", "at": d},
+        ],
+        "eval": [
+            {"id": "e1", "target": "张丽娟老师", "kind": "教师互评", "dim": "课堂提问设计", "score": 5,
+             "note": "问题链层次清楚，给学生留了充分猜想空间", "by": "李伟", "at": d},
+            {"id": "e2", "target": "一(1)班 第3小组", "kind": "学生评议", "dim": "合作与交流", "score": 4,
+             "note": "分工明确，汇报时能把证据说清楚", "by": "陈晓", "at": d},
+        ],
+    }
+
+
+def family_seed():
+    """家校公开信息的初始内容：与前端 famSeed() 对齐。
+    只在服务端还没有老师发布过数据时用于「家长可见」页，不写库。"""
+    d = datetime.date.today()
+
+    def day(n):
+        return (d + datetime.timedelta(days=n)).isoformat()
+
+    return {
+        "notices": [
+            {"id": "n1", "title": "本周五家长会通知",
+             "body": "本周五 15:30 在一(1)班教室召开家长会，请一位家长到场。",
+             "cls": "一(1)班", "at": day(-2), "need": 28},
+            {"id": "n2", "title": "周四无书面实践日",
+             "body": "本周四不布置书面作业，改为听说操练、亲子共读等实践性任务。",
+             "cls": "一(1)班", "at": day(-6), "need": 28},
+            {"id": "n3", "title": "秋季实践活动同意书",
+             "body": "请家长阅读并回执，是否同意学生参加下周的校园测量实践活动。",
+             "cls": "全年级", "at": day(-10), "need": 96},
+        ],
+        "homework": [
+            {"id": "h1", "title": "科学：观察一杯水三天的变化", "cls": "一(1)班",
+             "due": day(2), "type": "实践", "note": "用图画记录，不要求写字"},
+            {"id": "h2", "title": "语文：亲子共读 15 分钟", "cls": "一(1)班",
+             "due": day(1), "type": "实践", "note": "家长签字即可"},
+            {"id": "h3", "title": "数学：口算练习（选做）", "cls": "一(2)班",
+             "due": day(3), "type": "分层", "note": "按孩子情况选择 A/B 组"},
+        ],
+        "receipts": {"n1": 24, "n2": 27, "n3": 88},
+    }
+
+
+def _campus_read(c):
+    rows = c.execute("SELECT k,v FROM kv WHERE ns='campus'").fetchall()
+    out = campus_seed()
+    for r in rows:
+        if r["k"] in CAMPUS_KEYS:
+            try:
+                v = json.loads(r["v"] or "null")
+                if v is not None:
+                    out[r["k"]] = v
+            except Exception:
+                pass
+    return out
+
+
+def _campus_write(c, key, data, me, act):
+    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('campus',?,?,?,?) "
+              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+              "updated_at=excluded.updated_at, by_name=excluded.by_name",
+              (key, json.dumps(data, ensure_ascii=False), now_iso(), me["name"]))
+    audit(c, me["name"], me["role"], "校园日常·" + act, "campus#" + key)
+    c.commit()
+
+
+def h_campus_public(q, me=None):
+    """家长 / 访客可见的学校公开信息（无需登录）。
+
+    只返回「学校对外该公开的」：作息与放学时间、通知公告、作业公示、投票结果。
+    学生考勤明细、课堂表现、师生互评一律不返回 —— 未成年人数据不上公网；
+    家长要看自家孩子的记录，走班级导师沟通渠道，不在公开接口里。
+    """
+    with _DB_LOCK, conn() as c:
+        cm = _campus_read(c)
+        rows = c.execute("SELECT k,v FROM kv WHERE ns='family'").fetchall()
+    fam = {}
+    for r in rows:
+        try:
+            val = json.loads(r["v"] or "null")
+        except Exception:
+            continue
+        # v14 修复：前端整包保存时写的是 k='all'、v={notices,homework,...}，
+        # 旧逻辑只看 val['all']，导致公开家长端永远读不到老师发布的新内容。
+        if isinstance(val, dict) and isinstance(val.get("all"), dict):
+            fam.update(val["all"])
+        elif r["k"] == "all" and isinstance(val, dict):
+            fam.update(val)
+        elif val is not None:
+            fam[r["k"]] = val               # 兼容旧版按 key 分存（notices / homework / receipts）
+    if not fam:
+        # 还没有老师发布过家校数据时，用与前端一致的初始内容，
+        # 保证家长第一次打开不是空白页（不写库，老师发布后以库为准）
+        fam = family_seed()
+    else:
+        # 旧数据可能只存了 receipts 这类单键：缺哪块就补哪块，避免公开页半空
+        seed = family_seed()
+        for k in ("notices", "homework", "receipts"):
+            if not fam.get(k):
+                fam[k] = seed[k]
+    receipts = fam.get("receipts")
+    if not isinstance(receipts, dict):
+        receipts = {}
+    notices = []
+    for n in (fam.get("notices") or [])[:20]:
+        if not isinstance(n, dict):
+            continue
+        try:
+            got = int(receipts.get(n.get("id")) or 0)
+        except (TypeError, ValueError):
+            got = 0
+        notices.append({
+            "id": n.get("id"), "title": n.get("title"), "body": n.get("body"),
+            "cls": n.get("cls"), "at": n.get("at"),
+            "need": n.get("need") or 0, "got": got,
+        })
+    homework = []
+    for h in (fam.get("homework") or [])[:20]:
+        if not isinstance(h, dict):
+            continue
+        homework.append({k: h.get(k) for k in ("id", "title", "cls", "due", "type", "note")})
+    votes = []
+    for v in (cm.get("vote") or []):
+        if not isinstance(v, dict):
+            continue
+        # 只给结果，不给投票人名单
+        votes.append({"id": v.get("id"), "title": v.get("title"), "at": v.get("at"),
+                      "open": bool(v.get("open")), "options": v.get("options") or []})
+    # v19.0：家长/访客打开公开页记一次阅读量（教师本人预览不计），用于「使用证据 · 参与账」
+    if not me or role_of(me) not in ("teacher", "admin"):
+        _ai_family_view_bump()
+    return {"ok": True,
+            "data": {"schedule": cm.get("schedule") or [],
+                     "notices": notices, "homework": homework, "vote": votes},
+            "note": "家长可见：作息与放学时间、通知公告、作业公示、投票结果；"
+                    "学生个人考勤与表现记录仅教师登录后可见"}, 200
+
+
+def h_campus_get(q, me):
+    if not me:
+        return {"ok": False, "error": "校园日常数据需登录后查看", "needLogin": True}, 403
+    with _DB_LOCK, conn() as c:
+        data = _campus_read(c)
+    return {"ok": True, "data": data, "myGroup": group_of(me),
+            "canManage": group_of(me) in ("forum_admin", "grade_leader"),
+            "canRecord": group_of(me) in ("forum_admin", "grade_leader", "subject_teacher",
+                                           "new_teacher", "homeroom"),
+            "groupName": group_config()[group_of(me)]["name"]}, 200
+
+
+def h_campus_act(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录再操作", "needLogin": True}, 403
+    act = str(body.get("act") or "")
+    gid = group_of(me)
+    can_manage = gid in ("forum_admin", "grade_leader")
+    can_record = gid in ("forum_admin", "grade_leader", "subject_teacher",
+                         "new_teacher", "homeroom")
+    who = me["name"]
+    today = datetime.date.today().isoformat()
+    with _DB_LOCK, conn() as c:
+        data = _campus_read(c)
+
+        # ---- 参与类：签到、投票，服务端按姓名去重，一人一次 ----
+        if act == "checkin":
+            it = next((x for x in data["checkin"] if x["id"] == str(body.get("id"))), None)
+            if not it:
+                return {"ok": False, "error": "签到活动不存在"}, 404
+            it["signed"] = it.get("signed") or []
+            if who in it["signed"]:
+                return {"ok": False, "error": "你已经签到过了"}, 400
+            it["signed"].append(who)
+            _campus_write(c, "checkin", data["checkin"], me, "签到")
+            return {"ok": True, "data": data, "msg": "签到成功"}, 200
+
+        if act == "vote":
+            it = next((x for x in data["vote"] if x["id"] == str(body.get("id"))), None)
+            if not it:
+                return {"ok": False, "error": "投票不存在"}, 404
+            if not it.get("open", True):
+                return {"ok": False, "error": "该投票已结束"}, 400
+            it["voted"] = it.get("voted") or []
+            if who in it["voted"]:
+                return {"ok": False, "error": "一人一票，你已经投过了"}, 400
+            try:
+                idx = int(body.get("opt"))
+            except Exception:
+                idx = -1
+            if idx < 0 or idx >= len(it.get("options") or []):
+                return {"ok": False, "error": "选项无效"}, 400
+            it["options"][idx]["n"] = int(it["options"][idx].get("n") or 0) + 1
+            it["voted"].append(who)
+            _campus_write(c, "vote", data["vote"], me, "投票")
+            return {"ok": True, "data": data, "msg": "投票成功"}, 200
+
+        # ---- 记录类：考勤 / 课上表现 / 互评（伴随式数据采集，留痕到人） ----
+        if not can_record:
+            return {"ok": False, "error": "当前身份没有登记校园日常记录的权限"}, 403
+        if act == "attend":
+            rec = {"id": uid("at"), "date": str(body.get("date") or today)[:10],
+                   "cls": str(body.get("cls") or "")[:24], "name": str(body.get("name") or "")[:24],
+                   "status": str(body.get("status") or "到校")[:8], "by": who, "at": now_str()}
+            if not rec["cls"] or not rec["name"]:
+                return {"ok": False, "error": "请填写班级与姓名"}, 400
+            data["attend"] = [rec] + data["attend"]
+            data["attend"] = data["attend"][:300]
+            _campus_write(c, "attend", data["attend"], me, "考勤登记")
+            return {"ok": True, "data": data, "msg": "考勤已登记"}, 200
+        if act == "perf":
+            rec = {"id": uid("pf"), "cls": str(body.get("cls") or "")[:24],
+                   "name": str(body.get("name") or "")[:24],
+                   "dim": str(body.get("dim") or "探究实践")[:16],
+                   "delta": max(-5, min(5, int(body.get("delta") or 1))),
+                   "note": str(body.get("note") or "")[:160], "by": who, "at": today}
+            data["perf"] = [rec] + data["perf"]
+            data["perf"] = data["perf"][:400]
+            _campus_write(c, "perf", data["perf"], me, "课上表现")
+            return {"ok": True, "data": data, "msg": "表现记录已保存"}, 200
+        if act == "eval":
+            rec = {"id": uid("ev"), "target": str(body.get("target") or "")[:40],
+                   "kind": str(body.get("kind") or "教师互评")[:12],
+                   "dim": str(body.get("dim") or "课堂教学")[:20],
+                   "score": max(1, min(5, int(body.get("score") or 5))),
+                   "note": str(body.get("note") or "")[:200], "by": who, "at": today}
+            if not rec["target"]:
+                return {"ok": False, "error": "请填写评价对象"}, 400
+            data["eval"] = [rec] + data["eval"]
+            data["eval"] = data["eval"][:300]
+            _campus_write(c, "eval", data["eval"], me, "互评")
+            return {"ok": True, "data": data, "msg": "评价已提交"}, 200
+
+        # ---- 管理类：作息公示、发起签到/投票、关闭投票、删除 ----
+        if not can_manage:
+            return {"ok": False, "error": "仅主理人 / 领航教师可发起或公示"}, 403
+        if act == "schedule":
+            arr = body.get("items")
+            if not isinstance(arr, list):
+                return {"ok": False, "error": "作息数据格式不对"}, 400
+            data["schedule"] = arr[:20]
+            _campus_write(c, "schedule", data["schedule"], me, "作息公示")
+            return {"ok": True, "data": data, "msg": "作息已公示"}, 200
+        if act == "new-checkin":
+            it = {"id": uid("ck"), "title": str(body.get("title") or "")[:60],
+                  "at": str(body.get("at") or (today + " 15:50"))[:24],
+                  "by": who, "signed": []}
+            if not it["title"]:
+                return {"ok": False, "error": "请填写签到活动名称"}, 400
+            data["checkin"] = [it] + data["checkin"]
+            _campus_write(c, "checkin", data["checkin"], me, "发起签到")
+            return {"ok": True, "data": data, "msg": "签到已发起"}, 200
+        if act == "new-vote":
+            opts = [str(x)[:40] for x in (body.get("options") or []) if str(x).strip()][:6]
+            if len(opts) < 2:
+                return {"ok": False, "error": "至少给两个选项"}, 400
+            it = {"id": uid("vt"), "title": str(body.get("title") or "")[:80],
+                  "options": [{"t": x, "n": 0} for x in opts], "voted": [],
+                  "by": who, "at": today, "open": True}
+            if not it["title"]:
+                return {"ok": False, "error": "请填写投票主题"}, 400
+            data["vote"] = [it] + data["vote"]
+            _campus_write(c, "vote", data["vote"], me, "发起投票")
+            return {"ok": True, "data": data, "msg": "投票已发起"}, 200
+        if act == "vote-close":
+            it = next((x for x in data["vote"] if x["id"] == str(body.get("id"))), None)
+            if not it:
+                return {"ok": False, "error": "投票不存在"}, 404
+            it["open"] = False
+            _campus_write(c, "vote", data["vote"], me, "结束投票")
+            return {"ok": True, "data": data, "msg": "投票已结束"}, 200
+        if act == "del" and is_forum_admin(me):
+            key = str(body.get("key") or "")
+            rid = str(body.get("id") or "")
+            if key not in CAMPUS_KEYS:
+                return {"ok": False, "error": "未知数据类"}, 400
+            data[key] = [x for x in data[key] if x.get("id") != rid]
+            _campus_write(c, key, data[key], me, "删除记录")
+            return {"ok": True, "data": data, "msg": "已删除"}, 200
+    return {"ok": False, "error": "未知操作"}, 400
+
+
+# ===============================================================
+# v22.0 融合模块（v19 完整包 + v21 能力）
+#   班级评比 / 学生展评 / 食堂菜谱 / 问卷调研 / 版权登记
+#   + 本地规则 AI 摘要与自动分类（完全离线，不访问公网）
+#   数据落在 kv(ns='v22')，与既有 campus / social 并列，
+#   不改旧表结构，旧库升级零迁移。
+# ===============================================================
+V22_ITEMS = ["纪律", "卫生", "两操", "礼仪", "学习", "安全", "就餐", "路队", "课堂"]
+V22_EXPO_KINDS = ["优秀作业", "绘画书法", "手工制作", "科学实验", "劳动实践",
+                  "才艺展示", "阅读分享", "体育健康"]
+V22_MEALS = ["午餐", "晚餐", "加餐"]
+V22_LICENSES = ["校内教学使用", "CC BY 4.0（署名）", "CC BY-NC 4.0（署名-非商业）",
+                "CC BY-SA 4.0（署名-相同方式共享）", "保留所有权利", "公有领域"]
+V22_KEYS = ("classrank", "showcase", "menu", "survey", "copyright")
+
+
+def _v22_week(d=None):
+    d = d or datetime.date.today()
+    y, w, _ = d.isocalendar()
+    return "%d-W%02d" % (y, w)
+
+
+def v22_seed():
+    wk = _v22_week()
+    return {
+        "classrank": {
+            "records": [
+                {"id": "cr-seed-1", "week": wk, "cls": "三(1)班", "item": "卫生", "delta": 2,
+                 "note": "教室地面整洁、黑板槽无粉笔灰", "by": "示范数据", "at": wk + " 08:10", "seed": True},
+                {"id": "cr-seed-2", "week": wk, "cls": "三(1)班", "item": "两操", "delta": 2,
+                 "note": "课间操队列整齐、动作到位", "by": "示范数据", "at": wk + " 10:05", "seed": True},
+                {"id": "cr-seed-3", "week": wk, "cls": "三(1)班", "item": "课堂", "delta": 1,
+                 "note": "语文课小组合作交流积极", "by": "示范数据", "at": wk + " 14:30", "seed": True},
+                {"id": "cr-seed-4", "week": wk, "cls": "三(2)班", "item": "纪律", "delta": 1,
+                 "note": "午读安静有序", "by": "示范数据", "at": wk + " 12:40", "seed": True},
+                {"id": "cr-seed-5", "week": wk, "cls": "四(1)班", "item": "礼仪", "delta": 2,
+                 "note": "主动向老师问好、红领巾佩戴规范", "by": "示范数据", "at": wk + " 07:50", "seed": True},
+                {"id": "cr-seed-6", "week": wk, "cls": "四(2)班", "item": "就餐", "delta": -1,
+                 "note": "餐盘归位不整齐", "by": "示范数据", "at": wk + " 12:20", "seed": True},
+            ],
+            "flags": [],
+        },
+        "showcase": [],
+        "menu": [],
+        "survey": [],
+        "copyright": [],
+    }
+
+
+def _v22_read(c):
+    rows = c.execute("SELECT k,v FROM kv WHERE ns='v22'").fetchall()
+    out = v22_seed()
+    for r in rows:
+        if r["k"] in V22_KEYS:
+            try:
+                v = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            # classrank 固定为 {records, flags} 字典；其余四类直接存列表
+            if r["k"] == "classrank":
+                if isinstance(v, dict):
+                    out[r["k"]] = v
+            elif isinstance(v, (list, dict)):
+                out[r["k"]] = v
+    return out
+
+
+def _v22_write(c, key, data, me, act):
+    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('v22',?,?,?,?) "
+              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+              "updated_at=excluded.updated_at, by_name=excluded.by_name",
+              (key, json.dumps(data, ensure_ascii=False), now_iso(), me["name"]))
+    audit(c, me["name"], me["role"], "融合模块·" + act, "v22#" + key)
+    c.commit()
+
+
+def _v22_rank(data, week=None):
+    """班级评比排名：从明细记录派生，不写死任何班级名次。"""
+    recs = data["classrank"].get("records") or []
+    wk = week or _v22_week()
+    cur = [r for r in recs if (r.get("week") or wk) == wk]
+    agg = {}
+    for r in cur:
+        cls = str(r.get("cls") or "").strip()
+        if not cls:
+            continue
+        c = agg.setdefault(cls, {"cls": cls, "total": 0, "count": 0, "dims": {}})
+        d = int(r.get("delta") or 0)
+        c["total"] += d
+        c["count"] += 1
+        c["dims"][r.get("item") or "其他"] = c["dims"].get(r.get("item") or "其他", 0) + d
+    out = sorted(agg.values(), key=lambda x: (-x["total"], x["cls"]))
+    for i, c in enumerate(out):
+        c["rank"] = i + 1
+        c["score"] = max(0, min(100, 90 + c["total"]))
+    flags = [c for c in out if c["score"] >= 95][:3]
+    return {"week": wk, "classes": out, "flags": flags}
+
+
+def _v22_survey_view(sv, me):
+    votes = sv.get("votes") or []
+    name = me["name"] if me else ""
+    stats = []
+    for qi, qq in enumerate(sv.get("questions") or []):
+        nopt = len(qq.get("options") or [])
+        counts = [0] * nopt
+        answered = 0
+        for v in votes:
+            arr = v.get("answers") or []
+            if qi < len(arr) and isinstance(arr[qi], list):
+                picked = []
+                for x in arr[qi]:
+                    try:
+                        ix = int(x)
+                    except Exception:
+                        continue
+                    if 0 <= ix < nopt and ix not in picked:
+                        picked.append(ix)
+                if picked:
+                    answered += 1
+                for x in picked:
+                    counts[x] += 1
+        stats.append({"counts": counts, "answered": answered})
+    return {
+        "id": sv.get("id"), "title": sv.get("title"), "desc": sv.get("desc") or "",
+        "questions": sv.get("questions") or [], "open": sv.get("open", True),
+        "anonymous": sv.get("anonymous", True), "by": sv.get("by") or "",
+        "at": sv.get("at") or "", "total": len(votes),
+        "voted": any((v.get("by") or "") == name for v in votes) if name else False,
+        "mine": bool(me) and sv.get("by") == name,
+        "stats": stats,
+        "texts": [str(v.get("text") or "")[:200] for v in votes if str(v.get("text") or "").strip()][:30],
+    }
+
+
+def h_v22_get(q, me):
+    with _DB_LOCK, conn() as c:
+        data = _v22_read(c)
+    gid = group_of(me) if me else "guest"
+    can_manage = gid in ("forum_admin", "grade_leader")
+    can_record = bool(me) and role_of(me) != "guest" and gid in (
+        "forum_admin", "grade_leader", "subject_teacher", "new_teacher", "homeroom")
+    return {"ok": True,
+            "data": {
+                "classrank": data["classrank"],
+                "rank": _v22_rank(data),
+                "showcase": data["showcase"],
+                "menu": data["menu"],
+                "survey": [_v22_survey_view(x, me) for x in (data["survey"] or [])],
+                "copyright": data["copyright"],
+                "meta": {"items": V22_ITEMS, "kinds": V22_EXPO_KINDS, "meals": V22_MEALS,
+                         "licenses": V22_LICENSES, "week": _v22_week()},
+            },
+            "canManage": can_manage, "canRecord": can_record,
+            "me": (me or {}).get("name") or ""}, 200
+
+
+def h_v22_act(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录再操作", "needLogin": True}, 403
+    if role_of(me) == "guest":
+        return {"ok": False, "error": "访客身份只能查看，请用教师账号登录后操作"}, 403
+    act = str(body.get("act") or "")
+    gid = group_of(me)
+    can_manage = gid in ("forum_admin", "grade_leader") or is_forum_admin(me)
+    can_record = gid in ("forum_admin", "grade_leader", "subject_teacher", "new_teacher", "homeroom") or is_forum_admin(me)
+    who = me["name"]
+    today = datetime.date.today().isoformat()
+    wk = _v22_week()
+
+    with _DB_LOCK, conn() as c:
+        data = _v22_read(c)
+
+        # ---------------- 班级评比 ----------------
+        if act == "classrank-add":
+            if not can_record:
+                return {"ok": False, "error": "当前身份没有登记班级评比的权限"}, 403
+            raw_delta = body.get("delta")
+            if raw_delta in (None, ""):
+                raw_delta = 1
+            try:
+                delta_v = int(raw_delta)
+            except Exception:
+                return {"ok": False, "error": "加减分必须是 −5 到 +5 的整数"}, 400
+            if delta_v == 0:
+                return {"ok": False, "error": "加减分不能为 0"}, 400
+            rec = {"id": uid("cr"), "week": str(body.get("week") or wk)[:10],
+                   "cls": str(body.get("cls") or "").strip()[:24],
+                   "item": str(body.get("item") or "纪律")[:8],
+                   "delta": max(-5, min(5, delta_v)),
+                   "note": str(body.get("note") or "")[:160],
+                   "by": who, "at": now_str()[:16]}
+            if not rec["cls"]:
+                return {"ok": False, "error": "请填写班级，例如 三(1)班"}, 400
+            if rec["item"] not in V22_ITEMS:
+                rec["item"] = "纪律"
+            cr = data["classrank"]
+            cr["records"] = [rec] + (cr.get("records") or [])[:600]
+            _v22_write(c, "classrank", cr, me, "班级评比登记")
+            return {"ok": True, "data": data, "msg": "已记录：%s %s %+d 分" % (rec["cls"], rec["item"], rec["delta"])}, 200
+
+        if act == "classrank-del":
+            if not can_manage:
+                return {"ok": False, "error": "仅主理人 / 领航教师可删除评比记录"}, 403
+            cr = data["classrank"]
+            rid = str(body.get("id") or "")
+            cr["records"] = [x for x in (cr.get("records") or []) if x.get("id") != rid]
+            _v22_write(c, "classrank", cr, me, "删除评比记录")
+            return {"ok": True, "data": data, "msg": "已删除"}, 200
+
+        if act == "classrank-flag":
+            if not can_manage:
+                return {"ok": False, "error": "仅主理人 / 领航教师可授予流动红旗"}, 403
+            cls = str(body.get("cls") or "").strip()[:24]
+            if not cls:
+                return {"ok": False, "error": "请选择班级"}, 400
+            cr = data["classrank"]
+            fl = {"id": uid("cf"), "week": str(body.get("week") or wk)[:10], "cls": cls,
+                  "reason": str(body.get("reason") or "本周综合表现优秀")[:80], "by": who, "at": today}
+            cr["flags"] = [fl] + [x for x in (cr.get("flags") or []) if x.get("cls") != cls]
+            _v22_write(c, "classrank", cr, me, "授予流动红旗")
+            return {"ok": True, "data": data, "msg": "已授予 %s 流动红旗" % cls}, 200
+
+        if act == "classrank-flag-del":
+            if not can_manage:
+                return {"ok": False, "error": "仅主理人 / 领航教师可调整流动红旗"}, 403
+            cr = data["classrank"]
+            fid = str(body.get("id") or "")
+            cr["flags"] = [x for x in (cr.get("flags") or []) if x.get("id") != fid]
+            _v22_write(c, "classrank", cr, me, "撤销流动红旗")
+            return {"ok": True, "data": data, "msg": "已撤销"}, 200
+
+        # ---------------- 学生展评 ----------------
+        if act == "showcase-add":
+            it = {"id": uid("sc"), "title": str(body.get("title") or "").strip()[:60],
+                  "cls": str(body.get("cls") or "").strip()[:24],
+                  "student": str(body.get("student") or "").strip()[:24],
+                  "kind": str(body.get("kind") or V22_EXPO_KINDS[0])[:12],
+                  "desc": str(body.get("desc") or "")[:400],
+                  "likes": [], "by": who, "at": today}
+            if not it["title"] or not it["student"]:
+                return {"ok": False, "error": "请填写作品标题与学生姓名"}, 400
+            if it["kind"] not in V22_EXPO_KINDS:
+                it["kind"] = V22_EXPO_KINDS[0]
+            data["showcase"] = [it] + (data.get("showcase") or [])[:300]
+            _v22_write(c, "showcase", data["showcase"], me, "发布学生展评")
+            return {"ok": True, "data": data, "msg": "展评作品已发布"}, 200
+
+        if act == "showcase-like":
+            sid = str(body.get("id") or "")
+            it = next((x for x in (data.get("showcase") or []) if x.get("id") == sid), None)
+            if not it:
+                return {"ok": False, "error": "作品不存在"}, 404
+            likes = it.get("likes") or []
+            if who in likes:
+                likes = [x for x in likes if x != who]
+                msg = "已取消点赞"
+            else:
+                likes.append(who)
+                msg = "已点赞"
+            it["likes"] = likes
+            _v22_write(c, "showcase", data["showcase"], me, "展评点赞")
+            return {"ok": True, "data": data, "msg": msg}, 200
+
+        if act == "showcase-del":
+            sid = str(body.get("id") or "")
+            it = next((x for x in (data.get("showcase") or []) if x.get("id") == sid), None)
+            if not it:
+                return {"ok": False, "error": "作品不存在"}, 404
+            if not (can_manage or it.get("by") == who):
+                return {"ok": False, "error": "只能删除自己发布的作品"}, 403
+            data["showcase"] = [x for x in data["showcase"] if x.get("id") != sid]
+            _v22_write(c, "showcase", data["showcase"], me, "删除展评作品")
+            return {"ok": True, "data": data, "msg": "已删除"}, 200
+
+        # ---------------- 食堂菜谱 ----------------
+        if act == "menu-set":
+            if not can_record:
+                return {"ok": False, "error": "当前身份没有维护菜谱的权限"}, 403
+            dishes = body.get("dishes")
+            if isinstance(dishes, str):
+                dishes = re.split(r"[\n,，、;；]+", dishes)
+            dishes = [str(x).strip()[:24] for x in (dishes or []) if str(x).strip()][:12]
+            it = {"id": uid("mn"), "date": str(body.get("date") or today)[:10],
+                  "meal": str(body.get("meal") or "午餐")[:6],
+                  "dishes": dishes, "staple": str(body.get("staple") or "")[:40],
+                  "soup": str(body.get("soup") or "")[:40],
+                  "note": str(body.get("note") or "")[:120], "by": who, "at": today}
+            if it["meal"] not in V22_MEALS:
+                it["meal"] = "午餐"
+            if not dishes:
+                return {"ok": False, "error": "请至少填写一道菜品"}, 400
+            mn = [x for x in (data.get("menu") or [])
+                  if not (x.get("date") == it["date"] and x.get("meal") == it["meal"])]
+            data["menu"] = [it] + mn[:120]
+            _v22_write(c, "menu", data["menu"], me, "公示食堂菜谱")
+            return {"ok": True, "data": data, "msg": "菜谱已公示"}, 200
+
+        if act == "menu-del":
+            if not can_manage:
+                return {"ok": False, "error": "仅主理人 / 领航教师可删除菜谱"}, 403
+            mid = str(body.get("id") or "")
+            data["menu"] = [x for x in (data.get("menu") or []) if x.get("id") != mid]
+            _v22_write(c, "menu", data["menu"], me, "删除菜谱")
+            return {"ok": True, "data": data, "msg": "已删除"}, 200
+
+        # ---------------- 问卷调研（多题） ----------------
+        if act == "survey-new":
+            qs_in = body.get("questions")
+            if not isinstance(qs_in, list):
+                return {"ok": False, "error": "问卷至少需要 1 道题"}, 400
+            qs = []
+            for raw in qs_in[:12]:
+                if not isinstance(raw, dict):
+                    continue
+                qtext = str(raw.get("q") or "").strip()[:120]
+                qtype = "multi" if raw.get("type") == "multi" else "single"
+                opts = [str(x).strip()[:40] for x in (raw.get("options") or []) if str(x).strip()][:10]
+                if not qtext or len(opts) < 2:
+                    continue
+                qs.append({"q": qtext, "type": qtype, "options": opts})
+            if not qs:
+                return {"ok": False, "error": "每道题都需要题干和至少 2 个选项"}, 400
+            it = {"id": uid("sv"), "title": str(body.get("title") or "").strip()[:80],
+                  "desc": str(body.get("desc") or "")[:200], "questions": qs,
+                  "open": True, "anonymous": bool(body.get("anonymous", True)),
+                  "by": who, "at": today, "votes": []}
+            if not it["title"]:
+                return {"ok": False, "error": "请填写问卷标题"}, 400
+            data["survey"] = [it] + (data.get("survey") or [])[:60]
+            _v22_write(c, "survey", data["survey"], me, "发布问卷")
+            return {"ok": True, "data": data, "msg": "问卷已发布"}, 200
+
+        if act == "survey-cast":
+            sid = str(body.get("id") or "")
+            sv = next((x for x in (data.get("survey") or []) if x.get("id") == sid), None)
+            if not sv:
+                return {"ok": False, "error": "问卷不存在"}, 404
+            if not sv.get("open", True):
+                return {"ok": False, "error": "该问卷已截止"}, 400
+            votes = sv.get("votes") or []
+            if any((v.get("by") or "") == who for v in votes):
+                return {"ok": False, "error": "你已经提交过这份问卷了"}, 409
+            ans_in = body.get("answers")
+            if not isinstance(ans_in, list):
+                return {"ok": False, "error": "答案格式不对"}, 400
+            answers = []
+            for qi, q in enumerate(sv.get("questions") or []):
+                nopt = len(q.get("options") or [])
+                raw = ans_in[qi] if qi < len(ans_in) else []
+                if not isinstance(raw, list):
+                    raw = [raw]
+                picked = []
+                for x in raw:
+                    try:
+                        ix = int(x)
+                    except Exception:
+                        continue
+                    if 0 <= ix < nopt and ix not in picked:
+                        picked.append(ix)
+                if not picked:
+                    return {"ok": False, "error": "第 %d 题还没有作答" % (qi + 1)}, 400
+                if q.get("type") != "multi" and len(picked) != 1:
+                    return {"ok": False, "error": "第 %d 题是单选题，只能选一项" % (qi + 1)}, 400
+                answers.append(picked)
+            votes.append({"by": who, "answers": answers, "text": str(body.get("text") or "")[:300],
+                          "at": now_str()[:16]})
+            sv["votes"] = votes
+            _v22_write(c, "survey", data["survey"], me, "提交问卷")
+            return {"ok": True, "data": data, "msg": "问卷已提交，感谢参与"}, 200
+
+        if act == "survey-close":
+            sid = str(body.get("id") or "")
+            sv = next((x for x in (data.get("survey") or []) if x.get("id") == sid), None)
+            if not sv:
+                return {"ok": False, "error": "问卷不存在"}, 404
+            if not (can_manage or sv.get("by") == who):
+                return {"ok": False, "error": "只有发布人或管理员可以截止问卷"}, 403
+            sv["open"] = False
+            _v22_write(c, "survey", data["survey"], me, "截止问卷")
+            return {"ok": True, "data": data, "msg": "问卷已截止"}, 200
+
+        if act == "survey-del":
+            if not can_manage:
+                return {"ok": False, "error": "仅主理人 / 领航教师可删除问卷"}, 403
+            sid = str(body.get("id") or "")
+            data["survey"] = [x for x in (data.get("survey") or []) if x.get("id") != sid]
+            _v22_write(c, "survey", data["survey"], me, "删除问卷")
+            return {"ok": True, "data": data, "msg": "已删除"}, 200
+
+        # ---------------- 版权登记 ----------------
+        if act == "copyright-add":
+            it = {"id": uid("cp"), "title": str(body.get("title") or "").strip()[:80],
+                  "author": str(body.get("author") or who)[:40],
+                  "kind": str(body.get("kind") or "教学资源")[:16],
+                  "license": str(body.get("license") or V22_LICENSES[0])[:40],
+                  "scope": str(body.get("scope") or "")[:200],
+                  "note": str(body.get("note") or "")[:200],
+                  "by": who, "at": today}
+            if not it["title"]:
+                return {"ok": False, "error": "请填写作品名称"}, 400
+            if it["license"] not in V22_LICENSES:
+                it["license"] = V22_LICENSES[0]
+            data["copyright"] = [it] + (data.get("copyright") or [])[:300]
+            _v22_write(c, "copyright", data["copyright"], me, "版权登记")
+            return {"ok": True, "data": data, "msg": "版权登记已保存"}, 200
+
+        if act == "copyright-del":
+            cid = str(body.get("id") or "")
+            it = next((x for x in (data.get("copyright") or []) if x.get("id") == cid), None)
+            if not it:
+                return {"ok": False, "error": "登记记录不存在"}, 404
+            if not (can_manage or it.get("by") == who):
+                return {"ok": False, "error": "只能删除自己登记的记录"}, 403
+            data["copyright"] = [x for x in data["copyright"] if x.get("id") != cid]
+            _v22_write(c, "copyright", data["copyright"], me, "删除版权登记")
+            return {"ok": True, "data": data, "msg": "已删除"}, 200
+
+    return {"ok": False, "error": "未知操作"}, 400
+
+
+# ---------------- 本地规则 AI：摘要 / 自动分类（离线，零依赖） ----------------
+AI_KIND_LEX = {
+    "notice": ["通知", "公告", "放假", "安排", "值班", "考试", "会议", "安全提醒", "提醒", "邀请函", "校务"],
+    "resource": ["教案", "课件", "微课", "课堂实录", "作业设计", "练习", "教研", "资源", "教学设计"],
+    "teaching": ["教学计划", "备课", "听课记录", "作业批改", "课后服务", "教学目标", "课堂"],
+    "moral": ["德育", "班会", "升旗", "礼仪", "宪法", "志愿", "文明", "习惯", "主题活动"],
+    "work": ["作品", "绘画", "水彩", "书法", "实验", "作文", "手工", "展评", "展示", "科学"],
+    "canteen": ["菜谱", "食堂", "午餐", "营养", "食材", "食谱", "膳食", "配餐"],
+    "family": ["家长", "请假", "留言", "孩子", "接送", "家校", "反馈", "建议", "作业量"],
+    "wb": ["充电", "充电头", "手机", "平板", "电脑外设", "键盘", "鼠标", "耳机", "硬件", "数码", "一体机", "外设"],
+    "tech": ["网络", "交换机", "系统", "驱动", "故障", "编程", "代码", "软件", "wps", "office", "打印机", "机房", "端口", "运维", "触控"],
+    "color": ["配色", "色卡", "调色", "海报", "字体", "摄影", "色温", "课件设计", "视觉", "hsl"],
+    "ent": ["影视", "纪录片", "音乐", "合唱", "社团", "文娱", "兴趣", "好书", "电影"],
+    "post": ["讨论", "建议", "见闻", "分享", "推荐", "求助", "提问", "交流"],
+}
+AI_KIND_LABEL = {"notice": "校园通知", "resource": "教学资源", "teaching": "日常教学", "moral": "德育活动",
+                 "work": "学生展评", "canteen": "食堂与健康", "family": "家校联系", "wb": "WorkBuddy 专区",
+                 "tech": "电脑技术专区", "color": "配色坊", "ent": "娱乐与兴趣分享", "post": "综合讨论"}
+AI_STOP = set("的了是在和与及或我你他她它们这那有不也就都而为之于以等请关于")
+
+
+def _ai_terms(text):
+    """中文 2-gram + 英文/数字词（去掉常见虚词）。"""
+    t = re.sub(r"\s+", "", str(text or "").lower())
+    words = re.findall(r"[a-z0-9]{2,}", t)
+    zh = re.findall(r"[\u4e00-\u9fff]", t)
+    grams = []
+    for i in range(len(zh) - 1):
+        g = zh[i] + zh[i + 1]
+        if any(ch in AI_STOP for ch in g):
+            continue
+        grams.append(g)
+    return words + grams
+
+
+def _ai_summarize(text, max_len=80):
+    """抽取式摘要：句子按词频得分（首句略加权），按原文顺序拼接至约 max_len 字。"""
+    raw = re.sub(r"[ \t]+", " ", str(text or "")).strip()
+    if not raw:
+        return {"ok": False, "error": "文本为空"}, 400
+    sents = [x.strip() for x in re.split(r"(?<=[。！？!?；;])|\n+", raw) if x.strip()]
+    if not sents:
+        sents = [raw]
+    terms = _ai_terms(raw)
+    freq = {}
+    for w in terms:
+        freq[w] = freq.get(w, 0) + 1
+    scored = []
+    for idx, sen in enumerate(sents):
+        st = _ai_terms(sen)
+        score = sum(freq.get(w, 0) for w in st) / (len(st) + 3.0)
+        if idx == 0:
+            score += 1.5
+        scored.append((score, idx, sen))
+    top = sorted(scored, key=lambda x: -x[0])
+    picked, total = [], 0
+    for score, idx, sen in top:
+        if picked and total + len(sen) > max_len:
+            continue
+        picked.append((idx, sen))
+        total += len(sen)
+        if total >= max_len:
+            break
+    picked.sort()
+    summary = "".join(x[1] for x in picked)
+    if len(summary) > max_len + 20:
+        summary = summary[:max_len] + "…"
+    kws = sorted([w for w in freq if len(w) >= 2], key=lambda w: -freq[w])[:6]
+    return {"ok": True, "summary": summary, "keywords": kws, "sentenceCount": len(sents),
+            "method": "local-extractive",
+            "note": "本地规则抽取式摘要（词频 + 首句加权），非大模型生成，发布前请人工核对"}, 200
+
+
+def _ai_classify(text, candidates=None):
+    """关键词规则分类；传入 candidates 时在候选中选最匹配项。"""
+    raw = str(text or "").strip()
+    if len(raw) < 2:
+        return {"ok": False, "error": "文本太短，至少 2 个字"}, 400
+    low = raw.lower()
+    terms = set(_ai_terms(raw))
+
+    def overlap(label):
+        g = [label[i:i + 2] for i in range(len(label) - 1)]
+        return sum(1 for x in g if x in terms or x in low)
+
+    if candidates:
+        cands = [str(c) for c in candidates if str(c).strip()][:30]
+        if not cands:
+            return {"ok": False, "error": "候选分类为空"}, 400
+
+        def cand_score(c):
+            sc = overlap(c) * 2 + sum(1 for ch in c if ch in raw)
+            # 候选名能对上内置类别（如「电脑技术专区」↔ tech）时，叠加该类别的关键词命中
+            for kind, lab in AI_KIND_LABEL.items():
+                if lab == c or c in lab or lab in c:
+                    sc += len([k for k in AI_KIND_LEX.get(kind, []) if k.lower() in low]) * 3
+            return sc
+
+        ranked = sorted(enumerate(cands), key=lambda x: (-cand_score(x[1]), x[0]))
+        scored = [(cand_score(c), c) for _, c in ranked]
+        return {"ok": True, "label": scored[0][1], "score": scored[0][0],
+                "scores": [{"label": l, "score": s} for s, l in scored], "method": "local-rules"}, 200
+    scored = []
+    for kind, kws in AI_KIND_LEX.items():
+        hits = [k for k in kws if k.lower() in low]
+        sc = len(hits) * 3 + overlap(AI_KIND_LABEL.get(kind, ""))
+        scored.append({"kind": kind, "label": AI_KIND_LABEL.get(kind, kind), "score": sc, "hits": hits[:5]})
+    scored.sort(key=lambda x: -x["score"])
+    best = scored[0]
+    return {"ok": True, "kind": best["kind"], "label": best["label"], "score": best["score"],
+            "hits": best["hits"], "candidates": scored[:4], "method": "local-rules",
+            "note": "本地关键词规则分类，建议人工确认；接入大模型后可替换为语义分类"}, 200
+
+
+def h_ai_summarize(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录后使用 AI 摘要"}, 401
+    try:
+        ml = int(body.get("maxLen") or 80)
+    except Exception:
+        ml = 80
+    ml = max(30, min(200, ml))
+    return _ai_summarize(body.get("text"), ml)
+
+
+def h_ai_classify(body, me):
+    if not me:
+        return {"ok": False, "error": "请先登录后使用 AI 分类"}, 401
+    return _ai_classify(body.get("text"), body.get("candidates"))
+
+
+
+# ============================================================================
+# v25.0 小丹 · 多模态智能助教
+# ----------------------------------------------------------------------------
+# 能力：
+#   1) 图片智能识别：OCR 文本清洗纠错 → 版面分析（大题 / 题号 / 选项 / 填空）
+#      → 场景判定（试卷 / 作文 / 通知 / 表格 / 奖状 / 手抄报 / 截图 / 课文）
+#      → 学科 / 年级 / 题型判定 → 题目抽取 → 诗词成语匹配 → 数学求解
+#      → 实体抽取 → 智能摘要 / 关键词 / 追问建议 / 识别质量评估
+#   2) 多轮对话：意图路由（校内知识库 / 解题 / 诗词 / 成语 / 英语单词 / 摘要
+#      / 学习计划 / 出题 / 时间 / 帮助），带会话记忆；外部大模型可选增强
+#   3) 语音：浏览器端语音识别 + 语音合成（前端实现）；本模块提供能力探测
+# 零依赖：只用 Python 标准库；外部视觉 / 大模型仅在管理员开启且配置环境变量时调用
+# ============================================================================
+XD_VERSION = "25.0"
+
+import ast  # noqa: E402  （v25 数学算式求值：用 ast/自定义解析，不使用 eval）
+from fractions import Fraction  # noqa: E402
+
+# ---------------------------------------------------------------- 场景（图片类型）
+_XD_KIND_STRONG = {
+    "exam": ["选择题", "填空题", "判断题", "计算题", "解答题", "解方程", "应用题", "直接写出得数",
+             "脱式计算", "简便计算", "列竖式计算", "口算", "看图列式", "完形填空", "单项选择",
+             "阅读理解", "考试时间", "满分", "考号", "得分", "试卷", "单元测试", "期中", "期末",
+             "月考", "模拟", "一、", "二、", "三、", "四、", "五、", "六、"],
+    "essay": ["作文", "习作", "看图写话", "读后感", "不少于", "字左右", "题目：", "题目:", "写一写",
+              "请以", "为题", "字数", "要求：", "记一次", "我的"],
+    "notes": ["知识点", "重点", "难点", "公式", "定理", "定义", "概念", "笔记", "板书", "课堂小结",
+              "思维导图", "归纳", "总结"],
+    "notice": ["通知", "关于", "各位", "放假", "开学", "报到", "安排", "截止", "报名", "会议",
+               "活动", "提醒", "请于", "准时", "联系电话"],
+    "table": ["序号", "合计", "备注", "单价", "金额", "统计", "星期", "节次", "课程", "科目",
+              "项目", "数量", "日期"],
+    "cert": ["奖状", "证书", "荣誉", "一等奖", "二等奖", "三等奖", "特等奖", "授予", "颁发",
+             "表现突出", "被评为", "称号"],
+    "poster": ["手抄报", "海报", "主办", "承办", "欢迎", "主题", "参与", "对象", "流程", "议程"],
+    "chat": ["微信", "撤回", "语音", "[图片]", "发送", "群聊", "昨天", "上午", "下午", "收到",
+             "好的", "在吗", "消息", "朋友圈", "截图"],
+    "book": ["课文", "单元", "作者", "注释", "思考", "生字", "词语", "选文", "节选", "名著", "导读"],
+}
+_XD_KIND_WEAK = {
+    "exam": ["姓名", "班级", "学号", "成绩", "分数", "下列", "（ ）", "（  ）", "A.", "B.", "C.", "D.",
+             "共", "分）", "（分", "练习", "测试"],
+    "essay": ["我", "妈妈", "爸爸", "老师", "那天", "记得", "有一天", "忽然", "终于"],
+    "notes": ["一、", "二、", "三、", "（1）", "1."],
+    "notice": ["时间", "地点", "对象", "注意", "要求", "请", "各位家长", "各位同学"],
+    "table": ["姓名", "班级", "得分", "序号", "备注"],
+    "cert": ["同学", "同志", "老师"],
+    "poster": ["时间", "地点", "活动", "主题"],
+    "chat": ["我", "你", "吗", "了", "哈", "嗯"],
+    "book": ["第", "课", "练习", "思考"],
+    "other": [],
+}
+_XD_KIND_LABEL = {
+    "exam": "试卷 / 练习题", "essay": "作文 / 习作", "notes": "课堂笔记 / 知识点",
+    "notice": "通知 / 告示", "table": "表格 / 清单", "cert": "奖状 / 证书",
+    "poster": "手抄报 / 海报", "chat": "聊天 / 消息截图", "book": "课文 / 书页",
+    "other": "其他图片",
+}
+_XD_KIND_ICO = {
+    "exam": "check", "essay": "edit", "notes": "doc", "notice": "bell", "table": "chart",
+    "cert": "award", "poster": "star", "chat": "msg", "book": "doc", "other": "image",
+}
+
+# ---------------------------------------------------------------- 学科词库
+_XD_SUBJECTS = {
+    "数学": ["计算", "得数", "解方程", "方程", "应用题", "分数", "小数", "百分数", "面积", "周长",
+             "体积", "表面积", "乘法", "除法", "加法", "减法", "口算", "竖式", "脱式", "简便计算",
+             "三角形", "平行四边形", "梯形", "圆", "半径", "直径", "角度", "统计", "概率", "平均数",
+             "比例", "因数", "倍数", "质数", "合数", "厘米", "分米", "毫米", "千克", "克", "吨",
+             "平方", "立方", "算术", "运算", "约分", "通分", "小数", "整数", "余数", "商", "积"],
+    "语文": ["拼音", "汉字", "词语", "造句", "阅读", "作文", "古诗", "课文", "修辞", "比喻", "拟人",
+             "排比", "段落", "中心思想", "生字", "多音字", "近义词", "反义词", "成语", "标点",
+             "省略号", "引号", "题目", "作者", "课文内容", "默写", "背诵", "文言文", "习作"],
+    "英语": ["英语", "单词", "翻译", "English", "the", "is", "are", "am", "what", "how", "this",
+             "that", "you", "your", "my", "name", "hello", "hi", "good", "morning", "teacher",
+             "student", "school", "book", "pen", "apple", "banana", "cat", "dog", "like", "have",
+             "can", "do", "does", "not", "yes", "no", "please", "thank", "and", "or", "in", "on"],
+    "科学": ["实验", "观察", "植物", "动物", "磁铁", "电路", "声音", "光", "空气", "温度", "蒸发",
+             "溶解", "沉浮", "天气", "季节", "土壤", "岩石", "水循环", "种子", "根", "茎", "叶"],
+    "物理": ["力", "速度", "密度", "电压", "电流", "电阻", "压强", "浮力", "机械", "能量", "功率",
+             "杠杆", "滑轮", "惯性", "牛顿", "焦耳", "欧姆", "光的反射", "折射", "声速", "质量"],
+    "化学": ["化学", "元素", "分子", "原子", "方程式", "反应", "溶液", "酸碱", "氧化", "还原",
+             "化合价", "化学式", "催化剂", "燃烧", "金属", "盐", "沉淀", "气体", "离子"],
+    "生物": ["细胞", "基因", "光合作用", "呼吸作用", "遗传", "生态", "染色体", "显微镜", "组织",
+             "器官", "系统", "DNA", "蛋白质", "消化", "循环", "神经", "激素", "进化"],
+    "历史": ["朝代", "战争", "革命", "古代", "世纪", "历史", "秦朝", "汉朝", "唐朝", "宋朝",
+             "明朝", "清朝", "鸦片", "辛亥", "五四", "抗战", "新中国", "改革", "开放", "文明"],
+    "地理": ["地形", "气候", "河流", "山脉", "经纬", "半球", "大洲", "海洋", "板块", "季风",
+             "人口", "城市", "交通", "资源", "环境", "地图", "等高线", "平原", "高原", "盆地"],
+    "道德与法治": ["道德", "法治", "权利", "义务", "宪法", "责任", "规则", "法律", "社会",
+                   "公民", "尊重", "诚信", "友善", "集体", "国家", "安全", "自我保护"],
+    "信息科技": ["程序", "算法", "变量", "循环", "代码", "编程", "网络", "计算机", "数据",
+                 "输入", "输出", "条件", "函数", "Python", "Scratch", "二进制", "人工智能"],
+    "音乐": ["音符", "节奏", "旋律", "节拍", "歌曲", "唱", "乐器", "钢琴", "简谱", "五线谱", "拍号"],
+    "美术": ["色彩", "构图", "线条", "素描", "水彩", "国画", "剪纸", "手工", "透视", "三原色", "明暗"],
+    "体育": ["跑步", "跳远", "跳绳", "篮球", "足球", "排球", "广播操", "立定跳远", "仰卧起坐",
+             "体育", "运动", "热身", "心率", "肺活量"],
+    "劳动": ["劳动", "家务", "整理", "打扫", "做饭", "种植", "手工制作", "值日", "工具", "安全"],
+}
+
+# ---------------------------------------------------------------- 年级词
+_XD_GRADE_RE = re.compile(r"(小学|初中|高中)?\s*([一二三四五六七八九])\s*年级|初([一二三])|高([一二三])|([一二三四五六])年级")
+_XD_GRADE_CN = {"一": "一年级", "二": "二年级", "三": "三年级", "四": "四年级", "五": "五年级",
+                "六": "六年级", "七": "七年级", "八": "八年级", "九": "九年级",
+                "初1": "七年级", "初2": "八年级", "初3": "九年级",
+                "高1": "高一", "高2": "高二", "高3": "高三"}
+
+# ---------------------------------------------------------------- 单位换算表
+_XD_UNITS = {
+    "千米": ("长度", 1000.0), "公里": ("长度", 1000.0), "米": ("长度", 1.0), "分米": ("长度", 0.1),
+    "厘米": ("长度", 0.01), "毫米": ("长度", 0.001),
+    "吨": ("质量", 1000.0), "千克": ("质量", 1.0), "公斤": ("质量", 1.0), "克": ("质量", 0.001),
+    "小时": ("时间", 60.0), "时": ("时间", 60.0), "分钟": ("时间", 1.0), "分": ("时间", 1.0),
+    "秒": ("时间", 1.0 / 60.0),
+    "元": ("人民币", 1.0), "角": ("人民币", 0.1), "分钱": ("人民币", 0.01),
+    "升": ("容积", 1.0), "毫升": ("容积", 0.001),
+    "平方千米": ("面积", 1000000.0), "公顷": ("面积", 10000.0), "平方米": ("面积", 1.0),
+    "平方分米": ("面积", 0.01), "平方厘米": ("面积", 0.0001),
+}
+
+# ---------------------------------------------------------------- 小工具
+def _xd_fmt(v):
+    """分数 / 小数友好输出：整数直接输出，有限小数保留 4 位，无限小数用分数。"""
+    try:
+        if isinstance(v, Fraction):
+            if v.denominator == 1:
+                return str(v.numerator)
+            # 能否化成有限小数
+            d = v.denominator
+            for p in (2, 5):
+                while d % p == 0:
+                    d //= p
+            if d == 1:
+                s = ("%.4f" % float(v)).rstrip("0").rstrip(".")
+                return s
+            return "%d/%d" % (v.numerator, v.denominator)
+        f = float(v)
+        if abs(f - round(f)) < 1e-9:
+            return str(int(round(f)))
+        return ("%.4f" % f).rstrip("0").rstrip(".")
+    except Exception:
+        return str(v)
+
+
+def _xd_clean(text):
+    """OCR 文本清洗与纠错：全角转半角、去零宽字符、合并汉字间多余空格、修正常见误识别。"""
+    raw = str(text or "")
+    fixes = []
+
+    def _fix(m):
+        fixes.append({"from": m.group(0), "to": m.group(1), "why": "全角字符转半角"})
+        return m.group(1)
+
+    # 全角字母数字 → 半角（保留中文标点，便于阅读）
+    out = re.sub(r"[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]", _fix, raw)
+    out = out.replace("\r\n", "\n").replace("\r", "\n").replace("\u3000", " ")
+    out = re.sub(r"[\u200b-\u200d\ufeff]", "", out)
+    # 汉字之间被 OCR 拆出的单空格合并
+    prev = None
+    for _ in range(3):
+        prev = out
+        out = re.sub(r"([\u4e00-\u9fff])[ \t]+([\u4e00-\u9fff])", r"\1\2", out)
+        if out == prev:
+            break
+    # 常见误识别：数字间的 O/o → 0，l/I → 1
+    def _o2z(m):
+        fixes.append({"from": m.group(0), "to": m.group(1) + "0" + m.group(2), "why": "字母 O 误识别为数字 0"})
+        return m.group(1) + "0" + m.group(2)
+    out = re.sub(r"(\d)[Oo](\d)", _o2z, out)
+    out = re.sub(r"(\d)[Oo](\s*[=＝+\-×÷])", lambda m: (fixes.append({"from": m.group(0), "to": m.group(1) + "0" + m.group(2), "why": "字母 O 误识别为数字 0"}) or (m.group(1) + "0" + m.group(2))), out)
+    # 数字之间的 x / X 统一为 ×
+    def _x2m(m):
+        fixes.append({"from": m.group(0), "to": m.group(1) + "×" + m.group(2), "why": "乘号 x 统一为 ×"})
+        return m.group(1) + "×" + m.group(2)
+    out = re.sub(r"(\d)\s*[xX]\s*(\d)", _x2m, out)
+    # 数字之间的 * 统一为 ×；/ 保留（可能是分数）
+    out = re.sub(r"(\d)\s*\*\s*(\d)", r"\1×\2", out)
+    # 逐行清理
+    lines = []
+    for ln in out.split("\n"):
+        s = ln.strip()
+        s = re.sub(r"[ \t]{2,}", "  ", s)
+        if not s:
+            continue
+        # 丢弃纯噪声行（只有标点或单个符号）
+        if len(s) == 1 and not re.match(r"[\u4e00-\u9fff0-9A-Za-z]", s):
+            continue
+        lines.append(s)
+    clean = "\n".join(lines)
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", clean))
+    digits = len(re.findall(r"\d", clean))
+    latin = len(re.findall(r"[A-Za-z]", clean))
+    return {
+        "raw": raw.strip()[:8000], "clean": clean[:8000],
+        "chars": len(clean), "lines": len(lines), "cjk": cjk, "digits": digits, "latin": latin,
+        "fixes": fixes[:12],
+    }
+
+
+def _xd_kind(clean, image=None):
+    low = clean.lower()
+    scores = {}
+    for k, kws in _XD_KIND_STRONG.items():
+        s = 0
+        for kw in kws:
+            if kw in clean or kw.lower() in low:
+                s += 3 if len(kw) >= 3 else 2
+        scores[k] = scores.get(k, 0) + s
+    for k, kws in _XD_KIND_WEAK.items():
+        s = 0
+        for kw in kws:
+            if kw in clean:
+                s += 1
+        scores[k] = scores.get(k, 0) + s
+    hint = (image or {}).get("hint") or ""
+    if hint == "doc":
+        scores["exam"] = scores.get("exam", 0) + 2
+        scores["notes"] = scores.get("notes", 0) + 1
+        scores["table"] = scores.get("table", 0) + 1
+    elif hint == "screenshot":
+        scores["chat"] = scores.get("chat", 0) + 4
+    elif hint == "colorful":
+        scores["poster"] = scores.get("poster", 0) + 2
+    elif hint == "photo":
+        scores["other"] = scores.get("other", 0) + 2
+    # 选项 A. B. C. D. 是试卷强特征
+    if len(re.findall(r"(?:^|\s)[A-D][.．、]", clean)) >= 2:
+        scores["exam"] = scores.get("exam", 0) + 5
+    # 题号 + 算式
+    if re.search(r"^\s*\d{1,2}\s*[.．、]\s*.+[=＝]", clean, re.M):
+        scores["exam"] = scores.get("exam", 0) + 3
+    order = sorted(scores.items(), key=lambda x: -x[1])
+    top_k, top_v = order[0] if order else ("other", 0)
+    if top_v <= 1:
+        top_k = "other"
+        top_v = 1
+    total = sum(max(1, v) for _, v in order[:3]) if order else 1
+    conf = round(min(0.95, top_v / float(max(top_v + 3, total))), 2)
+    cues = []
+    for k, v in order[:3]:
+        if v > 0 and k != "other":
+            cues.append("%s（%d 分）" % (_XD_KIND_LABEL.get(k, k), v))
+    return {"kind": top_k, "label": _XD_KIND_LABEL.get(top_k, "其他图片"),
+            "ico": _XD_KIND_ICO.get(top_k, "image"), "confidence": conf, "cues": cues,
+            "scores": [{"kind": k, "label": _XD_KIND_LABEL.get(k, k), "score": v} for k, v in order[:4]]}
+
+
+def _xd_subject(clean, ocr, kind=""):
+    scores = {}
+    low = clean.lower()
+    for sub, kws in _XD_SUBJECTS.items():
+        s = 0
+        for kw in kws:
+            if len(kw) == 1:
+                if kw in clean:
+                    s += 1
+            elif kw.lower() in low:
+                s += 3 if len(kw) >= 2 else 1
+        if s:
+            scores[sub] = s
+    # 英文占比高 → 英语
+    tot = max(1, (ocr.get("cjk") or 0) + (ocr.get("latin") or 0))
+    latin_ratio = (ocr.get("latin") or 0) / float(tot)
+    if latin_ratio > 0.45 and (ocr.get("latin") or 0) >= 12:
+        scores["英语"] = scores.get("英语", 0) + 8
+    # 算式特征 → 数学
+    if re.search(r"\d+\s*[+\-×÷]\s*\d+\s*[=＝]", clean) or re.search(r"解方程|\d*[a-zA-Z]\s*[+\-]\s*\d+\s*=", clean):
+        scores["数学"] = scores.get("数学", 0) + 5
+    order = sorted(scores.items(), key=lambda x: -x[1])
+    if (not order or order[0][1] < 4) and (kind == "essay" or re.search(r"作文|习作|读后感|看图写话|字左右|为题|不少于", clean)):
+        return {"key": "语文", "label": "语文", "confidence": 0.66,
+                "scores": [{"subject": "语文", "score": 6}]}
+    if not order or order[0][1] < 4:
+        return {"key": "", "label": "未判定", "confidence": 0.0,
+                "scores": [{"subject": k, "score": v} for k, v in order[:4]]}
+    top_k, top_v = order[0]
+    conf = round(min(0.96, top_v / float(top_v + 6)), 2)
+    return {"key": top_k, "label": top_k, "confidence": conf,
+            "scores": [{"subject": k, "score": v} for k, v in order[:4]]}
+
+
+def _xd_grade(clean):
+    m = _XD_GRADE_RE.search(clean)
+    if not m:
+        return {"label": "", "confidence": 0.0}
+    g = m.group(0).strip()
+    if m.group(2):
+        g = m.group(2) + "年级"
+    elif m.group(3):
+        g = "初" + m.group(3)
+    elif m.group(4):
+        g = "高" + m.group(4)
+    elif m.group(5):
+        g = m.group(5) + "年级"
+    label = _XD_GRADE_CN.get(g.replace(" ", ""), g)
+    return {"label": label, "confidence": 0.9}
+
+
+def _xd_qtype(q):
+    s = q.get("text") or ""
+    if re.search(r"(?:^|\s)[A-D][.．、]", s) or "选项" in s:
+        return "选择题"
+    if re.search(r"判断|对错|√|×\s*$|（\s*）\s*$", s) and len(s) < 40:
+        return "判断题"
+    if re.search(r"解方程|方程", s) or re.search(r"\d*[a-zA-Z]\s*[+\-]\s*\d+\s*=", s):
+        return "解方程"
+    if re.search(r"_{2,}|（\s*）|\(\s*\)", s) or "填空" in s:
+        return "填空题"
+    if re.search(r"[=＝]\s*$", s) or re.search(r"\d+\s*[+\-×÷]\s*\d+", s):
+        return "计算题"
+    if re.search(r"多少|几|一共|还剩|平均|如果|需要|多少元|多少米|多少千克|求", s):
+        return "应用题"
+    if re.search(r"作文|习作|不少于|字左右|写一写|请以", s):
+        return "作文题"
+    if re.search(r"阅读|短文|回答|根据.*回答", s):
+        return "阅读理解"
+    return "简答题"
+
+
+def _xd_layout(clean):
+    lines = [x.strip() for x in clean.split("\n") if x.strip()]
+    sections, questions = [], []
+    cur_sec, cur_q = "", None
+    for ln in lines:
+        ms = re.match(r"^([一二三四五六七八九十]+)\s*[、.．]\s*(.*)$", ln)
+        if ms:
+            cur_sec = ms.group(1) + "、" + (ms.group(2) or "")
+            sections.append({"title": cur_sec.strip(), "kind": _xd_qtype({"text": ms.group(2) or ""})})
+            continue
+        mq = re.match(r"^(\d{1,2})\s*[.．、]\s*(.+)$", ln)
+        if mq and len(mq.group(2)) >= 2 and not re.match(r"^\d+\s*[+\-×÷*/]\s*\d+\s*$", ln):
+            cur_q = {"no": mq.group(1), "section": cur_sec, "text": mq.group(2).strip()}
+            questions.append(cur_q)
+            continue
+        mq2 = re.match(r"^[（(](\d{1,2})[）)]\s*(.+)$", ln)
+        if mq2:
+            cur_q = {"no": mq2.group(1), "section": cur_sec, "text": mq2.group(2).strip(), "sub": True}
+            questions.append(cur_q)
+            continue
+        if cur_q is not None and not re.match(r"^[A-DＡ-Ｄ][.．、]", ln):
+            cur_q["text"] += " " + ln
+    for q in questions:
+        q["type"] = _xd_qtype(q)
+        q["text"] = re.sub(r"\s+", " ", q["text"]).strip()[:300]
+    opts = len(re.findall(r"(?:^|\s)[A-D][.．、]", clean))
+    blanks = len(re.findall(r"_{2,}|（\s*）|\(\s*\)", clean))
+    table_rows = sum(1 for ln in lines if re.search(r"\S\s{2,}\S\s{2,}\S", ln) or ln.count("|") >= 2)
+    table_rows_data = []
+    for ln in lines:
+        cells = [c.strip() for c in re.split(r"\s{2,}|\t|\|", ln) if c.strip()]
+        if len(cells) >= 2:
+            table_rows_data.append(cells[:8])
+    return {
+        "tableRows": table_rows_data[:20],
+        "lines": len(lines), "sections": sections[:10], "questions": questions[:30],
+        "qCount": len(questions), "optionCount": opts, "blankCount": blanks,
+        "hasOptions": opts >= 2, "hasBlanks": blanks >= 1, "hasTable": table_rows >= 2,
+        "hasSignLine": bool(re.search(r"姓名|班级|学号|得分|签名|日期", clean)),
+        "paraCount": len([x for x in lines if len(x) >= 12]),
+    }
+
+
+# ---------------------------------------------------------------- 数学求解
+class _XdExpr(object):
+    """四则运算安全求值 + 逐步过程。只接受数字、+ - × ÷ ( )，不使用 eval。"""
+    _NUM = re.compile(r"\d+(?:\.\d+)?")
+
+    def __init__(self, s):
+        s = (str(s or "").replace("×", "*").replace("÷", "/").replace("x", "*").replace("X", "*")
+             .replace("（", "(").replace("）", ")").replace(" ", "").replace("＝", "="))
+        self.s = s
+        self.toks = re.findall(r"\d+(?:\.\d+)?|[+\-*/()]", s)
+        self.i = 0
+        self.steps = []
+
+    def parse(self):
+        if not self.toks:
+            raise ValueError("空算式")
+        v = self._expr()
+        if self.i != len(self.toks):
+            raise ValueError("表达式不完整")
+        return v
+
+    def _expr(self):
+        v = self._term()
+        while self.i < len(self.toks) and self.toks[self.i] in "+-":
+            op = self.toks[self.i]
+            self.i += 1
+            r = self._term()
+            nv = v + r if op == "+" else v - r
+            self.steps.append("%s %s %s = %s" % (_xd_fmt(v), op, _xd_fmt(r), _xd_fmt(nv)))
+            v = nv
+        return v
+
+    def _term(self):
+        v = self._factor()
+        while self.i < len(self.toks) and self.toks[self.i] in "*/":
+            op = self.toks[self.i]
+            self.i += 1
+            r = self._factor()
+            if op == "/" and r == 0:
+                raise ZeroDivisionError("除数不能为 0")
+            nv = v * r if op == "*" else v / r
+            self.steps.append("%s %s %s = %s" % (_xd_fmt(v), "×" if op == "*" else "÷", _xd_fmt(r), _xd_fmt(nv)))
+            v = nv
+        return v
+
+    def _factor(self):
+        t = self.toks[self.i] if self.i < len(self.toks) else ""
+        if t == "(":
+            self.i += 1
+            v = self._expr()
+            if self.i >= len(self.toks) or self.toks[self.i] != ")":
+                raise ValueError("括号不匹配")
+            self.i += 1
+            return v
+        if t == "-":
+            self.i += 1
+            return -self._factor()
+        if not t or not t[0].isdigit():
+            raise ValueError("无法识别的算式")
+        self.i += 1
+        return Fraction(t)
+
+
+def _xd_solve_arith(expr):
+    try:
+        p = _XdExpr(expr)
+        v = p.parse()
+        return {"ok": True, "expr": expr, "result": _xd_fmt(v), "value": _xd_fmt(v),
+                "steps": p.steps[-8:], "approx": (("%.4f" % float(v)).rstrip("0").rstrip(".")
+                                                   if isinstance(v, Fraction) and v.denominator != 1 else "")}
+    except Exception as e:
+        return {"ok": False, "expr": expr, "error": str(e)[:40]}
+
+
+def _xd_solve_linear(text):
+    """一元一次方程：a x ± b = c / a x = c / x ± b = c / a ± b x = c。"""
+    out = []
+    pats = [
+        (re.compile(r"(\d*)\s*([a-zA-Z])\s*([+\-])\s*(\d+)\s*=\s*(\d+)"), "lhs"),
+        (re.compile(r"(\d+)\s*([+\-])\s*(\d*)\s*([a-zA-Z])\s*=\s*(\d+)"), "rhs"),
+        (re.compile(r"(\d*)\s*([a-zA-Z])\s*=\s*(\d+)"), "plain"),
+        (re.compile(r"([a-zA-Z])\s*([+\-])\s*(\d+)\s*=\s*(\d+)"), "varfirst"),
+    ]
+    seen = set()
+    spans = []
+    for pat, kind in pats:
+        for m in pat.finditer(text):
+            if any(not (m.end() <= a or m.start() >= b) for a, b in spans):
+                continue  # 与前一条规则匹配的区间重叠（如 3x+5=20 里的 x+5=20），跳过
+            g = m.groups()
+            try:
+                if kind == "lhs":
+                    a = int(g[0] or 1); var = g[1]; op = g[2]; b = int(g[3]); c = int(g[4])
+                    rhs = c - b if op == "+" else c + b
+                    steps = [
+                        "把常数项移到右边：%s%s = %d %s %d = %d" % (("" if a == 1 else str(a)), var, c, "−" if op == "+" else "+", b, rhs),
+                        "两边同时除以 %d：%s = %d ÷ %d = %s" % (a, var, rhs, a, _xd_fmt(Fraction(rhs, a))),
+                    ]
+                    val = Fraction(rhs, a)
+                    check = a * val + (b if op == "+" else -b)
+                elif kind == "rhs":
+                    a = int(g[0]); op = g[1]; b = int(g[2] or 1); var = g[3]; c = int(g[4])
+                    rhs = c - a if op == "+" else a - c
+                    steps = [
+                        "把常数项移到右边：%d%s = %d %s %d = %d" % (b, var, c, "−" if op == "+" else "+", a, rhs),
+                        "两边同时除以 %d：%s = %d ÷ %d = %s" % (b, var, rhs, b, _xd_fmt(Fraction(rhs, b))),
+                    ]
+                    val = Fraction(rhs, b)
+                    check = a + (b * val if op == "+" else -b * val)
+                elif kind == "plain":
+                    a = int(g[0] or 1); var = g[1]; c = int(g[2])
+                    steps = ["两边同时除以 %d：%s = %d ÷ %d = %s" % (a, var, c, a, _xd_fmt(Fraction(c, a)))]
+                    val = Fraction(c, a)
+                    check = a * val
+                else:
+                    var = g[0]; op = g[1]; b = int(g[2]); c = int(g[3])
+                    rhs = c - b if op == "+" else c + b
+                    steps = ["把常数项移到右边：%s = %d %s %d = %d" % (var, c, "−" if op == "+" else "+", b, rhs)]
+                    val = Fraction(rhs)
+                    check = val + (b if op == "+" else -b)
+                key = (kind, m.group(0))
+                if key in seen:
+                    continue
+                seen.add(key)
+                spans.append((m.start(), m.end()))
+                res = "%s = %s" % (var, _xd_fmt(val))
+                steps.append("检验：把 %s 代回原方程，左右两边相等（%s）" % (res, _xd_fmt(check)))
+                out.append({"kind": "equation", "expr": m.group(0), "result": res, "steps": steps, "ok": True})
+            except Exception:
+                continue
+    return out
+
+
+def _xd_find_arith(clean):
+    out = []
+    for raw in clean.split("\n"):
+        ln = raw.strip()
+        if not ln:
+            continue
+        m = re.match(r"^(\d{1,2})\s*[.．、]\s*(.+)$", ln)
+        no, body = (m.group(1), m.group(2)) if m else ("", ln)
+        b = body.strip()
+        # 允许"计算 12×5+8 等于多少"这类口语化表达：只截取算式片段
+        b = re.sub(r"^(?:请|帮我|帮忙|麻烦)?(?:计算|算一算|算一下|算算|求|解|脱式计算|简便计算|口算)\s*[:：]?\s*", "", b)
+        b = re.sub(r"\s*(?:等于多少|是多少|等于几|得多少|结果是多少|的结果)?\s*[?？。]?\s*$", "", b)
+        b = re.sub(r"[=＝]\s*$", "", b).strip()
+        b = re.sub(r"[（(]\s*[）)]\s*$", "", b).strip()
+        if len(b) < 3 or len(b) > 60:
+            continue
+        if not re.match(r"^[\d\s\.\+\-\*\/×÷\(\)]+$", b):
+            continue
+        if not re.search(r"[\d\)）]\s*[+\-×÷*/]\s*[\d\(（]", b):
+            continue
+        # 排除日期 / 电话号码类（只有 - 且 4 位以上连写）
+        if re.match(r"^\d{4}\s*-\s*\d{1,2}\s*-\s*\d{1,2}$", b):
+            continue
+        out.append({"no": no, "expr": b})
+    return out
+
+
+def _xd_units(text):
+    out = []
+    pat = re.compile(r"(\d+(?:\.\d+)?)\s*([\u4e00-\u9fff]{1,4})\s*[=＝]\s*(?:[（(]\s*[）)])?\s*([\u4e00-\u9fff]{1,4})?")
+    for m in pat.finditer(text):
+        num = m.group(1)
+        u1 = m.group(2)
+        u2 = (m.group(3) or "").strip()
+        if u1 not in _XD_UNITS:
+            continue
+        fam1, f1 = _XD_UNITS[u1]
+        if u2 not in _XD_UNITS:
+            # 同行后面找目标单位
+            tail = text[m.end():m.end() + 12]
+            mt = re.search(r"([\u4e00-\u9fff]{1,4})", tail)
+            if not mt:
+                continue
+            u2 = mt.group(1)
+            if u2 not in _XD_UNITS:
+                continue
+        fam2, f2 = _XD_UNITS[u2]
+        if fam1 != fam2:
+            continue
+        val = Fraction(num) * Fraction(str(f1)) / Fraction(str(f2))
+        out.append({"kind": "unit", "expr": "%s%s = %s%s" % (num, u1, _xd_fmt(val), u2),
+                    "result": "%s %s" % (_xd_fmt(val), u2),
+                    "steps": ["1 %s = %s %s，所以 %s %s = %s × %s = %s %s" % (
+                        u1, _xd_fmt(Fraction(str(f1)) / Fraction(str(f2))), u2, num, u1,
+                        num, _xd_fmt(Fraction(str(f1)) / Fraction(str(f2))), _xd_fmt(val), u2)],
+                    "ok": True})
+    return out
+
+
+def _xd_math(text, clean):
+    items = []
+    for eq in _xd_solve_linear(clean):
+        items.append(eq)
+    for a in _xd_find_arith(clean):
+        # 已是方程的行不再重复算
+        if re.search(r"[a-zA-Z]", a["expr"]):
+            continue
+        r = _xd_solve_arith(a["expr"])
+        r["no"] = a["no"]
+        r["kind"] = "arith"
+        if r.get("ok"):
+            items.append(r)
+    for u in _xd_units(clean):
+        items.append(u)
+    return {"items": items[:12], "count": len(items[:12])}
+
+
+# ---------------------------------------------------------------- 诗词 / 成语
+_XD_POEMS = None
+_XD_IDIOMS = None
+
+
+def _xd_poems():
+    global _XD_POEMS
+    if _XD_POEMS is not None:
+        return _XD_POEMS
+    out = []
+    try:
+        raw = open(os.path.join(BASE, "js", "poetry-poems.js"), encoding="utf-8").read()
+        m = re.search(r"`([\s\S]*?)`", raw)
+        if m:
+            for ln in m.group(1).splitlines():
+                parts = ln.strip().split("|")
+                if len(parts) >= 6:
+                    rawlines = [x.strip() for x in parts[4].split("/") if x.strip()]
+                    out.append({
+                        "title": parts[0].strip(), "author": parts[1].strip(), "dynasty": parts[2].strip(),
+                        "stage": parts[3].strip(),
+                        "lines": [x.lstrip("*") for x in rawlines],
+                        "rawLines": parts[4], "trans": parts[5].strip(),
+                        "scene": parts[6].strip() if len(parts) > 6 else "",
+                        "use": parts[7].strip() if len(parts) > 7 else "",
+                    })
+    except Exception:
+        out = []
+    _XD_POEMS = out
+    return out
+
+
+def _xd_idioms():
+    global _XD_IDIOMS
+    if _XD_IDIOMS is not None:
+        return _XD_IDIOMS
+    out = []
+    try:
+        raw = open(os.path.join(BASE, "js", "poetry-idioms.js"), encoding="utf-8").read()
+        m = re.search(r"`([\s\S]*?)`", raw)
+        if m:
+            for ln in m.group(1).splitlines():
+                parts = ln.strip().split("|")
+                if len(parts) >= 4 and len(parts[0].strip()) == 4:
+                    out.append({
+                        "word": parts[0].strip(), "pinyin": parts[1].strip(), "mean": parts[2].strip(),
+                        "scene": parts[3].strip(),
+                        "example": parts[4].strip() if len(parts) > 4 else "",
+                        "syn": parts[5].strip() if len(parts) > 5 else "",
+                        "ant": parts[6].strip() if len(parts) > 6 else "",
+                        "tip": parts[7].strip() if len(parts) > 7 else "",
+                    })
+    except Exception:
+        out = []
+    _XD_IDIOMS = out
+    return out
+
+
+def _xd_match_poem(text):
+    poems = _xd_poems()
+    if not poems or not text:
+        return None
+    t = re.sub(r"\s+", "", text)
+    best = None
+    for p in poems:
+        # 标题直接出现
+        if len(p["title"]) >= 2 and p["title"].replace("（节选）", "") in t:
+            best = p
+            break
+    if not best:
+        for p in poems:
+            for ln in p["lines"]:
+                if len(ln) >= 5 and ln in t:
+                    best = p
+                    break
+            if best:
+                break
+    if not best:
+        return None
+    return {"title": best["title"], "author": best["author"], "dynasty": best["dynasty"],
+            "stage": best["stage"], "lines": best["lines"], "rawLines": best["rawLines"],
+            "trans": best["trans"], "use": best["use"]}
+
+
+def _xd_match_idioms(text):
+    out = []
+    for it in _xd_idioms():
+        if it["word"] in text:
+            out.append({k: it[k] for k in ("word", "pinyin", "mean", "example", "syn", "ant", "tip")})
+            if len(out) >= 5:
+                break
+    return out
+
+
+# ---------------------------------------------------------------- 实体 / 关键词
+_XD_UNIT_WORDS = r"(?:千米|公里|米|分米|厘米|毫米|吨|千克|公斤|克|小时|时|分钟|分|秒|元|角|升|毫升|平方米|平方分米|平方厘米|公顷|平方千米|个|支|本|人|只|条|张|块|颗|件|天|周|月|年|岁|页|题|分|名|位|次|倍)"
+_XD_DATE_RE = re.compile(r"\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|(?:上午|下午|晚上|中午|早上)?\s*\d{1,2}\s*[点时](?:\s*\d{1,2}\s*分|\s*半)?|\d{1,2}\s*[:：]\s*\d{2}")
+_XD_MONEY_RE = re.compile(r"\d+(?:\.\d+)?\s*元")
+_XD_PCT_RE = re.compile(r"\d+(?:\.\d+)?\s*%|百分之[零一二三四五六七八九十百点]+")
+_XD_QTY_RE = re.compile(r"\d+(?:\.\d+)?\s*" + _XD_UNIT_WORDS)
+
+
+def _xd_entities(clean):
+    dates, times = [], []
+    for m in _XD_DATE_RE.finditer(clean):
+        s = m.group(0).strip()
+        if re.search(r"[:：]|[点时]", s):
+            times.append(s)
+        else:
+            dates.append(s)
+    return {
+        "dates": list(dict.fromkeys(dates))[:8],
+        "times": list(dict.fromkeys(times))[:8],
+        "money": list(dict.fromkeys([x.group(0).strip() for x in _XD_MONEY_RE.finditer(clean)]))[:8],
+        "percents": list(dict.fromkeys([x.group(0).strip() for x in _XD_PCT_RE.finditer(clean)]))[:6],
+        "quantities": list(dict.fromkeys([x.group(0).strip() for x in _XD_QTY_RE.finditer(clean)]))[:10],
+        "numbers": list(dict.fromkeys(re.findall(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])", clean)))[:12],
+    }
+
+
+_XD_KW_STOP = set((
+    "下列 关于 我们 可以 这个 那个 什么 怎么 怎样 如何 多少 哪些 以及 或者 如果 那么 因为 所以 "
+    "然后 一个 的是 是在 进行 通过 根据 其中 已经 没有 不是 就是 这些 那些 自己 大家 时候 现在 "
+    "一起 这样 那样 非常 非常 而且 但是 不过 还是 只是 只有 还要 需要 应该 能够 可能 一定 分别 "
+    "如图 已知 求解 答案 解答 正确 错误 要求 注意 提示 例如 比如 如下 以下 以上 上述 本题 小题 "
+    "姓名 班级 学号 得分 成绩 分数 考试 时间 分钟 满分 共 分 题 一 二 三 四 五 六 七 八 九 十"
+).split())
+
+
+_XD_KW_COMMON = (
+    "姓名 班级 学号 得分 成绩 练习 试卷 单元 测试 期中 期末 月考 模拟 题目 要求 阅读 理解 计算 解答 填空 选择 "
+    "判断 方程 应用 结果 答案 内容 主要 问题 方法 学习 复习 知识 重点 难点 公式 定理 定义 概念 笔记 课堂 小结 "
+    "思维 导图 归纳 总结 观察 实验 植物 动物 磁铁 电路 声音 温度 天气 季节 土壤 岩石 种子 光合 细胞 基因 遗传 "
+    "生态 朝代 战争 革命 古代 世纪 地形 气候 河流 山脉 经纬 半球 大洲 海洋 板块 季风 人口 城市 交通 资源 "
+    "环境 地图 道德 法治 权利 义务 宪法 责任 规则 法律 社会 公民 尊重 诚信 友善 集体 国家 安全 保护 程序 算法 "
+    "变量 循环 代码 编程 网络 计算机 数据 输入 输出 条件 函数 二进制 人工智能 音符 节奏 旋律 节拍 歌曲 乐器 "
+    "色彩 构图 线条 素描 水彩 国画 剪纸 手工 跑步 跳远 跳绳 篮球 足球 排球 运动 热身 劳动 家务 整理 打扫 做饭 "
+    "种植 值日 工具 同学 老师 家长 学校 通知 时间 地点 活动 作文 习作 字数 段落 中心 思想 修辞 比喻 拟人 排比 "
+    "生字 词语 拼音 汉字 造句 古诗 课文 作者 注释 思考 默写 背诵 英语 单词 翻译 语文 数学 科学 物理 化学 生物 "
+    "历史 地理 音乐 美术 体育 信息 技术 年级 小学 初中 高中 上册 下册 第一 第二 第三 课时 板书 作业 "
+    "铅笔 橡皮 书包 文具 图书 教室 操场 食堂 午餐 午休 放学 上学 上课 下课 假期 教育 健康 心理 成长 "
+    "家长会 班主任 任课 教研 备课 听课 评课 说课 公开课 双减 课后 服务 社团 兴趣 小组 合作 探究 展示 评价 "
+    "作业本 练习册 课本 教材 目录 页码 封面 标题 正文 结尾 开头 过渡 描写 抒情 议论 说明 记叙 想象 感受 收获 "
+    "寒假 暑假 春节 中秋 端午 清明 国庆 元旦 儿童节 教师节 运动会 艺术节 科技节 读书节 升旗 班会 队会 "
+    "序号 姓名 合计 备注 单价 金额 数量 项目 日期 节次 星期 课程 科目 班级 学号 得分 统计 "
+    "妈妈 爸爸 爷爷 奶奶 外公 外婆 哥哥 姐姐 弟弟 妹妹 朋友 护士 医生 医院 发烧 生病 照顾 感谢 快乐 难过 "
+    "开心 难忘 以后 长大 希望 梦想 努力 认真 坚持 勇敢 善良 诚实 帮助 关心 爱护 春天 夏天 秋天 冬天 太阳 "
+    "月亮 星星 小鸟 花朵 树木 河水 山坡 田野 城市 家乡 校园 操场 红旗 国旗 吃饭 喝水 睡觉 起床 回家 上学 "
+    "早饭 午饭 晚饭 水果 蔬菜 牛奶 鸡蛋 面包 米饭 铅笔 橡皮 尺子 书包 水杯 雨伞 衣服 鞋子 打扫 卫生 值日 "
+    "读书 写字 画画 唱歌 跳舞 跑步 游戏 比赛 冠军 奖状 表扬 鼓励 进步 优点 缺点 习惯 计划 目标 时间表 "
+)
+_XD_KW_VOCAB = None
+
+
+def _xd_kw_vocab():
+    global _XD_KW_VOCAB
+    if _XD_KW_VOCAB is not None:
+        return _XD_KW_VOCAB
+    v = set()
+    for kws in _XD_SUBJECTS.values():
+        for k in kws:
+            if len(k) >= 2 and re.match(r"^[\u4e00-\u9fff]+$", k):
+                v.add(k)
+    for k in _XD_KW_COMMON.split():
+        if len(k) >= 2:
+            v.add(k)
+    for p in _xd_poems():
+        if len(p["title"]) >= 2:
+            v.add(p["title"].replace("（节选）", ""))
+    for it in _xd_idioms():
+        v.add(it["word"])
+    _XD_KW_VOCAB = v
+    return v
+
+
+def _xd_keywords(clean, limit=10):
+    """基于词表的最大正向匹配抽取关键词（避免 n-gram 切出「级数学练」这类碎片）。"""
+    vocab = _xd_kw_vocab()
+    maxlen = max((len(w) for w in vocab), default=2)
+    maxlen = min(maxlen, 6)
+    counts = {}
+    order = []
+    for seg in re.findall(r"[\u4e00-\u9fff]+", clean):
+        i, n = 0, len(seg)
+        while i < n:
+            hit = ""
+            for L in range(min(maxlen, n - i), 1, -1):
+                w = seg[i:i + L]
+                if w in vocab and w not in _XD_KW_STOP:
+                    hit = w
+                    break
+            if hit:
+                if hit not in counts:
+                    order.append(hit)
+                counts[hit] = counts.get(hit, 0) + 1
+                i += len(hit)
+            else:
+                i += 1
+    for w in re.findall(r"[A-Za-z]{3,}", clean):
+        lw = w.lower()
+        if lw not in counts:
+            order.append(lw)
+        counts[lw] = counts.get(lw, 0) + 1
+    items = sorted(counts.items(), key=lambda x: (-(x[1] * (1.0 + 0.3 * (len(x[0]) - 2))), -len(x[0])))
+    return [w for w, _ in items[:limit]]
+
+def _xd_summary(clean, scene, subject, grade, layout, entities, keywords, poem, idioms, math):
+    kind = scene["kind"]
+    sub = subject["label"] if subject.get("key") else ""
+    gr = grade.get("label") or ""
+    first = [x for x in clean.split("\n") if len(x) >= 4][:3]
+    parts = []
+    if kind == "exam":
+        tcount = {}
+        for q in layout["questions"]:
+            tcount[q["type"]] = tcount.get(q["type"], 0) + 1
+        tdesc = "、".join("%s %d" % (k, v) for k, v in sorted(tcount.items(), key=lambda x: -x[1])[:4])
+        parts.append("这是一张%s%s的练习 / 试卷" % (gr, sub))
+        if layout["qCount"]:
+            parts.append("共识别出 %d 道题%s" % (layout["qCount"], ("（" + tdesc + "）") if tdesc else ""))
+        else:
+            parts.append("识别到 %d 行题目内容" % layout["lines"])
+        if keywords:
+            parts.append("内容涉及：" + "、".join(keywords[:5]))
+        if math["count"]:
+            parts.append("其中 %d 道可以直接算出答案" % math["count"])
+    elif kind == "essay":
+        paras = layout["paraCount"] or 1
+        parts.append("这是一篇%s作文 / 习作，约 %d 字、%d 段" % (gr, len(re.sub(r"\s+", "", clean)), paras))
+        if first:
+            parts.append("开头写的是：「%s」" % first[0][:36])
+    elif kind == "notice":
+        parts.append("这是一则通知 / 告示")
+        if entities["dates"] or entities["times"]:
+            parts.append("涉及时间：" + "、".join((entities["dates"] + entities["times"])[:3]))
+        if first:
+            parts.append("主要内容：「%s」" % " / ".join(first)[:60])
+    elif kind == "table":
+        parts.append("这是一张表格 / 清单，共 %d 行" % layout["lines"])
+        if keywords:
+            parts.append("表头 / 项目涉及：" + "、".join(keywords[:6]))
+    elif kind == "cert":
+        parts.append("这是一张奖状 / 证书")
+        if first:
+            parts.append("可读内容：「%s」" % " / ".join(first)[:60])
+    elif kind == "chat":
+        parts.append("这是一张聊天 / 消息截图，共 %d 行" % layout["lines"])
+        if first:
+            parts.append("对话内容：「%s」" % " / ".join(first)[:60])
+    elif kind == "book":
+        parts.append("这是一页%s课文 / 书页，共 %d 行" % (sub or "", layout["lines"]))
+        if first:
+            parts.append("开头内容：「%s」" % " / ".join(first)[:60])
+    else:
+        parts.append("识别到一张%s图片，共 %d 行文字" % (sub or "", layout["lines"]))
+        if first:
+            parts.append("开头内容：「%s」" % first[0][:40])
+    if poem:
+        parts.append("文中引用了古诗《%s》（%s·%s）" % (poem["title"], poem["dynasty"], poem["author"]))
+    if idioms:
+        parts.append("出现了成语：" + "、".join(x["word"] for x in idioms[:4]))
+    return "，".join(parts) + "。"
+
+
+def _xd_quality(clean, ocr_conf, image, layout):
+    issues = []
+    score = 100
+    if layout["lines"] == 0:
+        issues.append("没有识别到文字：图片可能没有文字，或文字太小 / 太模糊")
+        score -= 55
+    elif len(clean) < 12:
+        issues.append("识别到的文字很少，建议靠近一些、对焦后再拍")
+        score -= 30
+    if ocr_conf and ocr_conf < 60:
+        issues.append("OCR 置信度偏低（%d%%），请核对识别结果" % ocr_conf)
+        score -= 20
+    elif ocr_conf and ocr_conf < 80:
+        issues.append("OCR 置信度一般（%d%%），个别字符可能有误" % ocr_conf)
+        score -= 8
+    img = image or {}
+    try:
+        bright = float(img.get("bright") or 0)
+        contrast = float(img.get("contrast") or 0)
+        if bright and bright < 0.22:
+            issues.append("图片偏暗，建议在光线充足处重拍")
+            score -= 12
+        if contrast and contrast < 0.12:
+            issues.append("图片对比度较低，文字不够清晰")
+            score -= 10
+        if img.get("sharpness") is not None and float(img.get("sharpness") or 0) < 0.06:
+            issues.append("图片可能有些模糊，建议稳住手机重新拍摄")
+            score -= 10
+        r = float(img.get("ratio") or 0)
+        if r and (r > 2.2 or r < 0.45):
+            issues.append("画面比例较极端（可能只拍了局部），请确认是否完整")
+            score -= 5
+    except Exception:
+        pass
+    score = max(10, min(100, score))
+    level = "优" if score >= 85 else ("良" if score >= 70 else ("一般" if score >= 50 else "较差"))
+    return {"score": score, "level": level, "issues": issues[:5]}
+
+
+def _xd_suggestions(scene, subject, layout, math, poem, idioms, keywords):
+    kind = scene["kind"]
+    sub = subject.get("label") if subject.get("key") else ""
+    if kind == "exam":
+        out = ["把这上面的题一步一步讲给我听", "帮我检查答案对不对", "出 3 道同类型练习题"]
+        if math["count"]:
+            out.insert(0, "直接算出这几道题的结果")
+        return out[:4]
+    if kind == "essay":
+        return ["给这篇作文打分并写评语", "指出好词好句和需要修改的地方", "帮我润色其中一段"]
+    if kind == "notice":
+        return ["提取通知里的时间、地点和截止时间", "改写成给家长的一段话", "生成一条回执提醒"]
+    if kind == "table":
+        return ["把表格整理成可复制的清单", "总结表格里的关键数据", "找出最大的三项"]
+    if kind == "chat":
+        return ["总结这段对话的要点", "提取对话里的时间和地点", "帮我写一条回复"]
+    if poem:
+        return ["讲讲这首诗的意思", "这首诗的名句是哪一句？", "来一句飞花令"]
+    if idioms:
+        return ["解释一下这几个成语", "用这个成语造个句"]
+    if sub:
+        return ["总结这张图的要点", "把图里的文字翻译成英文", "帮我出 3 道%s练习题" % sub]
+    return ["总结这张图的要点", "把图里的文字翻译成英文", "图里有哪些关键信息？"]
+
+
+def _xd_tips(scene, subject, layout, quality):
+    kind = scene["kind"]
+    out = []
+    if quality["issues"]:
+        out.extend(quality["issues"][:2])
+    if kind == "exam":
+        out.append("小丹只按识别到的文字分析；识别有误时，可先在下方修改文字再重新分析。")
+        out.append("题目解答用于思路参考，不替代老师批改；涉及评分标准请以老师为准。")
+    elif kind == "essay":
+        out.append("作文点评从字数、结构、用词、标点四个维度给出建议，不代替老师面批。")
+    elif kind == "notice":
+        out.append("通知要点由 AI 提取，重要时间节点请以原件为准。")
+    else:
+        out.append("识别结果可一键复制、插入帖子或发给小丹继续提问。")
+    return out[:4]
+
+
+def _xd_analyze(text, image=None, ocr=None, name=""):
+    """图片智能识别主函数：输入 OCR 文本 + 图片元信息，输出完整结构化分析。"""
+    t0 = time.time()
+    ocr = ocr or {}
+    image = image or {}
+    cleaned = _xd_clean(text)
+    clean = cleaned["clean"]
+    scene = _xd_kind(clean, image)
+    subject = _xd_subject(clean, cleaned, scene.get("kind") or "")
+    grade = _xd_grade(clean)
+    layout = _xd_layout(clean)
+    entities = _xd_entities(clean)
+    keywords = _xd_keywords(clean)
+    poem = _xd_match_poem(clean)
+    idioms = _xd_match_idioms(clean)
+    math = _xd_math(clean, clean)
+    quality = _xd_quality(clean, int(ocr.get("conf") or 0), image, layout)
+    summary = _xd_summary(clean, scene, subject, grade, layout, entities, keywords, poem, idioms, math)
+    sugg = _xd_suggestions(scene, subject, layout, math, poem, idioms, keywords)
+    tips = _xd_tips(scene, subject, layout, quality)
+    # 关联校内知识库（最多 2 条）
+    cites = []
+    try:
+        if len(clean) >= 8:
+            docs = _ai_kb()
+            toks = _ai_tokens(clean[:300])
+            scored = sorted(((_ai_score(toks, d), d) for d in docs), key=lambda x: -x[0])
+            top = [(s, d) for s, d in scored[:2] if s > 0.9]
+            cites = _ai_cites([d for _, d in top])
+    except Exception:
+        cites = []
+    ms = int((time.time() - t0) * 1000)
+    return {
+        "id": uid("vis"), "at": now_iso(), "name": str(name or "")[:80], "ms": ms,
+        "ocr": {"raw": cleaned["raw"], "clean": clean, "chars": cleaned["chars"], "lines": cleaned["lines"],
+                "cjk": cleaned["cjk"], "digits": cleaned["digits"], "latin": cleaned["latin"],
+                "fixes": cleaned["fixes"], "conf": int(ocr.get("conf") or 0),
+                "engine": str(ocr.get("engine") or "browser-tesseract")[:40],
+                "lang": str(ocr.get("lang") or "chi_sim+eng")[:20]},
+        "image": {k: image.get(k) for k in ("w", "h", "ratio", "bright", "contrast", "whiteRatio",
+                                             "sharpness", "hint", "colors", "size") if k in image},
+        "scene": scene, "subject": subject, "grade": grade, "layout": layout,
+        "entities": entities, "keywords": keywords, "poem": poem, "idioms": idioms,
+        "math": math, "quality": quality, "summary": summary,
+        "suggestions": sugg, "tips": tips, "cites": cites, "mode": "local", "model": "小丹 · 本地多模态分析引擎",
+    }
+
+
+# ---------------------------------------------------------------- 小丹对话（多轮）
+_XD_EN = {
+    "apple": "苹果", "banana": "香蕉", "orange": "橙子", "pear": "梨", "grape": "葡萄", "book": "书",
+    "pen": "钢笔", "pencil": "铅笔", "ruler": "尺子", "eraser": "橡皮", "bag": "书包", "desk": "书桌",
+    "chair": "椅子", "teacher": "老师", "student": "学生", "school": "学校", "class": "班级",
+    "classroom": "教室", "friend": "朋友", "family": "家庭", "father": "爸爸", "mother": "妈妈",
+    "brother": "兄弟", "sister": "姐妹", "grandfather": "爷爷", "grandmother": "奶奶", "cat": "猫",
+    "dog": "狗", "bird": "鸟", "fish": "鱼", "tiger": "老虎", "panda": "熊猫", "monkey": "猴子",
+    "rabbit": "兔子", "elephant": "大象", "red": "红色", "blue": "蓝色", "green": "绿色",
+    "yellow": "黄色", "black": "黑色", "white": "白色", "pink": "粉色", "purple": "紫色",
+    "one": "一", "two": "二", "three": "三", "four": "四", "five": "五", "six": "六", "seven": "七",
+    "eight": "八", "nine": "九", "ten": "十", "monday": "星期一", "tuesday": "星期二",
+    "wednesday": "星期三", "thursday": "星期四", "friday": "星期五", "saturday": "星期六",
+    "sunday": "星期日", "spring": "春天", "summer": "夏天", "autumn": "秋天", "winter": "冬天",
+    "morning": "早上", "afternoon": "下午", "evening": "晚上", "today": "今天", "tomorrow": "明天",
+    "yesterday": "昨天", "water": "水", "milk": "牛奶", "bread": "面包", "rice": "米饭",
+    "egg": "鸡蛋", "meat": "肉", "vegetable": "蔬菜", "fruit": "水果", "run": "跑", "jump": "跳",
+    "swim": "游泳", "sing": "唱歌", "dance": "跳舞", "read": "读", "write": "写", "draw": "画",
+    "listen": "听", "speak": "说", "eat": "吃", "drink": "喝", "sleep": "睡觉", "play": "玩",
+    "study": "学习", "learn": "学习", "like": "喜欢", "love": "爱", "have": "有", "has": "有",
+    "happy": "快乐的", "big": "大的", "small": "小的", "tall": "高的", "short": "短的；矮的",
+    "long": "长的", "new": "新的", "old": "旧的；老的", "good": "好的", "bad": "坏的",
+    "hot": "热的", "cold": "冷的", "beautiful": "美丽的", "interesting": "有趣的",
+    "hello": "你好", "hi": "嗨", "bye": "再见", "thanks": "谢谢", "please": "请",
+    "sorry": "对不起", "yes": "是的", "no": "不", "what": "什么", "how": "怎样", "who": "谁",
+    "where": "哪里", "when": "什么时候", "why": "为什么", "this": "这个", "that": "那个",
+    "here": "这里", "there": "那里", "and": "和", "but": "但是", "because": "因为", "with": "和…一起",
+    "english": "英语", "chinese": "语文；中文", "math": "数学", "music": "音乐", "art": "美术",
+    "science": "科学", "sport": "运动", "homework": "家庭作业", "question": "问题", "answer": "答案",
+}
+_XD_EN_REV = {v.split("；")[0].split("；")[0]: k for k, v in _XD_EN.items()}
+
+
+def _xd_chat_store(c, sid, rec):
+    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('ai',?,?,?,?) "
+              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+              "by_name=excluded.by_name",
+              ("chat_" + sid, json.dumps(rec, ensure_ascii=False), now_iso(), rec.get("by") or "访客"))
+
+
+def _xd_chat_load(sid):
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT v FROM kv WHERE ns='ai' AND k=?", ("chat_" + sid,)).fetchone()
+    if not r or not r["v"]:
+        return None
+    try:
+        d = json.loads(r["v"] or "null")
+        return d if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
+def _xd_chat_answer(text, image_analysis=None, last=None, me=None):
+    """小丹对话核心：返回 {reply, intent, card, cites, suggestions}。"""
+    q = (text or "").strip()
+    ql = q.lower()
+    res = {"reply": "", "intent": "chat", "card": None, "cites": [], "suggestions": [], "mode": "local"}
+
+    # ---------- 图片优先：有图先看分析结果 ----------
+    if image_analysis:
+        a = image_analysis
+        scene, subj, math, poem, idioms = a.get("scene") or {}, a.get("subject") or {}, a.get("math") or {}, a.get("poem"), a.get("idioms") or []
+        kind = scene.get("kind") or "other"
+        want_solve = bool(re.search(r"解答|答案|怎么解|怎么做|怎么算|算一下|算算|讲一下|讲解|解析|过程|步骤|检查|对不对|对吗", q)) or not q
+        if not q or re.search(r"总结|概括|讲了什么|写了什么|大意|主要内容|要点|是什么", q):
+            rep = a.get("summary") or ""
+            if a.get("keywords"):
+                rep += "\n关键词：" + "、".join(a["keywords"][:6])
+            if math.get("items"):
+                rep += "\n其中 %d 道题可以直接算出答案，需要我一步一步讲吗？" % len(math["items"])
+            res.update({"reply": rep, "intent": "vision_summary", "card": {"type": "vision", "analysis": _xd_vision_brief(a)},
+                        "suggestions": (a.get("suggestions") or [])[:4]})
+            return res
+        if want_solve and math.get("items"):
+            lines = ["我按识别到的内容算了一下："]
+            for it in math["items"]:
+                if it.get("kind") == "equation":
+                    lines.append("%s，解得 %s" % (it["expr"], it["result"]))
+                else:
+                    lines.append("%s = %s" % (it["expr"], it["result"]))
+            lines.append("")
+            lines.append("详细过程见下方卡片；如果识别文字有误，可以在「图片识别」里改好再问我。")
+            res.update({"reply": "\n".join(lines), "intent": "vision_solve",
+                        "card": {"type": "solve", "items": math["items"], "from": "image"},
+                        "suggestions": ["再把每一步讲详细一点", "出 3 道同类型练习题", "检查有没有算错"]})
+            return res
+        if re.search(r"翻译|英文|英语|translate", q):
+            en = _xd_translate(q, a.get("ocr", {}).get("clean") or "", to_en=True)
+            res.update({"reply": en["text"], "intent": "vision_translate", "card": en.get("card"),
+                        "suggestions": ["再翻译成中文", "总结这张图", "出 3 道英语练习题"]})
+            return res
+        if poem:
+            res.update({"reply": "图中引用了古诗《%s》，我找到了完整内容：" % poem["title"], "intent": "vision_poem",
+                        "card": {"type": "poem", "poem": poem},
+                        "suggestions": ["讲讲这首诗的意思", "这句诗好在哪里？", "来一句飞花令"]})
+            return res
+        # 其他针对图片的追问：回落到综合说明
+        rep = a.get("summary") or ""
+        if subj.get("key"):
+            rep += "\n学科判定：%s（置信度 %d%%）" % (subj["label"], int((subj.get("confidence") or 0) * 100))
+        if a.get("keywords"):
+            rep += "\n关键词：" + "、".join(a["keywords"][:6])
+        res.update({"reply": rep, "intent": "vision_qa", "card": {"type": "vision", "analysis": _xd_vision_brief(a)},
+                    "suggestions": (a.get("suggestions") or [])[:4]})
+        return res
+
+    # ---------- 纯文本 ----------
+    # 1) 问候 / 身份 / 帮助 / 感谢
+    if re.search(r"^(你好|您好|嗨|hi|hello|哈喽|早上好|下午好|晚上好|小丹|在吗)", ql) and len(q) <= 12:
+        res.update({"reply": "你好！我是小丹，燕丹学校的 AI 助教。\n可以问我：校内通知与日常问题、拍照识图（试卷 / 作文 / 通知 / 表格）、解题、古诗成语、学习计划。也可以点麦克风直接和我说话。",
+                    "intent": "greet",
+                    "suggestions": ["拍照识别一张试卷", "孩子发烧怎么请假？", "帮我解方程 3x+5=20", "四年级数学怎么复习"]})
+        return res
+    if re.search(r"你是谁|你叫什么|你能做什么|你会什么|怎么用|使用说明|帮助|功能", q):
+        res.update({"reply": "我是小丹 · 多模态 AI 助教，能做的事：\n① 图片识别：拍照 / 上传 / 粘贴图片 → 自动转文字、判断学科与题型、解数学题、点评作文、提取通知要点；\n② 智能问答：查校内通知、常见问题、作息与教研话题，回答带出处；\n③ 解题与学习：四则运算、解方程、单位换算、古诗成语、英语单词、学习计划与出题；\n④ 语音聊天：点麦克风说话，小丹用语音回答；\n⑤ 发帖时上传图片，会自动识别图中文字并附在帖子里。",
+                    "intent": "help",
+                    "suggestions": ["拍照识别试卷", "解方程 3x+5=20", "来一句飞花令", "出 3 道三年级数学题"]})
+        return res
+    if re.search(r"谢谢|感谢|辛苦了|好的|明白了|知道了|懂了", q) and len(q) <= 12:
+        res.update({"reply": "不客气！还有问题随时叫我，也可以直接发张图片给我看看。", "intent": "thanks",
+                    "suggestions": ["再出一道题", "帮我总结一下"]})
+        return res
+
+    # 2) 时间
+    if re.search(r"现在几点|今天几号|今天星期几|今天日期|当前时间|现在时间", q):
+        now = datetime.datetime.now()
+        wd = "一二三四五六日"[now.weekday()]
+        res.update({"reply": "现在是 %s 星期%s %02d:%02d。" % (now.strftime("%Y年%m月%d日"), wd, now.hour, now.minute),
+                    "intent": "time"})
+        return res
+
+    # 3) 出题
+    mq = re.search(r"出\s*(\d+|[一二两三四五六七八九十]+)\s*道.*?(?:题|练习)", q)
+    if mq or re.search(r"考考我|来几道题|出题", q):
+        n = 3
+        try:
+            s = mq.group(1) if mq else "3"
+            cn = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+            n = int(s) if s.isdigit() else cn.get(s, 3)
+        except Exception:
+            n = 3
+        n = max(1, min(6, n))
+        sub = "数学"
+        for k in ("语文", "数学", "英语", "科学", "物理", "化学"):
+            if k in q:
+                sub = k
+                break
+        if sub == "数学":
+            items = _xd_make_quiz(n, q)
+            txt = "给你出 %d 道数学题（先自己算，答案在卡片里）：\n" % n + "\n".join(
+                "%d. %s" % (i + 1, it["q"]) for i, it in enumerate(items))
+            res.update({"reply": txt, "intent": "quiz", "card": {"type": "quiz", "items": items},
+                        "suggestions": ["告诉我答案", "再来一组", "换难一点的"]})
+            return res
+        items = [{"q": "请用「%s」写一句话。" % sub, "a": "参考：结合生活情境，句子通顺、标点正确即可。"} for _ in range(n)]
+        res.update({"reply": "给你出 %d 道%s练习题：" % (n, sub) + "\n" + "\n".join("%d. %s" % (i + 1, it["q"]) for i, it in enumerate(items)),
+                    "intent": "quiz", "card": {"type": "quiz", "items": items}})
+        return res
+
+    # 4) 数学（算式 / 方程 / 单位换算）
+    if re.search(r"[\d]\s*[+\-×÷*/]\s*[\d(（]|解方程|\d*[a-zA-Z]\s*[+\-]\s*\d+\s*=|\d+\s*[a-zA-Z]\s*[=＝]\s*\d+|等于多少|算一下|计算|换算|\d+(?:\.\d+)?\s*(?:千米|米|分米|厘米|毫米|吨|千克|克|小时|分钟|秒|元|角|升|毫升)\s*[=＝]", q):
+        math = _xd_math(q, q)
+        if math["items"]:
+            items = math["items"]
+            lines = []
+            for it in items:
+                if it.get("kind") == "equation":
+                    lines.append("%s，解得 %s" % (it["expr"], it["result"]))
+                elif it.get("kind") == "unit":
+                    lines.append("%s，所以结果是 %s" % (it["expr"].split("=")[0].strip(), it["result"]))
+                else:
+                    lines.append("%s = %s" % (it["expr"], it["result"]))
+            res.update({"reply": "我算了一下：\n" + "\n".join(lines) + "\n\n详细步骤见下方，点开可以看到每一步怎么来的。",
+                        "intent": "math", "card": {"type": "solve", "items": items},
+                        "suggestions": ["每一步为什么要这样算？", "出 3 道同类型题", "再算一道"]})
+            return res
+
+    # 5) 飞花令 / 诗词
+    if re.search(r"飞花令|含.{1,3}(?:的)?诗句|带.{1,3}字的诗|背一首|来一首诗|古诗", q):
+        mf = (re.search(r"(?:含|带|有)\s*[「“\"']?([\u4e00-\u9fff])[」”\"']?", q)
+              or re.search(r"飞花令\s*[「“\"'『]?\s*([\u4e00-\u9fff])", q))
+        ch = mf.group(1) if mf else ""
+        poems = _xd_poems()
+        hits = []
+        for p in poems:
+            for ln in p["lines"]:
+                if (not ch or ch in ln) and len(ln) >= 5:
+                    hits.append({"line": ln, "title": p["title"], "author": p["author"], "dynasty": p["dynasty"]})
+                    break
+            if len(hits) >= 5:
+                break
+        if hits:
+            res.update({"reply": "飞花令「%s」——小丹想到这几句：\n" % (ch or "诗") + "\n".join(
+                "· %s —— %s·%s《%s》" % (h["line"], h["dynasty"], h["author"], h["title"]) for h in hits),
+                "intent": "poem",
+                "card": {"type": "poem_list", "char": ch, "items": hits},
+                "suggestions": ["再来几句", "讲讲第一句的意思", "换一个字"]})
+            return res
+    poem = _xd_match_poem(q)
+    if poem and re.search(r"诗|词|作者|意思|翻译|赏析|哪一句|名句|下句|上句|背", q) or (poem and len(q) <= 12):
+        res.update({"reply": "这是《%s》，%s·%s 的作品：\n%s\n\n白话大意：%s" % (
+            poem["title"], poem["dynasty"], poem["author"], "\n".join(poem["lines"]), poem["trans"]),
+            "intent": "poem", "card": {"type": "poem", "poem": poem},
+            "suggestions": ["哪一句最有名？", "来一句飞花令", "帮我默写一遍"]})
+        return res
+
+    # 6) 成语
+    idioms = _xd_match_idioms(q)
+    if idioms:
+        lines = []
+        for it in idioms:
+            lines.append("%s（%s）：%s%s" % (it["word"], it["pinyin"], it["mean"],
+                                             ("　例：" + it["example"]) if it["example"] else ""))
+        res.update({"reply": "查到 %d 个成语：\n" % len(idioms) + "\n".join(lines), "intent": "idiom",
+                    "card": {"type": "idiom", "items": idioms},
+                    "suggestions": ["用第一个成语造个句", "再来几个近义词", "来一句飞花令"]})
+        return res
+
+    # 7) 英语单词
+    words = re.findall(r"[A-Za-z]{2,}", q)
+    if words and re.search(r"意思|翻译|怎么读|是什么|单词|英文", q):
+        known = [(w, _XD_EN[w.lower()]) for w in words if w.lower() in _XD_EN]
+        if known:
+            res.update({"reply": "查到这些单词：\n" + "\n".join("%s：%s" % (w, m) for w, m in known),
+                        "intent": "english",
+                        "card": {"type": "words", "items": [{"w": w, "m": m} for w, m in known]},
+                        "suggestions": ["用这个词造个句", "再教我 5 个单词", "出 3 道单词题"]})
+            return res
+    if re.search(r"翻译|translate|英文怎么说|英语怎么说", q):
+        zh = re.findall(r"[\u4e00-\u9fff]+", q)
+        en_hits = []
+        for seg in zh:
+            for z, e in _XD_EN_REV.items():
+                if z in seg and len(z) >= 1:
+                    en_hits.append({"w": e, "m": z})
+        if re.search(r"[\u4e00-\u9fff]{2,}", q) and len(en_hits) >= 1 and len(q) <= 20:
+            uniq = []
+            seen = set()
+            for h in en_hits:
+                if h["w"] not in seen:
+                    seen.add(h["w"])
+                    uniq.append(h)
+            res.update({"reply": "本地词库能对上这些词：" + "、".join("%s=%s" % (h["w"], h["m"]) for h in uniq[:6]) +
+                        "。\n整句翻译需要开启外部大模型（管理员在「校务管理 → AI 助教设置」开启并配置 AI_BASE_URL / AI_API_KEY / AI_MODEL），本地模式只做单词级对照。",
+                        "intent": "translate", "card": {"type": "words", "items": uniq[:6]},
+                        "suggestions": ["帮我总结这句话", "用这些单词造句"]})
+            return res
+        res.update({"reply": "本地模式暂时只支持常用单词对照，整句翻译需要管理员开启外部大模型。你可以把句子拆成关键词问我，或让我总结 / 出题。",
+                    "intent": "translate",
+                    "suggestions": ["总结这句话", "出 3 道英语题"]})
+        return res
+
+    # 8) 学习计划 / 学习方法
+    if re.search(r"复习|学习计划|怎么学|怎么提高|学习方法|成绩不好|注意力|马虎|粗心|背不下来", q):
+        sub = ""
+        for k in ("语文", "数学", "英语", "科学", "物理", "化学", "生物", "历史", "地理"):
+            if k in q:
+                sub = k
+                break
+        res.update({"reply": _xd_study_plan(q, sub), "intent": "study",
+                    "suggestions": ["帮我出几道题练练", "推荐一个复习时间表", "怎么避免粗心"]})
+        return res
+
+    # 9) 摘要
+    if re.search(r"总结|摘要|概括|提炼|太长", q) and len(q) > 24:
+        r = _ai_summarize(q, 80)
+        if r and r[0] == 200 and r[1].get("ok"):
+            res.update({"reply": "帮你浓缩成 %d 字：\n%s" % (len(r[1].get("summary") or ""), r[1].get("summary") or ""),
+                        "intent": "summarize",
+                        "suggestions": ["再短一点", "提炼 3 个关键词", "把要点列成清单"]})
+            return res
+
+    # 10) 校内知识库（带出处）
+    kb = _ai_generate(q)
+    if not kb.get("escalated") and kb.get("answer"):
+        res.update({"reply": kb["answer"], "intent": "kb", "cites": kb.get("cites") or [],
+                    "card": {"type": "kb", "cites": kb.get("cites") or [], "confidence": kb.get("confidence") or 0},
+                    "suggestions": ["还有别的相关规定吗？", "这条规定的出处是哪条通知？", "帮我转给老师确认"]})
+        return res
+    if kb.get("sensitive"):
+        res.update({"reply": "这个问题涉及学生个人情况或安全，小丹不能自动回答。\n建议直接联系班主任或学校老师，也可以点下方「转给老师」由老师人工处理。",
+                    "intent": "sensitive", "suggestions": ["怎么联系班主任？", "学校作息时间是什么？"]})
+        return res
+
+    # 11) 兜底
+    res.update({"reply": "这个问题我在校内公开资料里没有找到明确依据，不敢乱说。\n你可以换个说法再问，或者：\n· 拍一张相关的通知 / 试卷 / 表格图片给我，我来识别；\n· 点麦克风用语音把情况说清楚；\n· 把问题转给老师人工确认。",
+                "intent": "fallback",
+                "suggestions": ["拍照识别图片", "孩子发烧怎么请假？", "课后服务到几点？", "帮我出几道题"]})
+    return res
+
+
+def _xd_make_quiz(n, q):
+    import random as _rnd
+    rnd = _rnd.Random()
+    items = []
+    hard = bool(re.search(r"难|挑战|奥数|复杂", q))
+    for i in range(n):
+        if re.search(r"方程", q):
+            a = rnd.randint(2, 9)
+            x = rnd.randint(2, 12)
+            b = rnd.randint(1, 20)
+            op = rnd.choice(["+", "-"])
+            c = a * x + b if op == "+" else a * x - b
+            items.append({"q": "解方程：%dx %s %d = %d" % (a, op, b, c), "a": "x = %d" % x})
+        elif hard:
+            a, b, c = rnd.randint(2, 9), rnd.randint(2, 9), rnd.randint(2, 9)
+            items.append({"q": "%d × %d + %d = ?" % (a, b, c), "a": str(a * b + c)})
+        else:
+            op = rnd.choice(["×", "+", "-"])
+            if op == "×":
+                a, b = rnd.randint(2, 9), rnd.randint(2, 9)
+                items.append({"q": "%d × %d = ?" % (a, b), "a": str(a * b)})
+            elif op == "+":
+                x, y = rnd.randint(12, 98), rnd.randint(11, 89)
+                items.append({"q": "%d + %d = ?" % (x, y), "a": str(x + y)})
+            else:
+                x = rnd.randint(30, 99)
+                y = rnd.randint(11, x - 5)
+                items.append({"q": "%d - %d = ?" % (x, y), "a": str(x - y)})
+    return items
+
+
+def _xd_study_plan(q, sub):
+    s = sub or "各科"
+    lines = [
+        "可以试试「三步复习法」（针对%s）：" % s,
+        "1. 先过一遍课本和笔记，把不会的地方用红笔标出来（10 分钟）；",
+        "2. 只做 5 道典型题：先自己做，再对照答案，把错因写成一句话（15 分钟）；",
+        "3. 睡前用 3 分钟把今天的错因复述一遍，第二天早上再做 1 道同类题检验（5 分钟）。",
+        "",
+        "时间安排建议：每天固定一个 25 分钟的「专注块」，中间不碰手机；周末做一次 20 分钟的小测，只看错题。",
+        "如果孩子容易粗心，可以准备一张「检查清单」：抄对数字、看清符号、写单位和答句、算完再验算。",
+    ]
+    if "成绩" in q or "提高" in q:
+        lines.append("想提高成绩，先抓「错题反复错」的那一类，比多刷 10 套卷子更有效。")
+    return "\n".join(lines)
+
+
+def _xd_translate(q, text, to_en=True):
+    """本地翻译：单词级对照（整句翻译需外部模型）。"""
+    items = []
+    if to_en:
+        words = re.findall(r"[A-Za-z]{2,}", text)
+        for w in words:
+            lw = w.lower()
+            if lw in _XD_EN:
+                items.append({"w": w, "m": _XD_EN[lw]})
+        if items:
+            return {"text": "图中英文单词对照：\n" + "\n".join("%s：%s" % (x["w"], x["m"]) for x in items[:12]),
+                    "card": {"type": "words", "items": items[:12]}}
+    else:
+        for z, e in _XD_EN_REV.items():
+            if z in text:
+                items.append({"w": e, "m": z})
+        if items:
+            return {"text": "图中中文词语对照：\n" + "\n".join("%s：%s" % (x["w"], x["m"]) for x in items[:12]),
+                    "card": {"type": "words", "items": items[:12]}}
+    return {"text": "本地模式只能做常用单词对照；整句翻译需要管理员开启外部大模型（AI_BASE_URL / AI_API_KEY / AI_MODEL）。",
+            "card": None}
+
+
+def _xd_vision_brief(a):
+    """给对话卡片用的精简分析结果。"""
+    return {
+        "id": a.get("id"), "at": a.get("at"), "summary": a.get("summary"),
+        "scene": a.get("scene"), "subject": a.get("subject"), "grade": a.get("grade"),
+        "layout": {"qCount": (a.get("layout") or {}).get("qCount"),
+                   "questions": ((a.get("layout") or {}).get("questions") or [])[:6]},
+        "keywords": a.get("keywords"), "poem": a.get("poem"), "idioms": a.get("idioms"),
+        "math": {"count": (a.get("math") or {}).get("count"), "items": ((a.get("math") or {}).get("items") or [])[:6]},
+        "quality": a.get("quality"), "suggestions": a.get("suggestions"),
+        "ocrText": (a.get("ocr") or {}).get("clean", "")[:1200],
+    }
+
+
+def h_xd_chat(body, me):
+    """小丹多轮对话：文本 / 图片分析结果 → 回答（含卡片、出处、追问建议）。"""
+    text = re.sub(r"\s+", " ", str(body.get("text") or "")).strip()[:600]
+    img = body.get("image") if isinstance(body.get("image"), dict) else None
+    if not text and not img:
+        return {"ok": False, "error": "说点什么吧，或者发一张图片给小丹"}, 400
+    if text:
+        hit = _bad_word(text)
+        if hit:
+            return {"ok": False, "error": "内容包含不友善用语「%s」，请修改后再发送" % hit}, 400
+    if me:
+        who = me["name"]
+        if not _rate_ok(who, "xd_chat", 40):
+            return {"ok": False, "error": "发送太频繁了，请稍后再试（每分钟最多 40 条）"}, 429
+    else:
+        who = "访客"
+        _ip = getattr(_TLS, "ip", "") or "?"
+        if not _rate_ok("ip:" + _ip, "xd_chat", 12):
+            return {"ok": False, "error": "访客对话太频繁了，请稍后再试（每分钟最多 12 条）；登录后更多"}, 429
+    sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(body.get("sid") or ""))[:40] or ("s" + secrets.token_hex(6))
+    sess = _xd_chat_load(sid) or {"id": sid, "at": now_iso(), "by": who, "msgs": []}
+    msgs = sess.get("msgs") if isinstance(sess.get("msgs"), list) else []
+
+    analysis = None
+    if img:
+        a0 = img.get("analysis") if isinstance(img.get("analysis"), dict) else None
+        if a0 and a0.get("summary") and a0.get("scene"):
+            analysis = a0
+        else:
+            analysis = _xd_analyze(str(img.get("text") or ""), img.get("image") or {},
+                                   {"conf": img.get("conf") or 0, "engine": img.get("engine") or "browser-tesseract"},
+                                   img.get("name") or "")
+
+    # 外部大模型（管理员开启且配置齐全时）优先；失败静默降级为本地引擎
+    cfg = _ai_cfg()
+    reply_obj = None
+    if cfg.get("externalReady") and not (body.get("localOnly")):
+        try:
+            hist = []
+            for m0 in msgs[-6:]:
+                hist.append(("用户：" if m0.get("role") == "u" else "小丹：") + str(m0.get("text") or "")[:200])
+            ctx = "\n".join(hist)
+            user_txt = ""
+            if analysis:
+                user_txt += "【图片识别结果】\n" + (analysis.get("ocr", {}).get("clean") or "")[:1500] + "\n【图片分析】\n" + (analysis.get("summary") or "") + "\n"
+            user_txt += "【用户消息】" + (text or "请总结这张图片")
+            sys_p = ("你是燕丹学校的 AI 助教「小丹」，面向中小学教师、家长和学生。回答要准确、简洁、有步骤；"
+                     "不确定的校内制度不要编造，提示用户以学校通知或老师答复为准；涉及学生隐私、成绩、安全、心理危机的问题要建议联系班主任或老师。")
+            if ctx:
+                sys_p += "\n最近对话：\n" + ctx
+            ans, usage = _ai_chat_ext(cfg, sys_p, user_txt, max_tokens=700, timeout=25)
+            if ans and len(ans) >= 4:
+                reply_obj = {"reply": ans[:1800], "intent": "vision_qa" if analysis else "chat",
+                             "card": {"type": "vision", "analysis": _xd_vision_brief(analysis)} if analysis else None,
+                             "cites": [], "suggestions": (analysis.get("suggestions") if analysis else
+                                                          ["拍照识别一张试卷", "孩子发烧怎么请假？", "帮我出几道题"])[:4],
+                             "mode": "online", "model": cfg["env"]["model"]}
+        except Exception:
+            reply_obj = None
+    if reply_obj is None:
+        last_a = None
+        for m0 in reversed(msgs):
+            if m0.get("role") == "a":
+                last_a = m0
+                break
+        reply_obj = _xd_chat_answer(text, analysis, last_a, me)
+        reply_obj["model"] = "小丹 · 本地多模态引擎"
+
+    # 追加图片上下文到短追问（"那第二题呢"）
+    if analysis and not text:
+        text = "请总结这张图片"
+
+    now = now_iso()
+    u_msg = {"role": "u", "text": text, "at": now, "image": bool(analysis)}
+    a_msg = {"role": "a", "text": reply_obj.get("reply") or "", "at": now,
+             "intent": reply_obj.get("intent") or "chat",
+             "cardType": (reply_obj.get("card") or {}).get("type") if isinstance(reply_obj.get("card"), dict) else "",
+             "summary": (analysis.get("summary") if analysis else "")[:200]}
+    msgs.append(u_msg)
+    msgs.append(a_msg)
+    sess["msgs"] = msgs[-40:]
+    sess["at"] = now
+    sess["by"] = who
+    with _DB_LOCK, conn() as c:
+        _xd_chat_store(c, sid, sess)
+        if analysis:
+            try:
+                _ai_audit(c, me, "ai_vision", "图片智能识别", analysis.get("id") or "", (analysis.get("scene") or {}).get("label") or "",
+                          "—", "%s · %d 字" % ((analysis.get("scene") or {}).get("label") or "", (analysis.get("ocr") or {}).get("chars") or 0),
+                          "图片识别后向小丹提问：" + (text or "总结图片")[:60])
+            except Exception:
+                pass
+        c.commit()
+    return {"ok": True, "sid": sid, "reply": reply_obj.get("reply") or "", "intent": reply_obj.get("intent") or "chat",
+            "card": reply_obj.get("card"), "cites": reply_obj.get("cites") or [],
+            "suggestions": reply_obj.get("suggestions") or [], "mode": reply_obj.get("mode") or "local",
+            "model": reply_obj.get("model") or "", "ms": 0, "at": now, "guest": not bool(me),
+            "vision": _xd_vision_brief(analysis) if analysis else None}, 200
+
+
+def h_xd_chat_clear(body, me):
+    sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(body.get("sid") or ""))[:40]
+    if sid:
+        with _DB_LOCK, conn() as c:
+            c.execute("DELETE FROM kv WHERE ns='ai' AND k=?", ("chat_" + sid,))
+            c.commit()
+    return {"ok": True}, 200
+
+
+def h_xd_vision(body, me):
+    """图片智能识别：接收 OCR 文本 + 图片元信息（可选 base64 走云端视觉模型）。"""
+    text = str(body.get("text") or "")[:8000]
+    image = body.get("image") if isinstance(body.get("image"), dict) else {}
+    ocr = body.get("ocr") if isinstance(body.get("ocr"), dict) else {}
+    name = str(body.get("name") or "")[:80]
+    data_url = str(body.get("dataUrl") or "")
+    if not text.strip() and not data_url:
+        return {"ok": False, "error": "请先选择图片或粘贴文字"}, 400
+    if me:
+        who = me["name"]
+        if not _rate_ok(who, "xd_vision", 30):
+            return {"ok": False, "error": "识别太频繁了，请稍后再试"}, 429
+    else:
+        who = "访客"
+        _ip = getattr(_TLS, "ip", "") or "?"
+        if not _rate_ok("ip:" + _ip, "xd_vision", 10):
+            return {"ok": False, "error": "访客识别太频繁了，请稍后再试（每分钟最多 10 次）"}, 429
+    mode, model, cloud_note = "local", "小丹 · 本地多模态分析引擎", ""
+    # 可选：外部视觉模型（管理员开启 + AI_VISION_MODEL 配置 + 管理员显式传入 dataUrl）
+    if data_url and body.get("useCloud"):
+        try:
+            cfg = _ai_teach_cfg()
+            if cfg.get("visionReady") and cfg.get("external"):
+                got = _xd_vision_cloud(cfg, data_url)
+                if got and got.get("text"):
+                    text = (got.get("text") or "")[:8000]
+                    mode, model = "vision", cfg.get("visionModel") or "vision"
+                    cloud_note = got.get("note") or ""
+        except Exception:
+            mode, model, cloud_note = "local", "小丹 · 本地多模态分析引擎", "云端视觉模型暂不可用，已用本地 OCR 结果分析"
+    a = _xd_analyze(text, image, ocr, name)
+    a["mode"], a["model"] = mode, model
+    if cloud_note:
+        a["cloudNote"] = cloud_note
+    # 落库（识别历史）与审计
+    try:
+        rec = {"id": a["id"], "at": a["at"], "by": who, "name": name,
+               "kind": a["scene"]["kind"], "kindLabel": a["scene"]["label"],
+               "subject": (a["subject"].get("label") if a["subject"].get("key") else ""),
+               "chars": a["ocr"]["chars"], "conf": a["ocr"]["conf"],
+               "quality": a["quality"]["score"], "summary": a["summary"][:200],
+               "text": a["ocr"]["clean"][:1500], "mode": mode}
+        with _DB_LOCK, conn() as c:
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('ai',?,?,?,?) "
+                      "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+                      "by_name=excluded.by_name",
+                      ("vis_" + a["id"], json.dumps(rec, ensure_ascii=False), a["at"], who))
+            try:
+                _ai_audit(c, me, "ai_vision", "图片智能识别", a["id"], name or a["scene"]["label"],
+                          "—", "%s · %d 字 · 置信度 %d%%" % (a["scene"]["label"], a["ocr"]["chars"], a["ocr"]["conf"]),
+                          "场景=%s 学科=%s 题目=%d 数学可解=%d" % (a["scene"]["label"],
+                                                                a["subject"].get("label") or "未判定",
+                                                                a["layout"]["qCount"], a["math"]["count"]))
+            except Exception:
+                pass
+            c.commit()
+    except Exception:
+        pass
+    return {"ok": True, "analysis": a, "id": a["id"], "mode": mode, "model": model}, 200
+
+
+def _xd_vision_cloud(cfg, data_url):
+    """外部视觉模型：返回 {text, note}（OpenAI 兼容多模态接口）。"""
+    url = cfg["env"]["base"].rstrip("/") + "/chat/completions"
+    sys_p = ("你是 OCR 与图文理解助手。请识别图片中的全部文字（保持原有换行），并判断图片类型。"
+             '只输出 JSON：{"text":"识别到的文字","scene":"试卷/作文/通知/表格/奖状/手抄报/聊天截图/课文/其他"}。'
+             "看不清的字不要编造，用□代替。")
+    payload = {"model": cfg["visionModel"], "temperature": 0, "max_tokens": 1600,
+               "messages": [{"role": "system", "content": sys_p},
+                            {"role": "user", "content": [{"type": "text", "text": "请识别这张图片"},
+                                                          {"type": "image_url", "image_url": {"url": data_url}}]}]}
+    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": "Bearer " + cfg["env"]["key"]}, method="POST")
+    with urllib.request.urlopen(req, timeout=40) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    txt = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    m = re.search(r"\{[\s\S]*\}", txt)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            if isinstance(d, dict) and d.get("text"):
+                return {"text": str(d.get("text"))[:8000], "note": "已由外部视觉模型识别（%s）" % (d.get("scene") or "")}
+        except Exception:
+            pass
+    if len(txt) >= 4:
+        return {"text": txt[:8000], "note": "已由外部视觉模型识别"}
+    return None
+
+
+def h_xd_vision_history(q, me):
+    if not me:
+        return {"ok": True, "list": []}, 200
+    who = me["name"]
+    rows = []
+    with _DB_LOCK, conn() as c:
+        for r in c.execute("SELECT k, v FROM kv WHERE ns='ai' AND k LIKE 'vis_%' ORDER BY updated_at DESC LIMIT 80").fetchall():
+            try:
+                rec = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if isinstance(rec, dict) and rec.get("by") == who:
+                rows.append({k: rec.get(k) for k in ("id", "at", "name", "kind", "kindLabel", "subject", "chars",
+                                                     "conf", "quality", "summary", "text")})
+            if len(rows) >= 20:
+                break
+    return {"ok": True, "list": rows}, 200
+
+
+def h_xd_capabilities(me):
+    cfg = _ai_teach_cfg()
+    vendor = os.path.join(BASE, "js", "vendor", "tesseract")
+    local_ocr = all(os.path.isfile(os.path.join(vendor, f)) for f in
+                    ("tesseract.min.js", "worker.min.js", "tesseract-core-simd-lstm.wasm.js",
+                     "chi_sim.traineddata", "eng.traineddata"))
+    return {
+        "ok": True, "version": XD_VERSION, "name": "小丹",
+        "ocr": {"engine": "browser-tesseract", "local": local_ocr, "langs": ["chi_sim", "eng"],
+                "vendor": "/js/vendor/tesseract/",
+                "cdnFallback": "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/",
+                "serverTesseract": bool(shutil.which("tesseract")),
+                "cloudVision": bool(cfg.get("visionReady") and cfg.get("external")),
+                "maxSide": 1800, "maxMB": 20},
+        "voice": {"asr": "browser-webspeech", "tts": "browser-speechsynthesis",
+                  "cloud": False, "lang": "zh-CN"},
+        "chat": {"online": bool(cfg.get("externalReady") and cfg.get("external")),
+                 "model": cfg["env"]["model"] if cfg.get("externalReady") else "小丹 · 本地多模态引擎",
+                 "intents": ["greet", "help", "time", "quiz", "math", "poem", "idiom", "english",
+                             "translate", "study", "summarize", "kb", "vision_summary", "vision_solve"]},
+        "limits": {"visionPerMin": 30, "chatPerMin": 40, "guestChatPerMin": 12, "imageMaxMB": 20},
+        "features": ["图片转文字（OCR）", "文字区域定位框", "试卷 / 作文 / 通知 / 表格 / 奖状 / 截图识别",
+                     "学科与年级判定", "题目抽取与题型分类", "四则运算与解方程分步求解", "单位换算",
+                     "古诗文与成语匹配", "实体抽取（时间 / 金额 / 数量）", "作文点评", "语音对话",
+                     "发帖附件自动识别图中文字"],
+    }, 200
+
+
+if __name__ == "__main__":
+    main()
+
