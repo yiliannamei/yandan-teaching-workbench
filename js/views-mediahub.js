@@ -869,6 +869,9 @@
       +     badge('star') + '<span>' + (bk ? '已收藏' : '收藏') + '</span></button>'
       +   '<button class="btn sm ghost" data-act="mh-share" data-id="' + esc(it.id) + '">' + badge('cloud') + '复制链接</button>'
       +   '<a class="btn sm ghost" href="' + esc(it.url) + '" target="_blank" rel="noopener">' + badge('video') + '新窗口打开</a>'
+      +   (isServer() && ((Net.isAdmin && Net.isAdmin()) || Net.isForumAdmin)
+            ? '<button class="btn sm danger" data-act="mh-del" data-id="' + esc(it.id) + '" title="管理员：物理删除条目及文件，不可恢复">' + (window.icon ? window.icon('trash') : '删除') + '删除</button>'
+            : '')
       + '</div>';
   }
   function refreshInfo(it){
@@ -1331,6 +1334,32 @@
   };
   Actions['mh-share'] = function(ds){
     copyText(buildShareUrl(ds.id), '直达链接已复制，发给同事即可打开这条影音');
+  };
+  /* 管理员硬删除影音条目：KV 记录 + 物理文件 + 附件台账，不可恢复 */
+  Actions['mh-del'] = function(ds){
+    if(!isServer() || !((Net.isAdmin && Net.isAdmin()) || Net.isForumAdmin)){
+      if(window.toast) toast('只有管理员可以删除影音条目');
+      return;
+    }
+    var it = find(ds.id); if(!it) return;
+    var tip = '确定删除「' + (it.title || '未命名') + '」吗？\n\n'
+      + '· 条目、评论与对应文件将一并物理删除\n'
+      + '· 不可恢复（操作会记入审计日志）\n\n确定继续？';
+    if(!window.confirm(tip)) return;
+    Net.req('admin/purge', { method: 'POST', body: { ns: NS, k: 'item_' + it.id,
+      reason: '管理员删除影音：' + (it.title || it.id) } }).then(function(r){
+      if(!r || !r.ok){ if(window.toast) toast('删除失败：' + ((r && r.error) || '网络错误')); return; }
+      var idx = -1;
+      for(var i = 0; i < MH.items.length; i++) if(MH.items[i].id === it.id){ idx = i; break; }
+      if(idx > -1) MH.items.splice(idx, 1);
+      try{ delete MH.comments[it.id]; delete MH.reactions[it.id]; }catch(e){}
+      cleanupVideo();
+      MH.playing = null;
+      closeModal();
+      updateList();
+      if(window.toast) toast('已删除：' + (it.title || it.id)
+        + (r.files ? '（同时清理 ' + r.files + ' 个文件）' : ''));
+    });
   };
   /* 点赞：支持取消；只更新信息区与列表，不重开弹窗（避免播放中的视频被重新加载） */
   Actions['mh-like'] = function(ds){
