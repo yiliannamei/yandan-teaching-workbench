@@ -326,3 +326,7 @@
 [data-theme="dark"] .xd-orb{box-shadow:0 0 0 10px rgba(143,227,240,.06),0 24px 60px -18px rgba(0,0,0,.85),inset 0 -10px 30px rgba(0,0,0,.35)}
 [data-theme="dark"] .xd-stage{background:#0b0b0d}
 [data-theme="dark"] .cm-ocr-box textarea{background:var(--paper)}
+
+/* 发帖 / 详情弹窗标题：图标 + 标题不折行（窄弹窗里「发起新话题」曾被挤成三行） */
+.modal-head h3{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:520px){.modal-head h3{white-space:normal}}
