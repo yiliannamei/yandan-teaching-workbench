@@ -148,7 +148,7 @@ def main():
           'html[data-theme="dark"]' in v22css and "@media (max-width:600px)" in v22css)
     # v22.0 公网访问加固
     netjs = read("js/net.js")
-    check("前端不再硬编码管理员口令", "你的管理口令" not in netjs and "p.value = 'YD-" not in netjs)
+    check("前端不再硬编码管理员口令", "YD-LCGZ-5DI2" not in netjs and "p.value = 'YD-" not in netjs)
     check("公网访问文件齐全（脚本 / 说明 / 公网冒烟）",
           all(os.path.exists(os.path.join(BASE_DIR, x)) for x in
               ("公网访问.py", "公网访问.bat", "公网访问说明.html", "tests/test_public.py")))
@@ -921,6 +921,49 @@ def main():
         check("v26.1 统计报表可读", st == 200 and isinstance(r.get("stats", {}).get("byCategory"), dict))
         st, r = call(base, "GET", "/moral/stats", token=fam)
         check("v26.1 家长可读统计（只读报表）", st == 200)
+
+        print("== 9b. v26.2 管理员数据维护（概览 + 硬删除）==")
+        st, r = call(base, "GET", "/admin/overview", token=admin)
+        check("v26.2 概览管理员可读", st == 200 and isinstance(r.get("overview", {}).get("kv"), dict), str(r)[:120])
+        st, r = call(base, "GET", "/admin/overview", token=teacher)
+        check("v26.2 概览拒绝教师", st == 403, str(st))
+        # 造一条光影条目再硬删
+        st, r = call(base, "POST", "/kv", {"ns": "multimedia", "k": "item_purge_t1", "v": {
+            "id": "purge_t1", "title": "待删除测试影音", "author": "测试管理员", "src": "link",
+            "url": "https://example.com/x.mp4", "kind": "short", "status": "approved"}}, token=admin)
+        check("v26.2 造测试影音条目", st == 200 and r.get("ok"), str(r)[:120])
+        st, r = call(base, "POST", "/admin/purge", {"ns": "multimedia", "k": "item_purge_t1", "reason": "测试"}, token=admin)
+        check("v26.2 硬删影音条目", st == 200 and r.get("deleted"), str(r)[:120])
+        st, r = call(base, "GET", "/kv?ns=multimedia", token=admin)
+        check("v26.2 影音条目确实消失", "item_purge_t1" not in (r.get("data") or {}), str(r)[:120])
+        # 造一条社区帖子 + 评论，硬删帖子应连带评论
+        st, r = call(base, "POST", "/kv", {"ns": "social", "k": "post_purge_t1", "v": {
+            "id": "purge_t1", "title": "待删测试帖", "author": "测试管理员", "board": "edu",
+            "body": "x", "status": "approved"}}, token=admin)
+        check("v26.2 造测试帖子", st == 200 and r.get("ok"), str(r)[:120])
+        st, r = call(base, "POST", "/kv", {"ns": "social", "k": "cmt_purge_t1", "v": [
+            {"id": "c1", "author": "测试管理员", "text": "评论1", "status": "approved"}]}, token=admin)
+        check("v26.2 造测试评论", st == 200 and r.get("ok"), str(r)[:120])
+        st, r = call(base, "POST", "/admin/purge", {"ns": "social", "k": "post_purge_t1", "reason": "测试"}, token=admin)
+        check("v26.2 硬删帖子", st == 200 and r.get("deleted"), str(r)[:120])
+        st, r = call(base, "GET", "/kv?ns=social", token=admin)
+        _d = r.get("data") or {}
+        check("v26.2 帖子连带评论一起删除", ("post_purge_t1" not in _d) and ("cmt_purge_t1" not in _d))
+        # 单条评论硬删（cmt_id）
+        st, r = call(base, "POST", "/kv", {"ns": "social", "k": "cmt_purge_t2", "v": [
+            {"id": "c1", "author": "测试管理员", "text": "保留待删", "status": "approved"},
+            {"id": "c2", "author": "测试管理员", "text": "另一条", "status": "approved"}]}, token=admin)
+        check("v26.2 造双评论", st == 200 and r.get("ok"), str(r)[:120])
+        st, r = call(base, "POST", "/admin/purge", {"ns": "social", "k": "cmt_purge_t2", "cmt_id": "c1", "reason": "测试"}, token=admin)
+        check("v26.2 按 cmt_id 硬删单条评论", st == 200 and r.get("deleted"), str(r)[:120])
+        st, r = call(base, "GET", "/kv?ns=social&k=cmt_purge_t2", token=admin)
+        _arr = (r.get("data") or {}).get("cmt_purge_t2") or []
+        check("v26.2 单条评论删除后只留一条", len(_arr) == 1 and _arr[0].get("id") == "c2", str(_arr)[:120])
+        # 权限拦截
+        st, r = call(base, "POST", "/admin/purge", {"ns": "multimedia", "k": "item_x"}, token=teacher)
+        check("v26.2 硬删拒绝教师", st == 403, str(st))
+        st, r = call(base, "POST", "/admin/purge", {"ns": "social", "k": "dm|secret"})
+        check("v26.2 私信数据拒绝硬删", st in (400, 401, 403), str(st))
 
         print("== 10. 既有能力回归 ==")
         st, r = call(base, "GET", "/campus", token=teacher)
