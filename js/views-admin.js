@@ -187,7 +187,7 @@ function adminRole(){
 }
 
 /* v6.1 服务器磁盘与维护：真实字节，不估算；只有管理员能看 */
-const MS = { s: null, b: null, loading: false };
+const MS = { s: null, b: null, loading: false, ov: null, browseNs: '', browseData: null };
 
 function _mbTxt(n){
   n = Number(n) || 0;
@@ -201,9 +201,10 @@ async function maintLoad(){
   if(MS.loading) return;
   MS.loading = true;
   try{
-    const [a, b] = await Promise.all([Net.req('admin/storage'), Net.req('admin/backups')]);
+    const [a, b, o] = await Promise.all([Net.req('admin/storage'), Net.req('admin/backups'), Net.req('admin/overview')]);
     if(a.ok) MS.s = a.storage;
     if(b.ok) MS.b = b.backups;
+    if(o.ok) MS.ov = o.overview;
   }catch(e){}
   MS.loading = false;
   App.render();
@@ -265,6 +266,76 @@ Actions['mt-op'] = async ds => {
   maintLoad();
 };
 
+/* 数据维护：浏览某命名空间条目 */
+Actions['hd-browse'] = async ds => {
+  if(MS.browseNs === ds.ns && MS.browseData){ MS.browseData = null; App.render(); return; }
+  MS.browseNs = ds.ns; MS.browseData = null; App.render();
+  const d = await Net.req('kv?ns=' + encodeURIComponent(ds.ns));
+  if(!d.ok){ toast(d.error || '读取失败'); return; }
+  const data = d.data || {};
+  MS.browseData = Object.keys(data).map(k => {
+    const v = data[k];
+    const isArr = Array.isArray(v);
+    const o = isArr ? (v[0] || {}) : ((v && typeof v === 'object') ? v : {});
+    return { k, title: isArr ? (o.text || ('评论 ' + v.length + ' 条')) : o.title,
+      name: o.name, text: o.text, author: o.author, at: o.at, deleted: o.deleted };
+  }).sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  App.render();
+};
+
+/* 数据维护：硬删除一条（不可恢复） */
+Actions['hd-purge'] = async ds => {
+  const label = (NS_CN[ds.ns] || ds.ns);
+  if(!confirmDo(`彻底删除「${label}」中的这条数据？\n\n物理移除，不可恢复（会记入审计日志）。\n建议先点「立即备份」。\n\n确定继续？`)) return;
+  const d = await Net.req('admin/purge', { method: 'POST', body: { ns: ds.ns, k: ds.k, reason: '维护面板硬删除' } });
+  if(!d.ok) return toast(d.error || '删除失败');
+  toast('已彻底删除' + (d.files ? '（清理 ' + d.files + ' 个文件）' : ''));
+  MS.browseData = null; MS.ov = null;
+  App.render();
+  setTimeout(() => maintLoad(), 100);
+};
+
+/* ---------- 管理员数据维护：概览 + 硬删除浏览器 ---------- */
+const NS_CN = { social: '社区话题/评论', multimedia: '光影影音', family: '家校数据',
+  workbuddy: '教师工作台', campus: '校园数据', office: '协同办公', motion: '动效',
+  board: '版块配置', v22: 'v22 数据', v23: '协作文档', v23p: '协作心跳' };
+
+function adminHardDeleteCard(){
+  if(!(window.Net && Net.mode === 'server' && Net.isAdmin())) return '';
+  const ov = MS.ov;
+  const kv = (ov && ov.kv) || {};
+  const tbl = (ov && ov.tables) || {};
+  const nsKeys = Object.keys(kv).sort((a, b) => kv[b] - kv[a]);
+  const browse = MS.browseNs;
+  const rows = (MS.browseData && Array.isArray(MS.browseData)) ? MS.browseData : null;
+  const rowsHtml = rows === null ? '' : (rows.length ? rows.map(r => {
+    const kind = r.k.indexOf('cmt_') === 0 ? '评论集合' : (r.k.indexOf('post_') === 0 ? '话题' : (r.k.indexOf('item_') === 0 ? '影音' : '条目'));
+    const label = (r.title || r.name || r.text || r.k || '').toString().slice(0, 40);
+    const extra = [kind, r.author, r.at ? String(r.at).slice(0, 10) : '', r.deleted ? '已删' : ''].filter(Boolean).join(' · ');
+    return `<div class="cm-modq-item"><div class="cm-modq-h"><b>${esc(label || '（空）')}</b><i>${esc(extra)}</i></div>
+      <div class="cm-modq-meta" style="color:var(--muted);font-size:11px">${esc(r.k)}</div>
+      <div class="cm-modq-ops"><button class="btn xs danger" data-act="hd-purge" data-ns="${esc(browse)}" data-k="${esc(r.k)}">彻底删除</button></div></div>`;
+  }).join('') : '<div class="empty">此命名空间暂无条目</div>');
+  return `<div class="card" style="margin-top:14px">
+    <div class="card-h"><div class="card-t">数据概览与硬删除 <small>超级管理员专用 · 不可恢复</small></div>
+      <button class="btn xs ghost" data-act="mt-refresh">刷新</button></div>
+    <div style="font-size:13px;line-height:1.8">
+      ${ov ? `<p><b>KV 数据：</b>${nsKeys.map(k => `${esc(NS_CN[k] || k)} ${kv[k]}`).join(' · ') || '无'}</p>
+      <p style="color:var(--muted)"><b>数据表：</b>帖子 ${tbl.posts ?? '-'} · 回帖 ${tbl.replies ?? '-'} · 用户 ${tbl.users ?? '-'} · 附件 ${tbl.attachments ?? '-'} · 审计 ${tbl.audit ?? '-'} · 共享文件 ${ov.files ?? '-'}</p>`
+      : '<p class="ex-lock">正在读取数据概览…</p>'}
+      <p style="color:var(--muted);font-size:12px">软删除（回收站）可恢复；硬删除会物理移除数据并写入审计日志，操作前请确认已备份。</p>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+      ${nsKeys.map(k => `<button class="btn xs ${browse === k ? 'primary' : 'ghost'}" data-act="hd-browse" data-ns="${esc(k)}">${esc(NS_CN[k] || k)}（${kv[k]}）</button>`).join('')}
+    </div>
+    ${browse ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line,#ddd)">
+      <div class="adm-sub">浏览「${esc(NS_CN[browse] || browse)}」条目 · 可逐条彻底删除</div>
+      <div class="note" style="font-size:12px;margin:6px 0">评论集合（key 以 cmt_ 开头）会整组删除，普通条目只删自身；删除不可恢复。</div>
+      <div class="cm-modq" style="max-height:360px;overflow:auto">${rowsHtml}</div>
+    </div>` : ''}
+  </div>`;
+}
+
 /* ---------- 维护 ---------- */
 function adminMaint(){
   const s = Store.db.settings;
@@ -297,6 +368,8 @@ function adminMaint(){
       </div>
     </div>
   </div>
+
+  ${adminHardDeleteCard()}
 
   <div class="card" style="margin-top:14px">
     <div class="card-h"><div class="card-t">存储明细 <small>按表统计</small></div></div>
