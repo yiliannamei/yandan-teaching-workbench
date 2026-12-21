@@ -43,7 +43,21 @@ const ICONS = {
   cloud: '<path d="M7.4 18.5h9.4a3.6 3.6 0 0 0 .5-7.16A5.7 5.7 0 0 0 6.4 12.1a3.3 3.3 0 0 0 1 6.4z"/><path d="M12 10.6v5.2M9.7 13.4l2.3-2.4 2.3 2.4"/>',
   eye:   '<path d="M2.5 12s3.6-6 9.5-6 9.5 6 9.5 6-3.6 6-9.5 6-9.5-6-9.5-6z"/><circle cx="12" cy="12" r="2.8"/>',
   shield:'<path d="M12 3.2 5 6v6.2c0 4.2 2.9 7.4 7 8.6 4.1-1.2 7-4.4 7-8.6V6z"/><path d="M9.2 12.1l2 2 3.6-3.9"/>',
-  palette:'<path d="M12 3.2a8.8 8.8 0 1 0 0 17.6c1.5 0 2.3-.9 2.3-1.9 0-.8-.3-1.3-.3-1.9 0-.9.7-1.6 1.8-1.6h1.6a3.4 3.4 0 0 0 3.4-3.4c0-5-3.9-8.8-8.8-8.8z"/><circle cx="7.7" cy="11.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="10.2" cy="7.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="14.6" cy="8" r="1.05" fill="currentColor" stroke="none"/><circle cx="17" cy="11.8" r="1.05" fill="currentColor" stroke="none"/>'
+  palette:'<path d="M12 3.2a8.8 8.8 0 1 0 0 17.6c1.5 0 2.3-.9 2.3-1.9 0-.8-.3-1.3-.3-1.9 0-.9.7-1.6 1.8-1.6h1.6a3.4 3.4 0 0 0 3.4-3.4c0-5-3.9-8.8-8.8-8.8z"/><circle cx="7.7" cy="11.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="10.2" cy="7.6" r="1.05" fill="currentColor" stroke="none"/><circle cx="14.6" cy="8" r="1.05" fill="currentColor" stroke="none"/><circle cx="17" cy="11.8" r="1.05" fill="currentColor" stroke="none"/>',
+  /* v25.0 多模态小丹图标 */
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="8.6" cy="9.4" r="1.6"/><path d="M4 17l4.6-4.4 3.4 3 3-2.6L20 17.5"/>',
+  mic:   '<rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M5.8 11.5a6.2 6.2 0 0 0 12.4 0M12 17.7V20.5M8.8 20.5h6.4"/>',
+  micOff:'<path d="M9 9v2a3 3 0 0 0 4.4 2.6M15 11.5V6.5a3 3 0 0 0-5.7-1.3"/><path d="M5.8 11.5a6.2 6.2 0 0 0 9.8 5M12 17.7V20.5M8.8 20.5h6.4M4 4l16 16"/>',
+  send:  '<path d="M4.2 11.6 19.6 5l-4.4 14.4-4.2-5.6z"/><path d="M11 13.8 19.6 5"/>',
+  copy:  '<rect x="8.5" y="8.5" width="11" height="11" rx="2.2"/><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>',
+  camera:'<path d="M4 8.5A2 2 0 0 1 6 6.5h2l1.3-1.8h5.4L16 6.5h2a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.6" r="3.3"/>',
+  volume:'<path d="M4 9.6h3.2L12 5.8v12.4l-4.8-3.8H4z"/><path d="M15.4 9a4.2 4.2 0 0 1 0 6M17.8 6.6a7.6 7.6 0 0 1 0 10.8"/>',
+  volumeOff:'<path d="M4 9.6h3.2L12 5.8v12.4l-4.8-3.8H4z"/><path d="M15.5 9.5l4.5 5M20 9.5l-4.5 5"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  upload:'<path d="M12 16V4.8M7.6 9 12 4.6 16.4 9"/><path d="M4.5 15.5v2.8a1.7 1.7 0 0 0 1.7 1.7h11.6a1.7 1.7 0 0 0 1.7-1.7v-2.8"/>',
+  spark: '<path d="M12 3.5l1.9 4.6 4.6 1.9-4.6 1.9L12 16.5l-1.9-4.6L5.5 10l4.6-1.9z"/><path d="M18.2 15.2l.8 1.9 1.9.8-1.9.8-.8 1.9-.8-1.9-1.9-.8 1.9-.8z"/>',
+  stop:  '<rect x="6.5" y="6.5" width="11" height="11" rx="2.2"/>',
+  scan:  '<path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M7.5 12h9M9 9.5h6M9 14.5h6"/>'
 };
 function icon(name, cls){
   return `<svg ${cls ? `class="${cls}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;

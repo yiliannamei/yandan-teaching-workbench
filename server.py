@@ -1301,8 +1301,9 @@ def h_posts(q, me=None):
         sql += " AND p.board=?"
         vals.append(board)
     for w in words:
-        sql += " AND (p.title LIKE ? OR p.body LIKE ? OR p.tags LIKE ? OR p.author LIKE ?)"
-        vals += ["%" + w + "%"] * 4
+        sql += (" AND (p.title LIKE ? OR p.body LIKE ? OR p.tags LIKE ? OR p.author LIKE ?"
+                " OR COALESCE(p.attach,'') LIKE ?)")
+        vals += ["%" + w + "%"] * 5
     if sort == "hot":
         sql += " ORDER BY p.pinned DESC, (p.views + lc * 5 + rc * 3) DESC, p.created_at DESC"
     elif sort == "reply":
@@ -1360,6 +1361,9 @@ def _attach_list(body):
             "type": str(a.get("type") or "")[:60],
             "key": str(a.get("key") or "")[:80],
             "url": _attach_url(a),
+            "ocrText": str(a.get("ocrText") or "")[:6000],
+            "ocrConf": int(a.get("ocrConf") or 0),
+            "ocrAt": str(a.get("ocrAt") or "")[:32],
         })
     return json.dumps(out, ensure_ascii=False)
 
@@ -4317,6 +4321,11 @@ def dispatch(method, path, q, body, me, token):
             return h_ai_qas(q, me)
         if p == "/ai/stats":
             return h_ai_stats(me)
+        # ---- v25.0 小丹 · 多模态（图片识别 / 对话 / 语音能力探测）----
+        if p == "/ai/capabilities":
+            return h_xd_capabilities(me)
+        if p == "/ai/vision/history":
+            return h_xd_vision_history(q, me)
         # ---- v19.0 AI 备课与讲评 + 五育评语 + 使用证据 ----
         if p == "/ai/teach/config":
             return h_ai_teach_config(me)
@@ -4440,6 +4449,12 @@ def dispatch(method, path, q, body, me, token):
         # ---- v18.0 AI 助教「小丹」----
         if p == "/ai/ask":
             return h_ai_ask(B, me)
+        if p == "/ai/vision/analyze":
+            return h_xd_vision(B, me)
+        if p == "/ai/chat":
+            return h_xd_chat(B, me)
+        if p == "/ai/chat/clear":
+            return h_xd_chat_clear(B, me)
         if p == "/ai/preview":
             return h_ai_preview(B, me)
         if p == "/ai/config":
@@ -5076,6 +5091,8 @@ class Handler(SimpleHTTPRequestHandler):
                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".svg": "image/svg+xml", ".ico": "image/x-icon",
                ".woff": "font/woff", ".woff2": "font/woff2",
+               ".traineddata": "application/octet-stream",
+               ".wasm": "application/wasm",
                ".webmanifest": "application/manifest+json; charset=utf-8"}
 
     def _deny(self, code, msg):
@@ -5281,7 +5298,7 @@ class Handler(SimpleHTTPRequestHandler):
         # 只允许：三个固定页 + js/ 目录下的 .js + 常见静态资源扩展名
         allowed = (p in self._OK_EXACT) or \
                   (p.startswith("/js/") and p.endswith(".js")) or \
-                  (ext in self._OK_EXT and p.startswith(("/assets/", "/img/", "/css/")))
+                  (ext in self._OK_EXT and p.startswith(("/assets/", "/img/", "/css/", "/js/vendor/")))
         if not allowed:
             return self._deny(404, "Not Found")
         fp = os.path.abspath(os.path.join(BASE, p.lstrip("/")))
@@ -5307,9 +5324,10 @@ class Handler(SimpleHTTPRequestHandler):
         if ext == ".html":
             # v13.0：页面级 CSP，限制脚本/样式/媒体/框架来源，禁止 object 与 base 注入
             self.send_header("Content-Security-Policy",
-                "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+                "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
                 "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; "
                 "media-src 'self' blob: https:; font-src 'self' data:; "
+                "worker-src 'self' blob:; "
                 "connect-src 'self' https://cdn.jsdelivr.net; frame-src 'self' https:; "
                 "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'")
         self.end_headers()
@@ -10501,6 +10519,1593 @@ def h_ai_classify(body, me):
         return {"ok": False, "error": "请先登录后使用 AI 分类"}, 401
     return _ai_classify(body.get("text"), body.get("candidates"))
 
+
+
+# ============================================================================
+# v25.0 小丹 · 多模态智能助教
+# ----------------------------------------------------------------------------
+# 能力：
+#   1) 图片智能识别：OCR 文本清洗纠错 → 版面分析（大题 / 题号 / 选项 / 填空）
+#      → 场景判定（试卷 / 作文 / 通知 / 表格 / 奖状 / 手抄报 / 截图 / 课文）
+#      → 学科 / 年级 / 题型判定 → 题目抽取 → 诗词成语匹配 → 数学求解
+#      → 实体抽取 → 智能摘要 / 关键词 / 追问建议 / 识别质量评估
+#   2) 多轮对话：意图路由（校内知识库 / 解题 / 诗词 / 成语 / 英语单词 / 摘要
+#      / 学习计划 / 出题 / 时间 / 帮助），带会话记忆；外部大模型可选增强
+#   3) 语音：浏览器端语音识别 + 语音合成（前端实现）；本模块提供能力探测
+# 零依赖：只用 Python 标准库；外部视觉 / 大模型仅在管理员开启且配置环境变量时调用
+# ============================================================================
+XD_VERSION = "25.0"
+
+import ast  # noqa: E402  （v25 数学算式求值：用 ast/自定义解析，不使用 eval）
+from fractions import Fraction  # noqa: E402
+
+# ---------------------------------------------------------------- 场景（图片类型）
+_XD_KIND_STRONG = {
+    "exam": ["选择题", "填空题", "判断题", "计算题", "解答题", "解方程", "应用题", "直接写出得数",
+             "脱式计算", "简便计算", "列竖式计算", "口算", "看图列式", "完形填空", "单项选择",
+             "阅读理解", "考试时间", "满分", "考号", "得分", "试卷", "单元测试", "期中", "期末",
+             "月考", "模拟", "一、", "二、", "三、", "四、", "五、", "六、"],
+    "essay": ["作文", "习作", "看图写话", "读后感", "不少于", "字左右", "题目：", "题目:", "写一写",
+              "请以", "为题", "字数", "要求：", "记一次", "我的"],
+    "notes": ["知识点", "重点", "难点", "公式", "定理", "定义", "概念", "笔记", "板书", "课堂小结",
+              "思维导图", "归纳", "总结"],
+    "notice": ["通知", "关于", "各位", "放假", "开学", "报到", "安排", "截止", "报名", "会议",
+               "活动", "提醒", "请于", "准时", "联系电话"],
+    "table": ["序号", "合计", "备注", "单价", "金额", "统计", "星期", "节次", "课程", "科目",
+              "项目", "数量", "日期"],
+    "cert": ["奖状", "证书", "荣誉", "一等奖", "二等奖", "三等奖", "特等奖", "授予", "颁发",
+             "表现突出", "被评为", "称号"],
+    "poster": ["手抄报", "海报", "主办", "承办", "欢迎", "主题", "参与", "对象", "流程", "议程"],
+    "chat": ["微信", "撤回", "语音", "[图片]", "发送", "群聊", "昨天", "上午", "下午", "收到",
+             "好的", "在吗", "消息", "朋友圈", "截图"],
+    "book": ["课文", "单元", "作者", "注释", "思考", "生字", "词语", "选文", "节选", "名著", "导读"],
+}
+_XD_KIND_WEAK = {
+    "exam": ["姓名", "班级", "学号", "成绩", "分数", "下列", "（ ）", "（  ）", "A.", "B.", "C.", "D.",
+             "共", "分）", "（分", "练习", "测试"],
+    "essay": ["我", "妈妈", "爸爸", "老师", "那天", "记得", "有一天", "忽然", "终于"],
+    "notes": ["一、", "二、", "三、", "（1）", "1."],
+    "notice": ["时间", "地点", "对象", "注意", "要求", "请", "各位家长", "各位同学"],
+    "table": ["姓名", "班级", "得分", "序号", "备注"],
+    "cert": ["同学", "同志", "老师"],
+    "poster": ["时间", "地点", "活动", "主题"],
+    "chat": ["我", "你", "吗", "了", "哈", "嗯"],
+    "book": ["第", "课", "练习", "思考"],
+    "other": [],
+}
+_XD_KIND_LABEL = {
+    "exam": "试卷 / 练习题", "essay": "作文 / 习作", "notes": "课堂笔记 / 知识点",
+    "notice": "通知 / 告示", "table": "表格 / 清单", "cert": "奖状 / 证书",
+    "poster": "手抄报 / 海报", "chat": "聊天 / 消息截图", "book": "课文 / 书页",
+    "other": "其他图片",
+}
+_XD_KIND_ICO = {
+    "exam": "check", "essay": "edit", "notes": "doc", "notice": "bell", "table": "chart",
+    "cert": "award", "poster": "star", "chat": "msg", "book": "doc", "other": "image",
+}
+
+# ---------------------------------------------------------------- 学科词库
+_XD_SUBJECTS = {
+    "数学": ["计算", "得数", "解方程", "方程", "应用题", "分数", "小数", "百分数", "面积", "周长",
+             "体积", "表面积", "乘法", "除法", "加法", "减法", "口算", "竖式", "脱式", "简便计算",
+             "三角形", "平行四边形", "梯形", "圆", "半径", "直径", "角度", "统计", "概率", "平均数",
+             "比例", "因数", "倍数", "质数", "合数", "厘米", "分米", "毫米", "千克", "克", "吨",
+             "平方", "立方", "算术", "运算", "约分", "通分", "小数", "整数", "余数", "商", "积"],
+    "语文": ["拼音", "汉字", "词语", "造句", "阅读", "作文", "古诗", "课文", "修辞", "比喻", "拟人",
+             "排比", "段落", "中心思想", "生字", "多音字", "近义词", "反义词", "成语", "标点",
+             "省略号", "引号", "题目", "作者", "课文内容", "默写", "背诵", "文言文", "习作"],
+    "英语": ["英语", "单词", "翻译", "English", "the", "is", "are", "am", "what", "how", "this",
+             "that", "you", "your", "my", "name", "hello", "hi", "good", "morning", "teacher",
+             "student", "school", "book", "pen", "apple", "banana", "cat", "dog", "like", "have",
+             "can", "do", "does", "not", "yes", "no", "please", "thank", "and", "or", "in", "on"],
+    "科学": ["实验", "观察", "植物", "动物", "磁铁", "电路", "声音", "光", "空气", "温度", "蒸发",
+             "溶解", "沉浮", "天气", "季节", "土壤", "岩石", "水循环", "种子", "根", "茎", "叶"],
+    "物理": ["力", "速度", "密度", "电压", "电流", "电阻", "压强", "浮力", "机械", "能量", "功率",
+             "杠杆", "滑轮", "惯性", "牛顿", "焦耳", "欧姆", "光的反射", "折射", "声速", "质量"],
+    "化学": ["化学", "元素", "分子", "原子", "方程式", "反应", "溶液", "酸碱", "氧化", "还原",
+             "化合价", "化学式", "催化剂", "燃烧", "金属", "盐", "沉淀", "气体", "离子"],
+    "生物": ["细胞", "基因", "光合作用", "呼吸作用", "遗传", "生态", "染色体", "显微镜", "组织",
+             "器官", "系统", "DNA", "蛋白质", "消化", "循环", "神经", "激素", "进化"],
+    "历史": ["朝代", "战争", "革命", "古代", "世纪", "历史", "秦朝", "汉朝", "唐朝", "宋朝",
+             "明朝", "清朝", "鸦片", "辛亥", "五四", "抗战", "新中国", "改革", "开放", "文明"],
+    "地理": ["地形", "气候", "河流", "山脉", "经纬", "半球", "大洲", "海洋", "板块", "季风",
+             "人口", "城市", "交通", "资源", "环境", "地图", "等高线", "平原", "高原", "盆地"],
+    "道德与法治": ["道德", "法治", "权利", "义务", "宪法", "责任", "规则", "法律", "社会",
+                   "公民", "尊重", "诚信", "友善", "集体", "国家", "安全", "自我保护"],
+    "信息科技": ["程序", "算法", "变量", "循环", "代码", "编程", "网络", "计算机", "数据",
+                 "输入", "输出", "条件", "函数", "Python", "Scratch", "二进制", "人工智能"],
+    "音乐": ["音符", "节奏", "旋律", "节拍", "歌曲", "唱", "乐器", "钢琴", "简谱", "五线谱", "拍号"],
+    "美术": ["色彩", "构图", "线条", "素描", "水彩", "国画", "剪纸", "手工", "透视", "三原色", "明暗"],
+    "体育": ["跑步", "跳远", "跳绳", "篮球", "足球", "排球", "广播操", "立定跳远", "仰卧起坐",
+             "体育", "运动", "热身", "心率", "肺活量"],
+    "劳动": ["劳动", "家务", "整理", "打扫", "做饭", "种植", "手工制作", "值日", "工具", "安全"],
+}
+
+# ---------------------------------------------------------------- 年级词
+_XD_GRADE_RE = re.compile(r"(小学|初中|高中)?\s*([一二三四五六七八九])\s*年级|初([一二三])|高([一二三])|([一二三四五六])年级")
+_XD_GRADE_CN = {"一": "一年级", "二": "二年级", "三": "三年级", "四": "四年级", "五": "五年级",
+                "六": "六年级", "七": "七年级", "八": "八年级", "九": "九年级",
+                "初1": "七年级", "初2": "八年级", "初3": "九年级",
+                "高1": "高一", "高2": "高二", "高3": "高三"}
+
+# ---------------------------------------------------------------- 单位换算表
+_XD_UNITS = {
+    "千米": ("长度", 1000.0), "公里": ("长度", 1000.0), "米": ("长度", 1.0), "分米": ("长度", 0.1),
+    "厘米": ("长度", 0.01), "毫米": ("长度", 0.001),
+    "吨": ("质量", 1000.0), "千克": ("质量", 1.0), "公斤": ("质量", 1.0), "克": ("质量", 0.001),
+    "小时": ("时间", 60.0), "时": ("时间", 60.0), "分钟": ("时间", 1.0), "分": ("时间", 1.0),
+    "秒": ("时间", 1.0 / 60.0),
+    "元": ("人民币", 1.0), "角": ("人民币", 0.1), "分钱": ("人民币", 0.01),
+    "升": ("容积", 1.0), "毫升": ("容积", 0.001),
+    "平方千米": ("面积", 1000000.0), "公顷": ("面积", 10000.0), "平方米": ("面积", 1.0),
+    "平方分米": ("面积", 0.01), "平方厘米": ("面积", 0.0001),
+}
+
+# ---------------------------------------------------------------- 小工具
+def _xd_fmt(v):
+    """分数 / 小数友好输出：整数直接输出，有限小数保留 4 位，无限小数用分数。"""
+    try:
+        if isinstance(v, Fraction):
+            if v.denominator == 1:
+                return str(v.numerator)
+            # 能否化成有限小数
+            d = v.denominator
+            for p in (2, 5):
+                while d % p == 0:
+                    d //= p
+            if d == 1:
+                s = ("%.4f" % float(v)).rstrip("0").rstrip(".")
+                return s
+            return "%d/%d" % (v.numerator, v.denominator)
+        f = float(v)
+        if abs(f - round(f)) < 1e-9:
+            return str(int(round(f)))
+        return ("%.4f" % f).rstrip("0").rstrip(".")
+    except Exception:
+        return str(v)
+
+
+def _xd_clean(text):
+    """OCR 文本清洗与纠错：全角转半角、去零宽字符、合并汉字间多余空格、修正常见误识别。"""
+    raw = str(text or "")
+    fixes = []
+
+    def _fix(m):
+        fixes.append({"from": m.group(0), "to": m.group(1), "why": "全角字符转半角"})
+        return m.group(1)
+
+    # 全角字母数字 → 半角（保留中文标点，便于阅读）
+    out = re.sub(r"[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]", _fix, raw)
+    out = out.replace("\r\n", "\n").replace("\r", "\n").replace("\u3000", " ")
+    out = re.sub(r"[\u200b-\u200d\ufeff]", "", out)
+    # 汉字之间被 OCR 拆出的单空格合并
+    prev = None
+    for _ in range(3):
+        prev = out
+        out = re.sub(r"([\u4e00-\u9fff])[ \t]+([\u4e00-\u9fff])", r"\1\2", out)
+        if out == prev:
+            break
+    # 常见误识别：数字间的 O/o → 0，l/I → 1
+    def _o2z(m):
+        fixes.append({"from": m.group(0), "to": m.group(1) + "0" + m.group(2), "why": "字母 O 误识别为数字 0"})
+        return m.group(1) + "0" + m.group(2)
+    out = re.sub(r"(\d)[Oo](\d)", _o2z, out)
+    out = re.sub(r"(\d)[Oo](\s*[=＝+\-×÷])", lambda m: (fixes.append({"from": m.group(0), "to": m.group(1) + "0" + m.group(2), "why": "字母 O 误识别为数字 0"}) or (m.group(1) + "0" + m.group(2))), out)
+    # 数字之间的 x / X 统一为 ×
+    def _x2m(m):
+        fixes.append({"from": m.group(0), "to": m.group(1) + "×" + m.group(2), "why": "乘号 x 统一为 ×"})
+        return m.group(1) + "×" + m.group(2)
+    out = re.sub(r"(\d)\s*[xX]\s*(\d)", _x2m, out)
+    # 数字之间的 * 统一为 ×；/ 保留（可能是分数）
+    out = re.sub(r"(\d)\s*\*\s*(\d)", r"\1×\2", out)
+    # 逐行清理
+    lines = []
+    for ln in out.split("\n"):
+        s = ln.strip()
+        s = re.sub(r"[ \t]{2,}", "  ", s)
+        if not s:
+            continue
+        # 丢弃纯噪声行（只有标点或单个符号）
+        if len(s) == 1 and not re.match(r"[\u4e00-\u9fff0-9A-Za-z]", s):
+            continue
+        lines.append(s)
+    clean = "\n".join(lines)
+    cjk = len(re.findall(r"[\u4e00-\u9fff]", clean))
+    digits = len(re.findall(r"\d", clean))
+    latin = len(re.findall(r"[A-Za-z]", clean))
+    return {
+        "raw": raw.strip()[:8000], "clean": clean[:8000],
+        "chars": len(clean), "lines": len(lines), "cjk": cjk, "digits": digits, "latin": latin,
+        "fixes": fixes[:12],
+    }
+
+
+def _xd_kind(clean, image=None):
+    low = clean.lower()
+    scores = {}
+    for k, kws in _XD_KIND_STRONG.items():
+        s = 0
+        for kw in kws:
+            if kw in clean or kw.lower() in low:
+                s += 3 if len(kw) >= 3 else 2
+        scores[k] = scores.get(k, 0) + s
+    for k, kws in _XD_KIND_WEAK.items():
+        s = 0
+        for kw in kws:
+            if kw in clean:
+                s += 1
+        scores[k] = scores.get(k, 0) + s
+    hint = (image or {}).get("hint") or ""
+    if hint == "doc":
+        scores["exam"] = scores.get("exam", 0) + 2
+        scores["notes"] = scores.get("notes", 0) + 1
+        scores["table"] = scores.get("table", 0) + 1
+    elif hint == "screenshot":
+        scores["chat"] = scores.get("chat", 0) + 4
+    elif hint == "colorful":
+        scores["poster"] = scores.get("poster", 0) + 2
+    elif hint == "photo":
+        scores["other"] = scores.get("other", 0) + 2
+    # 选项 A. B. C. D. 是试卷强特征
+    if len(re.findall(r"(?:^|\s)[A-D][.．、]", clean)) >= 2:
+        scores["exam"] = scores.get("exam", 0) + 5
+    # 题号 + 算式
+    if re.search(r"^\s*\d{1,2}\s*[.．、]\s*.+[=＝]", clean, re.M):
+        scores["exam"] = scores.get("exam", 0) + 3
+    order = sorted(scores.items(), key=lambda x: -x[1])
+    top_k, top_v = order[0] if order else ("other", 0)
+    if top_v <= 1:
+        top_k = "other"
+        top_v = 1
+    total = sum(max(1, v) for _, v in order[:3]) if order else 1
+    conf = round(min(0.95, top_v / float(max(top_v + 3, total))), 2)
+    cues = []
+    for k, v in order[:3]:
+        if v > 0 and k != "other":
+            cues.append("%s（%d 分）" % (_XD_KIND_LABEL.get(k, k), v))
+    return {"kind": top_k, "label": _XD_KIND_LABEL.get(top_k, "其他图片"),
+            "ico": _XD_KIND_ICO.get(top_k, "image"), "confidence": conf, "cues": cues,
+            "scores": [{"kind": k, "label": _XD_KIND_LABEL.get(k, k), "score": v} for k, v in order[:4]]}
+
+
+def _xd_subject(clean, ocr, kind=""):
+    scores = {}
+    low = clean.lower()
+    for sub, kws in _XD_SUBJECTS.items():
+        s = 0
+        for kw in kws:
+            if len(kw) == 1:
+                if kw in clean:
+                    s += 1
+            elif kw.lower() in low:
+                s += 3 if len(kw) >= 2 else 1
+        if s:
+            scores[sub] = s
+    # 英文占比高 → 英语
+    tot = max(1, (ocr.get("cjk") or 0) + (ocr.get("latin") or 0))
+    latin_ratio = (ocr.get("latin") or 0) / float(tot)
+    if latin_ratio > 0.45 and (ocr.get("latin") or 0) >= 12:
+        scores["英语"] = scores.get("英语", 0) + 8
+    # 算式特征 → 数学
+    if re.search(r"\d+\s*[+\-×÷]\s*\d+\s*[=＝]", clean) or re.search(r"解方程|\d*[a-zA-Z]\s*[+\-]\s*\d+\s*=", clean):
+        scores["数学"] = scores.get("数学", 0) + 5
+    order = sorted(scores.items(), key=lambda x: -x[1])
+    if (not order or order[0][1] < 4) and (kind == "essay" or re.search(r"作文|习作|读后感|看图写话|字左右|为题|不少于", clean)):
+        return {"key": "语文", "label": "语文", "confidence": 0.66,
+                "scores": [{"subject": "语文", "score": 6}]}
+    if not order or order[0][1] < 4:
+        return {"key": "", "label": "未判定", "confidence": 0.0,
+                "scores": [{"subject": k, "score": v} for k, v in order[:4]]}
+    top_k, top_v = order[0]
+    conf = round(min(0.96, top_v / float(top_v + 6)), 2)
+    return {"key": top_k, "label": top_k, "confidence": conf,
+            "scores": [{"subject": k, "score": v} for k, v in order[:4]]}
+
+
+def _xd_grade(clean):
+    m = _XD_GRADE_RE.search(clean)
+    if not m:
+        return {"label": "", "confidence": 0.0}
+    g = m.group(0).strip()
+    if m.group(2):
+        g = m.group(2) + "年级"
+    elif m.group(3):
+        g = "初" + m.group(3)
+    elif m.group(4):
+        g = "高" + m.group(4)
+    elif m.group(5):
+        g = m.group(5) + "年级"
+    label = _XD_GRADE_CN.get(g.replace(" ", ""), g)
+    return {"label": label, "confidence": 0.9}
+
+
+def _xd_qtype(q):
+    s = q.get("text") or ""
+    if re.search(r"(?:^|\s)[A-D][.．、]", s) or "选项" in s:
+        return "选择题"
+    if re.search(r"判断|对错|√|×\s*$|（\s*）\s*$", s) and len(s) < 40:
+        return "判断题"
+    if re.search(r"解方程|方程", s) or re.search(r"\d*[a-zA-Z]\s*[+\-]\s*\d+\s*=", s):
+        return "解方程"
+    if re.search(r"_{2,}|（\s*）|\(\s*\)", s) or "填空" in s:
+        return "填空题"
+    if re.search(r"[=＝]\s*$", s) or re.search(r"\d+\s*[+\-×÷]\s*\d+", s):
+        return "计算题"
+    if re.search(r"多少|几|一共|还剩|平均|如果|需要|多少元|多少米|多少千克|求", s):
+        return "应用题"
+    if re.search(r"作文|习作|不少于|字左右|写一写|请以", s):
+        return "作文题"
+    if re.search(r"阅读|短文|回答|根据.*回答", s):
+        return "阅读理解"
+    return "简答题"
+
+
+def _xd_layout(clean):
+    lines = [x.strip() for x in clean.split("\n") if x.strip()]
+    sections, questions = [], []
+    cur_sec, cur_q = "", None
+    for ln in lines:
+        ms = re.match(r"^([一二三四五六七八九十]+)\s*[、.．]\s*(.*)$", ln)
+        if ms:
+            cur_sec = ms.group(1) + "、" + (ms.group(2) or "")
+            sections.append({"title": cur_sec.strip(), "kind": _xd_qtype({"text": ms.group(2) or ""})})
+            continue
+        mq = re.match(r"^(\d{1,2})\s*[.．、]\s*(.+)$", ln)
+        if mq and len(mq.group(2)) >= 2 and not re.match(r"^\d+\s*[+\-×÷*/]\s*\d+\s*$", ln):
+            cur_q = {"no": mq.group(1), "section": cur_sec, "text": mq.group(2).strip()}
+            questions.append(cur_q)
+            continue
+        mq2 = re.match(r"^[（(](\d{1,2})[）)]\s*(.+)$", ln)
+        if mq2:
+            cur_q = {"no": mq2.group(1), "section": cur_sec, "text": mq2.group(2).strip(), "sub": True}
+            questions.append(cur_q)
+            continue
+        if cur_q is not None and not re.match(r"^[A-DＡ-Ｄ][.．、]", ln):
+            cur_q["text"] += " " + ln
+    for q in questions:
+        q["type"] = _xd_qtype(q)
+        q["text"] = re.sub(r"\s+", " ", q["text"]).strip()[:300]
+    opts = len(re.findall(r"(?:^|\s)[A-D][.．、]", clean))
+    blanks = len(re.findall(r"_{2,}|（\s*）|\(\s*\)", clean))
+    table_rows = sum(1 for ln in lines if re.search(r"\S\s{2,}\S\s{2,}\S", ln) or ln.count("|") >= 2)
+    table_rows_data = []
+    for ln in lines:
+        cells = [c.strip() for c in re.split(r"\s{2,}|\t|\|", ln) if c.strip()]
+        if len(cells) >= 2:
+            table_rows_data.append(cells[:8])
+    return {
+        "tableRows": table_rows_data[:20],
+        "lines": len(lines), "sections": sections[:10], "questions": questions[:30],
+        "qCount": len(questions), "optionCount": opts, "blankCount": blanks,
+        "hasOptions": opts >= 2, "hasBlanks": blanks >= 1, "hasTable": table_rows >= 2,
+        "hasSignLine": bool(re.search(r"姓名|班级|学号|得分|签名|日期", clean)),
+        "paraCount": len([x for x in lines if len(x) >= 12]),
+    }
+
+
+# ---------------------------------------------------------------- 数学求解
+class _XdExpr(object):
+    """四则运算安全求值 + 逐步过程。只接受数字、+ - × ÷ ( )，不使用 eval。"""
+    _NUM = re.compile(r"\d+(?:\.\d+)?")
+
+    def __init__(self, s):
+        s = (str(s or "").replace("×", "*").replace("÷", "/").replace("x", "*").replace("X", "*")
+             .replace("（", "(").replace("）", ")").replace(" ", "").replace("＝", "="))
+        self.s = s
+        self.toks = re.findall(r"\d+(?:\.\d+)?|[+\-*/()]", s)
+        self.i = 0
+        self.steps = []
+
+    def parse(self):
+        if not self.toks:
+            raise ValueError("空算式")
+        v = self._expr()
+        if self.i != len(self.toks):
+            raise ValueError("表达式不完整")
+        return v
+
+    def _expr(self):
+        v = self._term()
+        while self.i < len(self.toks) and self.toks[self.i] in "+-":
+            op = self.toks[self.i]
+            self.i += 1
+            r = self._term()
+            nv = v + r if op == "+" else v - r
+            self.steps.append("%s %s %s = %s" % (_xd_fmt(v), op, _xd_fmt(r), _xd_fmt(nv)))
+            v = nv
+        return v
+
+    def _term(self):
+        v = self._factor()
+        while self.i < len(self.toks) and self.toks[self.i] in "*/":
+            op = self.toks[self.i]
+            self.i += 1
+            r = self._factor()
+            if op == "/" and r == 0:
+                raise ZeroDivisionError("除数不能为 0")
+            nv = v * r if op == "*" else v / r
+            self.steps.append("%s %s %s = %s" % (_xd_fmt(v), "×" if op == "*" else "÷", _xd_fmt(r), _xd_fmt(nv)))
+            v = nv
+        return v
+
+    def _factor(self):
+        t = self.toks[self.i] if self.i < len(self.toks) else ""
+        if t == "(":
+            self.i += 1
+            v = self._expr()
+            if self.i >= len(self.toks) or self.toks[self.i] != ")":
+                raise ValueError("括号不匹配")
+            self.i += 1
+            return v
+        if t == "-":
+            self.i += 1
+            return -self._factor()
+        if not t or not t[0].isdigit():
+            raise ValueError("无法识别的算式")
+        self.i += 1
+        return Fraction(t)
+
+
+def _xd_solve_arith(expr):
+    try:
+        p = _XdExpr(expr)
+        v = p.parse()
+        return {"ok": True, "expr": expr, "result": _xd_fmt(v), "value": _xd_fmt(v),
+                "steps": p.steps[-8:], "approx": (("%.4f" % float(v)).rstrip("0").rstrip(".")
+                                                   if isinstance(v, Fraction) and v.denominator != 1 else "")}
+    except Exception as e:
+        return {"ok": False, "expr": expr, "error": str(e)[:40]}
+
+
+def _xd_solve_linear(text):
+    """一元一次方程：a x ± b = c / a x = c / x ± b = c / a ± b x = c。"""
+    out = []
+    pats = [
+        (re.compile(r"(\d*)\s*([a-zA-Z])\s*([+\-])\s*(\d+)\s*=\s*(\d+)"), "lhs"),
+        (re.compile(r"(\d+)\s*([+\-])\s*(\d*)\s*([a-zA-Z])\s*=\s*(\d+)"), "rhs"),
+        (re.compile(r"(\d*)\s*([a-zA-Z])\s*=\s*(\d+)"), "plain"),
+        (re.compile(r"([a-zA-Z])\s*([+\-])\s*(\d+)\s*=\s*(\d+)"), "varfirst"),
+    ]
+    seen = set()
+    spans = []
+    for pat, kind in pats:
+        for m in pat.finditer(text):
+            if any(not (m.end() <= a or m.start() >= b) for a, b in spans):
+                continue  # 与前一条规则匹配的区间重叠（如 3x+5=20 里的 x+5=20），跳过
+            g = m.groups()
+            try:
+                if kind == "lhs":
+                    a = int(g[0] or 1); var = g[1]; op = g[2]; b = int(g[3]); c = int(g[4])
+                    rhs = c - b if op == "+" else c + b
+                    steps = [
+                        "把常数项移到右边：%s%s = %d %s %d = %d" % (("" if a == 1 else str(a)), var, c, "−" if op == "+" else "+", b, rhs),
+                        "两边同时除以 %d：%s = %d ÷ %d = %s" % (a, var, rhs, a, _xd_fmt(Fraction(rhs, a))),
+                    ]
+                    val = Fraction(rhs, a)
+                    check = a * val + (b if op == "+" else -b)
+                elif kind == "rhs":
+                    a = int(g[0]); op = g[1]; b = int(g[2] or 1); var = g[3]; c = int(g[4])
+                    rhs = c - a if op == "+" else a - c
+                    steps = [
+                        "把常数项移到右边：%d%s = %d %s %d = %d" % (b, var, c, "−" if op == "+" else "+", a, rhs),
+                        "两边同时除以 %d：%s = %d ÷ %d = %s" % (b, var, rhs, b, _xd_fmt(Fraction(rhs, b))),
+                    ]
+                    val = Fraction(rhs, b)
+                    check = a + (b * val if op == "+" else -b * val)
+                elif kind == "plain":
+                    a = int(g[0] or 1); var = g[1]; c = int(g[2])
+                    steps = ["两边同时除以 %d：%s = %d ÷ %d = %s" % (a, var, c, a, _xd_fmt(Fraction(c, a)))]
+                    val = Fraction(c, a)
+                    check = a * val
+                else:
+                    var = g[0]; op = g[1]; b = int(g[2]); c = int(g[3])
+                    rhs = c - b if op == "+" else c + b
+                    steps = ["把常数项移到右边：%s = %d %s %d = %d" % (var, c, "−" if op == "+" else "+", b, rhs)]
+                    val = Fraction(rhs)
+                    check = val + (b if op == "+" else -b)
+                key = (kind, m.group(0))
+                if key in seen:
+                    continue
+                seen.add(key)
+                spans.append((m.start(), m.end()))
+                res = "%s = %s" % (var, _xd_fmt(val))
+                steps.append("检验：把 %s 代回原方程，左右两边相等（%s）" % (res, _xd_fmt(check)))
+                out.append({"kind": "equation", "expr": m.group(0), "result": res, "steps": steps, "ok": True})
+            except Exception:
+                continue
+    return out
+
+
+def _xd_find_arith(clean):
+    out = []
+    for raw in clean.split("\n"):
+        ln = raw.strip()
+        if not ln:
+            continue
+        m = re.match(r"^(\d{1,2})\s*[.．、]\s*(.+)$", ln)
+        no, body = (m.group(1), m.group(2)) if m else ("", ln)
+        b = body.strip()
+        # 允许"计算 12×5+8 等于多少"这类口语化表达：只截取算式片段
+        b = re.sub(r"^(?:请|帮我|帮忙|麻烦)?(?:计算|算一算|算一下|算算|求|解|脱式计算|简便计算|口算)\s*[:：]?\s*", "", b)
+        b = re.sub(r"\s*(?:等于多少|是多少|等于几|得多少|结果是多少|的结果)?\s*[?？。]?\s*$", "", b)
+        b = re.sub(r"[=＝]\s*$", "", b).strip()
+        b = re.sub(r"[（(]\s*[）)]\s*$", "", b).strip()
+        if len(b) < 3 or len(b) > 60:
+            continue
+        if not re.match(r"^[\d\s\.\+\-\*\/×÷\(\)]+$", b):
+            continue
+        if not re.search(r"[\d\)）]\s*[+\-×÷*/]\s*[\d\(（]", b):
+            continue
+        # 排除日期 / 电话号码类（只有 - 且 4 位以上连写）
+        if re.match(r"^\d{4}\s*-\s*\d{1,2}\s*-\s*\d{1,2}$", b):
+            continue
+        out.append({"no": no, "expr": b})
+    return out
+
+
+def _xd_units(text):
+    out = []
+    pat = re.compile(r"(\d+(?:\.\d+)?)\s*([\u4e00-\u9fff]{1,4})\s*[=＝]\s*(?:[（(]\s*[）)])?\s*([\u4e00-\u9fff]{1,4})?")
+    for m in pat.finditer(text):
+        num = m.group(1)
+        u1 = m.group(2)
+        u2 = (m.group(3) or "").strip()
+        if u1 not in _XD_UNITS:
+            continue
+        fam1, f1 = _XD_UNITS[u1]
+        if u2 not in _XD_UNITS:
+            # 同行后面找目标单位
+            tail = text[m.end():m.end() + 12]
+            mt = re.search(r"([\u4e00-\u9fff]{1,4})", tail)
+            if not mt:
+                continue
+            u2 = mt.group(1)
+            if u2 not in _XD_UNITS:
+                continue
+        fam2, f2 = _XD_UNITS[u2]
+        if fam1 != fam2:
+            continue
+        val = Fraction(num) * Fraction(str(f1)) / Fraction(str(f2))
+        out.append({"kind": "unit", "expr": "%s%s = %s%s" % (num, u1, _xd_fmt(val), u2),
+                    "result": "%s %s" % (_xd_fmt(val), u2),
+                    "steps": ["1 %s = %s %s，所以 %s %s = %s × %s = %s %s" % (
+                        u1, _xd_fmt(Fraction(str(f1)) / Fraction(str(f2))), u2, num, u1,
+                        num, _xd_fmt(Fraction(str(f1)) / Fraction(str(f2))), _xd_fmt(val), u2)],
+                    "ok": True})
+    return out
+
+
+def _xd_math(text, clean):
+    items = []
+    for eq in _xd_solve_linear(clean):
+        items.append(eq)
+    for a in _xd_find_arith(clean):
+        # 已是方程的行不再重复算
+        if re.search(r"[a-zA-Z]", a["expr"]):
+            continue
+        r = _xd_solve_arith(a["expr"])
+        r["no"] = a["no"]
+        r["kind"] = "arith"
+        if r.get("ok"):
+            items.append(r)
+    for u in _xd_units(clean):
+        items.append(u)
+    return {"items": items[:12], "count": len(items[:12])}
+
+
+# ---------------------------------------------------------------- 诗词 / 成语
+_XD_POEMS = None
+_XD_IDIOMS = None
+
+
+def _xd_poems():
+    global _XD_POEMS
+    if _XD_POEMS is not None:
+        return _XD_POEMS
+    out = []
+    try:
+        raw = open(os.path.join(BASE, "js", "poetry-poems.js"), encoding="utf-8").read()
+        m = re.search(r"`([\s\S]*?)`", raw)
+        if m:
+            for ln in m.group(1).splitlines():
+                parts = ln.strip().split("|")
+                if len(parts) >= 6:
+                    rawlines = [x.strip() for x in parts[4].split("/") if x.strip()]
+                    out.append({
+                        "title": parts[0].strip(), "author": parts[1].strip(), "dynasty": parts[2].strip(),
+                        "stage": parts[3].strip(),
+                        "lines": [x.lstrip("*") for x in rawlines],
+                        "rawLines": parts[4], "trans": parts[5].strip(),
+                        "scene": parts[6].strip() if len(parts) > 6 else "",
+                        "use": parts[7].strip() if len(parts) > 7 else "",
+                    })
+    except Exception:
+        out = []
+    _XD_POEMS = out
+    return out
+
+
+def _xd_idioms():
+    global _XD_IDIOMS
+    if _XD_IDIOMS is not None:
+        return _XD_IDIOMS
+    out = []
+    try:
+        raw = open(os.path.join(BASE, "js", "poetry-idioms.js"), encoding="utf-8").read()
+        m = re.search(r"`([\s\S]*?)`", raw)
+        if m:
+            for ln in m.group(1).splitlines():
+                parts = ln.strip().split("|")
+                if len(parts) >= 4 and len(parts[0].strip()) == 4:
+                    out.append({
+                        "word": parts[0].strip(), "pinyin": parts[1].strip(), "mean": parts[2].strip(),
+                        "scene": parts[3].strip(),
+                        "example": parts[4].strip() if len(parts) > 4 else "",
+                        "syn": parts[5].strip() if len(parts) > 5 else "",
+                        "ant": parts[6].strip() if len(parts) > 6 else "",
+                        "tip": parts[7].strip() if len(parts) > 7 else "",
+                    })
+    except Exception:
+        out = []
+    _XD_IDIOMS = out
+    return out
+
+
+def _xd_match_poem(text):
+    poems = _xd_poems()
+    if not poems or not text:
+        return None
+    t = re.sub(r"\s+", "", text)
+    best = None
+    for p in poems:
+        # 标题直接出现
+        if len(p["title"]) >= 2 and p["title"].replace("（节选）", "") in t:
+            best = p
+            break
+    if not best:
+        for p in poems:
+            for ln in p["lines"]:
+                if len(ln) >= 5 and ln in t:
+                    best = p
+                    break
+            if best:
+                break
+    if not best:
+        return None
+    return {"title": best["title"], "author": best["author"], "dynasty": best["dynasty"],
+            "stage": best["stage"], "lines": best["lines"], "rawLines": best["rawLines"],
+            "trans": best["trans"], "use": best["use"]}
+
+
+def _xd_match_idioms(text):
+    out = []
+    for it in _xd_idioms():
+        if it["word"] in text:
+            out.append({k: it[k] for k in ("word", "pinyin", "mean", "example", "syn", "ant", "tip")})
+            if len(out) >= 5:
+                break
+    return out
+
+
+# ---------------------------------------------------------------- 实体 / 关键词
+_XD_UNIT_WORDS = r"(?:千米|公里|米|分米|厘米|毫米|吨|千克|公斤|克|小时|时|分钟|分|秒|元|角|升|毫升|平方米|平方分米|平方厘米|公顷|平方千米|个|支|本|人|只|条|张|块|颗|件|天|周|月|年|岁|页|题|分|名|位|次|倍)"
+_XD_DATE_RE = re.compile(r"\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*[日号])?|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|(?:上午|下午|晚上|中午|早上)?\s*\d{1,2}\s*[点时](?:\s*\d{1,2}\s*分|\s*半)?|\d{1,2}\s*[:：]\s*\d{2}")
+_XD_MONEY_RE = re.compile(r"\d+(?:\.\d+)?\s*元")
+_XD_PCT_RE = re.compile(r"\d+(?:\.\d+)?\s*%|百分之[零一二三四五六七八九十百点]+")
+_XD_QTY_RE = re.compile(r"\d+(?:\.\d+)?\s*" + _XD_UNIT_WORDS)
+
+
+def _xd_entities(clean):
+    dates, times = [], []
+    for m in _XD_DATE_RE.finditer(clean):
+        s = m.group(0).strip()
+        if re.search(r"[:：]|[点时]", s):
+            times.append(s)
+        else:
+            dates.append(s)
+    return {
+        "dates": list(dict.fromkeys(dates))[:8],
+        "times": list(dict.fromkeys(times))[:8],
+        "money": list(dict.fromkeys([x.group(0).strip() for x in _XD_MONEY_RE.finditer(clean)]))[:8],
+        "percents": list(dict.fromkeys([x.group(0).strip() for x in _XD_PCT_RE.finditer(clean)]))[:6],
+        "quantities": list(dict.fromkeys([x.group(0).strip() for x in _XD_QTY_RE.finditer(clean)]))[:10],
+        "numbers": list(dict.fromkeys(re.findall(r"(?<![\d.])\d+(?:\.\d+)?(?![\d.])", clean)))[:12],
+    }
+
+
+_XD_KW_STOP = set((
+    "下列 关于 我们 可以 这个 那个 什么 怎么 怎样 如何 多少 哪些 以及 或者 如果 那么 因为 所以 "
+    "然后 一个 的是 是在 进行 通过 根据 其中 已经 没有 不是 就是 这些 那些 自己 大家 时候 现在 "
+    "一起 这样 那样 非常 非常 而且 但是 不过 还是 只是 只有 还要 需要 应该 能够 可能 一定 分别 "
+    "如图 已知 求解 答案 解答 正确 错误 要求 注意 提示 例如 比如 如下 以下 以上 上述 本题 小题 "
+    "姓名 班级 学号 得分 成绩 分数 考试 时间 分钟 满分 共 分 题 一 二 三 四 五 六 七 八 九 十"
+).split())
+
+
+_XD_KW_COMMON = (
+    "姓名 班级 学号 得分 成绩 练习 试卷 单元 测试 期中 期末 月考 模拟 题目 要求 阅读 理解 计算 解答 填空 选择 "
+    "判断 方程 应用 结果 答案 内容 主要 问题 方法 学习 复习 知识 重点 难点 公式 定理 定义 概念 笔记 课堂 小结 "
+    "思维 导图 归纳 总结 观察 实验 植物 动物 磁铁 电路 声音 温度 天气 季节 土壤 岩石 种子 光合 细胞 基因 遗传 "
+    "生态 朝代 战争 革命 古代 世纪 地形 气候 河流 山脉 经纬 半球 大洲 海洋 板块 季风 人口 城市 交通 资源 "
+    "环境 地图 道德 法治 权利 义务 宪法 责任 规则 法律 社会 公民 尊重 诚信 友善 集体 国家 安全 保护 程序 算法 "
+    "变量 循环 代码 编程 网络 计算机 数据 输入 输出 条件 函数 二进制 人工智能 音符 节奏 旋律 节拍 歌曲 乐器 "
+    "色彩 构图 线条 素描 水彩 国画 剪纸 手工 跑步 跳远 跳绳 篮球 足球 排球 运动 热身 劳动 家务 整理 打扫 做饭 "
+    "种植 值日 工具 同学 老师 家长 学校 通知 时间 地点 活动 作文 习作 字数 段落 中心 思想 修辞 比喻 拟人 排比 "
+    "生字 词语 拼音 汉字 造句 古诗 课文 作者 注释 思考 默写 背诵 英语 单词 翻译 语文 数学 科学 物理 化学 生物 "
+    "历史 地理 音乐 美术 体育 信息 技术 年级 小学 初中 高中 上册 下册 第一 第二 第三 课时 板书 作业 "
+    "铅笔 橡皮 书包 文具 图书 教室 操场 食堂 午餐 午休 放学 上学 上课 下课 假期 教育 健康 心理 成长 "
+    "家长会 班主任 任课 教研 备课 听课 评课 说课 公开课 双减 课后 服务 社团 兴趣 小组 合作 探究 展示 评价 "
+    "作业本 练习册 课本 教材 目录 页码 封面 标题 正文 结尾 开头 过渡 描写 抒情 议论 说明 记叙 想象 感受 收获 "
+    "寒假 暑假 春节 中秋 端午 清明 国庆 元旦 儿童节 教师节 运动会 艺术节 科技节 读书节 升旗 班会 队会 "
+    "序号 姓名 合计 备注 单价 金额 数量 项目 日期 节次 星期 课程 科目 班级 学号 得分 统计 "
+    "妈妈 爸爸 爷爷 奶奶 外公 外婆 哥哥 姐姐 弟弟 妹妹 朋友 护士 医生 医院 发烧 生病 照顾 感谢 快乐 难过 "
+    "开心 难忘 以后 长大 希望 梦想 努力 认真 坚持 勇敢 善良 诚实 帮助 关心 爱护 春天 夏天 秋天 冬天 太阳 "
+    "月亮 星星 小鸟 花朵 树木 河水 山坡 田野 城市 家乡 校园 操场 红旗 国旗 吃饭 喝水 睡觉 起床 回家 上学 "
+    "早饭 午饭 晚饭 水果 蔬菜 牛奶 鸡蛋 面包 米饭 铅笔 橡皮 尺子 书包 水杯 雨伞 衣服 鞋子 打扫 卫生 值日 "
+    "读书 写字 画画 唱歌 跳舞 跑步 游戏 比赛 冠军 奖状 表扬 鼓励 进步 优点 缺点 习惯 计划 目标 时间表 "
+)
+_XD_KW_VOCAB = None
+
+
+def _xd_kw_vocab():
+    global _XD_KW_VOCAB
+    if _XD_KW_VOCAB is not None:
+        return _XD_KW_VOCAB
+    v = set()
+    for kws in _XD_SUBJECTS.values():
+        for k in kws:
+            if len(k) >= 2 and re.match(r"^[\u4e00-\u9fff]+$", k):
+                v.add(k)
+    for k in _XD_KW_COMMON.split():
+        if len(k) >= 2:
+            v.add(k)
+    for p in _xd_poems():
+        if len(p["title"]) >= 2:
+            v.add(p["title"].replace("（节选）", ""))
+    for it in _xd_idioms():
+        v.add(it["word"])
+    _XD_KW_VOCAB = v
+    return v
+
+
+def _xd_keywords(clean, limit=10):
+    """基于词表的最大正向匹配抽取关键词（避免 n-gram 切出「级数学练」这类碎片）。"""
+    vocab = _xd_kw_vocab()
+    maxlen = max((len(w) for w in vocab), default=2)
+    maxlen = min(maxlen, 6)
+    counts = {}
+    order = []
+    for seg in re.findall(r"[\u4e00-\u9fff]+", clean):
+        i, n = 0, len(seg)
+        while i < n:
+            hit = ""
+            for L in range(min(maxlen, n - i), 1, -1):
+                w = seg[i:i + L]
+                if w in vocab and w not in _XD_KW_STOP:
+                    hit = w
+                    break
+            if hit:
+                if hit not in counts:
+                    order.append(hit)
+                counts[hit] = counts.get(hit, 0) + 1
+                i += len(hit)
+            else:
+                i += 1
+    for w in re.findall(r"[A-Za-z]{3,}", clean):
+        lw = w.lower()
+        if lw not in counts:
+            order.append(lw)
+        counts[lw] = counts.get(lw, 0) + 1
+    items = sorted(counts.items(), key=lambda x: (-(x[1] * (1.0 + 0.3 * (len(x[0]) - 2))), -len(x[0])))
+    return [w for w, _ in items[:limit]]
+
+def _xd_summary(clean, scene, subject, grade, layout, entities, keywords, poem, idioms, math):
+    kind = scene["kind"]
+    sub = subject["label"] if subject.get("key") else ""
+    gr = grade.get("label") or ""
+    first = [x for x in clean.split("\n") if len(x) >= 4][:3]
+    parts = []
+    if kind == "exam":
+        tcount = {}
+        for q in layout["questions"]:
+            tcount[q["type"]] = tcount.get(q["type"], 0) + 1
+        tdesc = "、".join("%s %d" % (k, v) for k, v in sorted(tcount.items(), key=lambda x: -x[1])[:4])
+        parts.append("这是一张%s%s的练习 / 试卷" % (gr, sub))
+        if layout["qCount"]:
+            parts.append("共识别出 %d 道题%s" % (layout["qCount"], ("（" + tdesc + "）") if tdesc else ""))
+        else:
+            parts.append("识别到 %d 行题目内容" % layout["lines"])
+        if keywords:
+            parts.append("内容涉及：" + "、".join(keywords[:5]))
+        if math["count"]:
+            parts.append("其中 %d 道可以直接算出答案" % math["count"])
+    elif kind == "essay":
+        paras = layout["paraCount"] or 1
+        parts.append("这是一篇%s作文 / 习作，约 %d 字、%d 段" % (gr, len(re.sub(r"\s+", "", clean)), paras))
+        if first:
+            parts.append("开头写的是：「%s」" % first[0][:36])
+    elif kind == "notice":
+        parts.append("这是一则通知 / 告示")
+        if entities["dates"] or entities["times"]:
+            parts.append("涉及时间：" + "、".join((entities["dates"] + entities["times"])[:3]))
+        if first:
+            parts.append("主要内容：「%s」" % " / ".join(first)[:60])
+    elif kind == "table":
+        parts.append("这是一张表格 / 清单，共 %d 行" % layout["lines"])
+        if keywords:
+            parts.append("表头 / 项目涉及：" + "、".join(keywords[:6]))
+    elif kind == "cert":
+        parts.append("这是一张奖状 / 证书")
+        if first:
+            parts.append("可读内容：「%s」" % " / ".join(first)[:60])
+    elif kind == "chat":
+        parts.append("这是一张聊天 / 消息截图，共 %d 行" % layout["lines"])
+        if first:
+            parts.append("对话内容：「%s」" % " / ".join(first)[:60])
+    elif kind == "book":
+        parts.append("这是一页%s课文 / 书页，共 %d 行" % (sub or "", layout["lines"]))
+        if first:
+            parts.append("开头内容：「%s」" % " / ".join(first)[:60])
+    else:
+        parts.append("识别到一张%s图片，共 %d 行文字" % (sub or "", layout["lines"]))
+        if first:
+            parts.append("开头内容：「%s」" % first[0][:40])
+    if poem:
+        parts.append("文中引用了古诗《%s》（%s·%s）" % (poem["title"], poem["dynasty"], poem["author"]))
+    if idioms:
+        parts.append("出现了成语：" + "、".join(x["word"] for x in idioms[:4]))
+    return "，".join(parts) + "。"
+
+
+def _xd_quality(clean, ocr_conf, image, layout):
+    issues = []
+    score = 100
+    if layout["lines"] == 0:
+        issues.append("没有识别到文字：图片可能没有文字，或文字太小 / 太模糊")
+        score -= 55
+    elif len(clean) < 12:
+        issues.append("识别到的文字很少，建议靠近一些、对焦后再拍")
+        score -= 30
+    if ocr_conf and ocr_conf < 60:
+        issues.append("OCR 置信度偏低（%d%%），请核对识别结果" % ocr_conf)
+        score -= 20
+    elif ocr_conf and ocr_conf < 80:
+        issues.append("OCR 置信度一般（%d%%），个别字符可能有误" % ocr_conf)
+        score -= 8
+    img = image or {}
+    try:
+        bright = float(img.get("bright") or 0)
+        contrast = float(img.get("contrast") or 0)
+        if bright and bright < 0.22:
+            issues.append("图片偏暗，建议在光线充足处重拍")
+            score -= 12
+        if contrast and contrast < 0.12:
+            issues.append("图片对比度较低，文字不够清晰")
+            score -= 10
+        if img.get("sharpness") is not None and float(img.get("sharpness") or 0) < 0.06:
+            issues.append("图片可能有些模糊，建议稳住手机重新拍摄")
+            score -= 10
+        r = float(img.get("ratio") or 0)
+        if r and (r > 2.2 or r < 0.45):
+            issues.append("画面比例较极端（可能只拍了局部），请确认是否完整")
+            score -= 5
+    except Exception:
+        pass
+    score = max(10, min(100, score))
+    level = "优" if score >= 85 else ("良" if score >= 70 else ("一般" if score >= 50 else "较差"))
+    return {"score": score, "level": level, "issues": issues[:5]}
+
+
+def _xd_suggestions(scene, subject, layout, math, poem, idioms, keywords):
+    kind = scene["kind"]
+    sub = subject.get("label") if subject.get("key") else ""
+    if kind == "exam":
+        out = ["把这上面的题一步一步讲给我听", "帮我检查答案对不对", "出 3 道同类型练习题"]
+        if math["count"]:
+            out.insert(0, "直接算出这几道题的结果")
+        return out[:4]
+    if kind == "essay":
+        return ["给这篇作文打分并写评语", "指出好词好句和需要修改的地方", "帮我润色其中一段"]
+    if kind == "notice":
+        return ["提取通知里的时间、地点和截止时间", "改写成给家长的一段话", "生成一条回执提醒"]
+    if kind == "table":
+        return ["把表格整理成可复制的清单", "总结表格里的关键数据", "找出最大的三项"]
+    if kind == "chat":
+        return ["总结这段对话的要点", "提取对话里的时间和地点", "帮我写一条回复"]
+    if poem:
+        return ["讲讲这首诗的意思", "这首诗的名句是哪一句？", "来一句飞花令"]
+    if idioms:
+        return ["解释一下这几个成语", "用这个成语造个句"]
+    if sub:
+        return ["总结这张图的要点", "把图里的文字翻译成英文", "帮我出 3 道%s练习题" % sub]
+    return ["总结这张图的要点", "把图里的文字翻译成英文", "图里有哪些关键信息？"]
+
+
+def _xd_tips(scene, subject, layout, quality):
+    kind = scene["kind"]
+    out = []
+    if quality["issues"]:
+        out.extend(quality["issues"][:2])
+    if kind == "exam":
+        out.append("小丹只按识别到的文字分析；识别有误时，可先在下方修改文字再重新分析。")
+        out.append("题目解答用于思路参考，不替代老师批改；涉及评分标准请以老师为准。")
+    elif kind == "essay":
+        out.append("作文点评从字数、结构、用词、标点四个维度给出建议，不代替老师面批。")
+    elif kind == "notice":
+        out.append("通知要点由 AI 提取，重要时间节点请以原件为准。")
+    else:
+        out.append("识别结果可一键复制、插入帖子或发给小丹继续提问。")
+    return out[:4]
+
+
+def _xd_analyze(text, image=None, ocr=None, name=""):
+    """图片智能识别主函数：输入 OCR 文本 + 图片元信息，输出完整结构化分析。"""
+    t0 = time.time()
+    ocr = ocr or {}
+    image = image or {}
+    cleaned = _xd_clean(text)
+    clean = cleaned["clean"]
+    scene = _xd_kind(clean, image)
+    subject = _xd_subject(clean, cleaned, scene.get("kind") or "")
+    grade = _xd_grade(clean)
+    layout = _xd_layout(clean)
+    entities = _xd_entities(clean)
+    keywords = _xd_keywords(clean)
+    poem = _xd_match_poem(clean)
+    idioms = _xd_match_idioms(clean)
+    math = _xd_math(clean, clean)
+    quality = _xd_quality(clean, int(ocr.get("conf") or 0), image, layout)
+    summary = _xd_summary(clean, scene, subject, grade, layout, entities, keywords, poem, idioms, math)
+    sugg = _xd_suggestions(scene, subject, layout, math, poem, idioms, keywords)
+    tips = _xd_tips(scene, subject, layout, quality)
+    # 关联校内知识库（最多 2 条）
+    cites = []
+    try:
+        if len(clean) >= 8:
+            docs = _ai_kb()
+            toks = _ai_tokens(clean[:300])
+            scored = sorted(((_ai_score(toks, d), d) for d in docs), key=lambda x: -x[0])
+            top = [(s, d) for s, d in scored[:2] if s > 0.9]
+            cites = _ai_cites([d for _, d in top])
+    except Exception:
+        cites = []
+    ms = int((time.time() - t0) * 1000)
+    return {
+        "id": uid("vis"), "at": now_iso(), "name": str(name or "")[:80], "ms": ms,
+        "ocr": {"raw": cleaned["raw"], "clean": clean, "chars": cleaned["chars"], "lines": cleaned["lines"],
+                "cjk": cleaned["cjk"], "digits": cleaned["digits"], "latin": cleaned["latin"],
+                "fixes": cleaned["fixes"], "conf": int(ocr.get("conf") or 0),
+                "engine": str(ocr.get("engine") or "browser-tesseract")[:40],
+                "lang": str(ocr.get("lang") or "chi_sim+eng")[:20]},
+        "image": {k: image.get(k) for k in ("w", "h", "ratio", "bright", "contrast", "whiteRatio",
+                                             "sharpness", "hint", "colors", "size") if k in image},
+        "scene": scene, "subject": subject, "grade": grade, "layout": layout,
+        "entities": entities, "keywords": keywords, "poem": poem, "idioms": idioms,
+        "math": math, "quality": quality, "summary": summary,
+        "suggestions": sugg, "tips": tips, "cites": cites, "mode": "local", "model": "小丹 · 本地多模态分析引擎",
+    }
+
+
+# ---------------------------------------------------------------- 小丹对话（多轮）
+_XD_EN = {
+    "apple": "苹果", "banana": "香蕉", "orange": "橙子", "pear": "梨", "grape": "葡萄", "book": "书",
+    "pen": "钢笔", "pencil": "铅笔", "ruler": "尺子", "eraser": "橡皮", "bag": "书包", "desk": "书桌",
+    "chair": "椅子", "teacher": "老师", "student": "学生", "school": "学校", "class": "班级",
+    "classroom": "教室", "friend": "朋友", "family": "家庭", "father": "爸爸", "mother": "妈妈",
+    "brother": "兄弟", "sister": "姐妹", "grandfather": "爷爷", "grandmother": "奶奶", "cat": "猫",
+    "dog": "狗", "bird": "鸟", "fish": "鱼", "tiger": "老虎", "panda": "熊猫", "monkey": "猴子",
+    "rabbit": "兔子", "elephant": "大象", "red": "红色", "blue": "蓝色", "green": "绿色",
+    "yellow": "黄色", "black": "黑色", "white": "白色", "pink": "粉色", "purple": "紫色",
+    "one": "一", "two": "二", "three": "三", "four": "四", "five": "五", "six": "六", "seven": "七",
+    "eight": "八", "nine": "九", "ten": "十", "monday": "星期一", "tuesday": "星期二",
+    "wednesday": "星期三", "thursday": "星期四", "friday": "星期五", "saturday": "星期六",
+    "sunday": "星期日", "spring": "春天", "summer": "夏天", "autumn": "秋天", "winter": "冬天",
+    "morning": "早上", "afternoon": "下午", "evening": "晚上", "today": "今天", "tomorrow": "明天",
+    "yesterday": "昨天", "water": "水", "milk": "牛奶", "bread": "面包", "rice": "米饭",
+    "egg": "鸡蛋", "meat": "肉", "vegetable": "蔬菜", "fruit": "水果", "run": "跑", "jump": "跳",
+    "swim": "游泳", "sing": "唱歌", "dance": "跳舞", "read": "读", "write": "写", "draw": "画",
+    "listen": "听", "speak": "说", "eat": "吃", "drink": "喝", "sleep": "睡觉", "play": "玩",
+    "study": "学习", "learn": "学习", "like": "喜欢", "love": "爱", "have": "有", "has": "有",
+    "happy": "快乐的", "big": "大的", "small": "小的", "tall": "高的", "short": "短的；矮的",
+    "long": "长的", "new": "新的", "old": "旧的；老的", "good": "好的", "bad": "坏的",
+    "hot": "热的", "cold": "冷的", "beautiful": "美丽的", "interesting": "有趣的",
+    "hello": "你好", "hi": "嗨", "bye": "再见", "thanks": "谢谢", "please": "请",
+    "sorry": "对不起", "yes": "是的", "no": "不", "what": "什么", "how": "怎样", "who": "谁",
+    "where": "哪里", "when": "什么时候", "why": "为什么", "this": "这个", "that": "那个",
+    "here": "这里", "there": "那里", "and": "和", "but": "但是", "because": "因为", "with": "和…一起",
+    "english": "英语", "chinese": "语文；中文", "math": "数学", "music": "音乐", "art": "美术",
+    "science": "科学", "sport": "运动", "homework": "家庭作业", "question": "问题", "answer": "答案",
+}
+_XD_EN_REV = {v.split("；")[0].split("；")[0]: k for k, v in _XD_EN.items()}
+
+
+def _xd_chat_store(c, sid, rec):
+    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('ai',?,?,?,?) "
+              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+              "by_name=excluded.by_name",
+              ("chat_" + sid, json.dumps(rec, ensure_ascii=False), now_iso(), rec.get("by") or "访客"))
+
+
+def _xd_chat_load(sid):
+    with _DB_LOCK, conn() as c:
+        r = c.execute("SELECT v FROM kv WHERE ns='ai' AND k=?", ("chat_" + sid,)).fetchone()
+    if not r or not r["v"]:
+        return None
+    try:
+        d = json.loads(r["v"] or "null")
+        return d if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
+def _xd_chat_answer(text, image_analysis=None, last=None, me=None):
+    """小丹对话核心：返回 {reply, intent, card, cites, suggestions}。"""
+    q = (text or "").strip()
+    ql = q.lower()
+    res = {"reply": "", "intent": "chat", "card": None, "cites": [], "suggestions": [], "mode": "local"}
+
+    # ---------- 图片优先：有图先看分析结果 ----------
+    if image_analysis:
+        a = image_analysis
+        scene, subj, math, poem, idioms = a.get("scene") or {}, a.get("subject") or {}, a.get("math") or {}, a.get("poem"), a.get("idioms") or []
+        kind = scene.get("kind") or "other"
+        want_solve = bool(re.search(r"解答|答案|怎么解|怎么做|怎么算|算一下|算算|讲一下|讲解|解析|过程|步骤|检查|对不对|对吗", q)) or not q
+        if not q or re.search(r"总结|概括|讲了什么|写了什么|大意|主要内容|要点|是什么", q):
+            rep = a.get("summary") or ""
+            if a.get("keywords"):
+                rep += "\n关键词：" + "、".join(a["keywords"][:6])
+            if math.get("items"):
+                rep += "\n其中 %d 道题可以直接算出答案，需要我一步一步讲吗？" % len(math["items"])
+            res.update({"reply": rep, "intent": "vision_summary", "card": {"type": "vision", "analysis": _xd_vision_brief(a)},
+                        "suggestions": (a.get("suggestions") or [])[:4]})
+            return res
+        if want_solve and math.get("items"):
+            lines = ["我按识别到的内容算了一下："]
+            for it in math["items"]:
+                if it.get("kind") == "equation":
+                    lines.append("%s，解得 %s" % (it["expr"], it["result"]))
+                else:
+                    lines.append("%s = %s" % (it["expr"], it["result"]))
+            lines.append("")
+            lines.append("详细过程见下方卡片；如果识别文字有误，可以在「图片识别」里改好再问我。")
+            res.update({"reply": "\n".join(lines), "intent": "vision_solve",
+                        "card": {"type": "solve", "items": math["items"], "from": "image"},
+                        "suggestions": ["再把每一步讲详细一点", "出 3 道同类型练习题", "检查有没有算错"]})
+            return res
+        if re.search(r"翻译|英文|英语|translate", q):
+            en = _xd_translate(q, a.get("ocr", {}).get("clean") or "", to_en=True)
+            res.update({"reply": en["text"], "intent": "vision_translate", "card": en.get("card"),
+                        "suggestions": ["再翻译成中文", "总结这张图", "出 3 道英语练习题"]})
+            return res
+        if poem:
+            res.update({"reply": "图中引用了古诗《%s》，我找到了完整内容：" % poem["title"], "intent": "vision_poem",
+                        "card": {"type": "poem", "poem": poem},
+                        "suggestions": ["讲讲这首诗的意思", "这句诗好在哪里？", "来一句飞花令"]})
+            return res
+        # 其他针对图片的追问：回落到综合说明
+        rep = a.get("summary") or ""
+        if subj.get("key"):
+            rep += "\n学科判定：%s（置信度 %d%%）" % (subj["label"], int((subj.get("confidence") or 0) * 100))
+        if a.get("keywords"):
+            rep += "\n关键词：" + "、".join(a["keywords"][:6])
+        res.update({"reply": rep, "intent": "vision_qa", "card": {"type": "vision", "analysis": _xd_vision_brief(a)},
+                    "suggestions": (a.get("suggestions") or [])[:4]})
+        return res
+
+    # ---------- 纯文本 ----------
+    # 1) 问候 / 身份 / 帮助 / 感谢
+    if re.search(r"^(你好|您好|嗨|hi|hello|哈喽|早上好|下午好|晚上好|小丹|在吗)", ql) and len(q) <= 12:
+        res.update({"reply": "你好！我是小丹，燕丹学校的 AI 助教。\n可以问我：校内通知与日常问题、拍照识图（试卷 / 作文 / 通知 / 表格）、解题、古诗成语、学习计划。也可以点麦克风直接和我说话。",
+                    "intent": "greet",
+                    "suggestions": ["拍照识别一张试卷", "孩子发烧怎么请假？", "帮我解方程 3x+5=20", "四年级数学怎么复习"]})
+        return res
+    if re.search(r"你是谁|你叫什么|你能做什么|你会什么|怎么用|使用说明|帮助|功能", q):
+        res.update({"reply": "我是小丹 · 多模态 AI 助教，能做的事：\n① 图片识别：拍照 / 上传 / 粘贴图片 → 自动转文字、判断学科与题型、解数学题、点评作文、提取通知要点；\n② 智能问答：查校内通知、常见问题、作息与教研话题，回答带出处；\n③ 解题与学习：四则运算、解方程、单位换算、古诗成语、英语单词、学习计划与出题；\n④ 语音聊天：点麦克风说话，小丹用语音回答；\n⑤ 发帖时上传图片，会自动识别图中文字并附在帖子里。",
+                    "intent": "help",
+                    "suggestions": ["拍照识别试卷", "解方程 3x+5=20", "来一句飞花令", "出 3 道三年级数学题"]})
+        return res
+    if re.search(r"谢谢|感谢|辛苦了|好的|明白了|知道了|懂了", q) and len(q) <= 12:
+        res.update({"reply": "不客气！还有问题随时叫我，也可以直接发张图片给我看看。", "intent": "thanks",
+                    "suggestions": ["再出一道题", "帮我总结一下"]})
+        return res
+
+    # 2) 时间
+    if re.search(r"现在几点|今天几号|今天星期几|今天日期|当前时间|现在时间", q):
+        now = datetime.datetime.now()
+        wd = "一二三四五六日"[now.weekday()]
+        res.update({"reply": "现在是 %s 星期%s %02d:%02d。" % (now.strftime("%Y年%m月%d日"), wd, now.hour, now.minute),
+                    "intent": "time"})
+        return res
+
+    # 3) 出题
+    mq = re.search(r"出\s*(\d+|[一二两三四五六七八九十]+)\s*道.*?(?:题|练习)", q)
+    if mq or re.search(r"考考我|来几道题|出题", q):
+        n = 3
+        try:
+            s = mq.group(1) if mq else "3"
+            cn = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+            n = int(s) if s.isdigit() else cn.get(s, 3)
+        except Exception:
+            n = 3
+        n = max(1, min(6, n))
+        sub = "数学"
+        for k in ("语文", "数学", "英语", "科学", "物理", "化学"):
+            if k in q:
+                sub = k
+                break
+        if sub == "数学":
+            items = _xd_make_quiz(n, q)
+            txt = "给你出 %d 道数学题（先自己算，答案在卡片里）：\n" % n + "\n".join(
+                "%d. %s" % (i + 1, it["q"]) for i, it in enumerate(items))
+            res.update({"reply": txt, "intent": "quiz", "card": {"type": "quiz", "items": items},
+                        "suggestions": ["告诉我答案", "再来一组", "换难一点的"]})
+            return res
+        items = [{"q": "请用「%s」写一句话。" % sub, "a": "参考：结合生活情境，句子通顺、标点正确即可。"} for _ in range(n)]
+        res.update({"reply": "给你出 %d 道%s练习题：" % (n, sub) + "\n" + "\n".join("%d. %s" % (i + 1, it["q"]) for i, it in enumerate(items)),
+                    "intent": "quiz", "card": {"type": "quiz", "items": items}})
+        return res
+
+    # 4) 数学（算式 / 方程 / 单位换算）
+    if re.search(r"[\d]\s*[+\-×÷*/]\s*[\d(（]|解方程|\d*[a-zA-Z]\s*[+\-]\s*\d+\s*=|\d+\s*[a-zA-Z]\s*[=＝]\s*\d+|等于多少|算一下|计算|换算|\d+(?:\.\d+)?\s*(?:千米|米|分米|厘米|毫米|吨|千克|克|小时|分钟|秒|元|角|升|毫升)\s*[=＝]", q):
+        math = _xd_math(q, q)
+        if math["items"]:
+            items = math["items"]
+            lines = []
+            for it in items:
+                if it.get("kind") == "equation":
+                    lines.append("%s，解得 %s" % (it["expr"], it["result"]))
+                elif it.get("kind") == "unit":
+                    lines.append("%s，所以结果是 %s" % (it["expr"].split("=")[0].strip(), it["result"]))
+                else:
+                    lines.append("%s = %s" % (it["expr"], it["result"]))
+            res.update({"reply": "我算了一下：\n" + "\n".join(lines) + "\n\n详细步骤见下方，点开可以看到每一步怎么来的。",
+                        "intent": "math", "card": {"type": "solve", "items": items},
+                        "suggestions": ["每一步为什么要这样算？", "出 3 道同类型题", "再算一道"]})
+            return res
+
+    # 5) 飞花令 / 诗词
+    if re.search(r"飞花令|含.{1,3}(?:的)?诗句|带.{1,3}字的诗|背一首|来一首诗|古诗", q):
+        mf = (re.search(r"(?:含|带|有)\s*[「“\"']?([\u4e00-\u9fff])[」”\"']?", q)
+              or re.search(r"飞花令\s*[「“\"'『]?\s*([\u4e00-\u9fff])", q))
+        ch = mf.group(1) if mf else ""
+        poems = _xd_poems()
+        hits = []
+        for p in poems:
+            for ln in p["lines"]:
+                if (not ch or ch in ln) and len(ln) >= 5:
+                    hits.append({"line": ln, "title": p["title"], "author": p["author"], "dynasty": p["dynasty"]})
+                    break
+            if len(hits) >= 5:
+                break
+        if hits:
+            res.update({"reply": "飞花令「%s」——小丹想到这几句：\n" % (ch or "诗") + "\n".join(
+                "· %s —— %s·%s《%s》" % (h["line"], h["dynasty"], h["author"], h["title"]) for h in hits),
+                "intent": "poem",
+                "card": {"type": "poem_list", "char": ch, "items": hits},
+                "suggestions": ["再来几句", "讲讲第一句的意思", "换一个字"]})
+            return res
+    poem = _xd_match_poem(q)
+    if poem and re.search(r"诗|词|作者|意思|翻译|赏析|哪一句|名句|下句|上句|背", q) or (poem and len(q) <= 12):
+        res.update({"reply": "这是《%s》，%s·%s 的作品：\n%s\n\n白话大意：%s" % (
+            poem["title"], poem["dynasty"], poem["author"], "\n".join(poem["lines"]), poem["trans"]),
+            "intent": "poem", "card": {"type": "poem", "poem": poem},
+            "suggestions": ["哪一句最有名？", "来一句飞花令", "帮我默写一遍"]})
+        return res
+
+    # 6) 成语
+    idioms = _xd_match_idioms(q)
+    if idioms:
+        lines = []
+        for it in idioms:
+            lines.append("%s（%s）：%s%s" % (it["word"], it["pinyin"], it["mean"],
+                                             ("　例：" + it["example"]) if it["example"] else ""))
+        res.update({"reply": "查到 %d 个成语：\n" % len(idioms) + "\n".join(lines), "intent": "idiom",
+                    "card": {"type": "idiom", "items": idioms},
+                    "suggestions": ["用第一个成语造个句", "再来几个近义词", "来一句飞花令"]})
+        return res
+
+    # 7) 英语单词
+    words = re.findall(r"[A-Za-z]{2,}", q)
+    if words and re.search(r"意思|翻译|怎么读|是什么|单词|英文", q):
+        known = [(w, _XD_EN[w.lower()]) for w in words if w.lower() in _XD_EN]
+        if known:
+            res.update({"reply": "查到这些单词：\n" + "\n".join("%s：%s" % (w, m) for w, m in known),
+                        "intent": "english",
+                        "card": {"type": "words", "items": [{"w": w, "m": m} for w, m in known]},
+                        "suggestions": ["用这个词造个句", "再教我 5 个单词", "出 3 道单词题"]})
+            return res
+    if re.search(r"翻译|translate|英文怎么说|英语怎么说", q):
+        zh = re.findall(r"[\u4e00-\u9fff]+", q)
+        en_hits = []
+        for seg in zh:
+            for z, e in _XD_EN_REV.items():
+                if z in seg and len(z) >= 1:
+                    en_hits.append({"w": e, "m": z})
+        if re.search(r"[\u4e00-\u9fff]{2,}", q) and len(en_hits) >= 1 and len(q) <= 20:
+            uniq = []
+            seen = set()
+            for h in en_hits:
+                if h["w"] not in seen:
+                    seen.add(h["w"])
+                    uniq.append(h)
+            res.update({"reply": "本地词库能对上这些词：" + "、".join("%s=%s" % (h["w"], h["m"]) for h in uniq[:6]) +
+                        "。\n整句翻译需要开启外部大模型（管理员在「校务管理 → AI 助教设置」开启并配置 AI_BASE_URL / AI_API_KEY / AI_MODEL），本地模式只做单词级对照。",
+                        "intent": "translate", "card": {"type": "words", "items": uniq[:6]},
+                        "suggestions": ["帮我总结这句话", "用这些单词造句"]})
+            return res
+        res.update({"reply": "本地模式暂时只支持常用单词对照，整句翻译需要管理员开启外部大模型。你可以把句子拆成关键词问我，或让我总结 / 出题。",
+                    "intent": "translate",
+                    "suggestions": ["总结这句话", "出 3 道英语题"]})
+        return res
+
+    # 8) 学习计划 / 学习方法
+    if re.search(r"复习|学习计划|怎么学|怎么提高|学习方法|成绩不好|注意力|马虎|粗心|背不下来", q):
+        sub = ""
+        for k in ("语文", "数学", "英语", "科学", "物理", "化学", "生物", "历史", "地理"):
+            if k in q:
+                sub = k
+                break
+        res.update({"reply": _xd_study_plan(q, sub), "intent": "study",
+                    "suggestions": ["帮我出几道题练练", "推荐一个复习时间表", "怎么避免粗心"]})
+        return res
+
+    # 9) 摘要
+    if re.search(r"总结|摘要|概括|提炼|太长", q) and len(q) > 24:
+        r = _ai_summarize(q, 80)
+        if r and r[0] == 200 and r[1].get("ok"):
+            res.update({"reply": "帮你浓缩成 %d 字：\n%s" % (len(r[1].get("summary") or ""), r[1].get("summary") or ""),
+                        "intent": "summarize",
+                        "suggestions": ["再短一点", "提炼 3 个关键词", "把要点列成清单"]})
+            return res
+
+    # 10) 校内知识库（带出处）
+    kb = _ai_generate(q)
+    if not kb.get("escalated") and kb.get("answer"):
+        res.update({"reply": kb["answer"], "intent": "kb", "cites": kb.get("cites") or [],
+                    "card": {"type": "kb", "cites": kb.get("cites") or [], "confidence": kb.get("confidence") or 0},
+                    "suggestions": ["还有别的相关规定吗？", "这条规定的出处是哪条通知？", "帮我转给老师确认"]})
+        return res
+    if kb.get("sensitive"):
+        res.update({"reply": "这个问题涉及学生个人情况或安全，小丹不能自动回答。\n建议直接联系班主任或学校老师，也可以点下方「转给老师」由老师人工处理。",
+                    "intent": "sensitive", "suggestions": ["怎么联系班主任？", "学校作息时间是什么？"]})
+        return res
+
+    # 11) 兜底
+    res.update({"reply": "这个问题我在校内公开资料里没有找到明确依据，不敢乱说。\n你可以换个说法再问，或者：\n· 拍一张相关的通知 / 试卷 / 表格图片给我，我来识别；\n· 点麦克风用语音把情况说清楚；\n· 把问题转给老师人工确认。",
+                "intent": "fallback",
+                "suggestions": ["拍照识别图片", "孩子发烧怎么请假？", "课后服务到几点？", "帮我出几道题"]})
+    return res
+
+
+def _xd_make_quiz(n, q):
+    import random as _rnd
+    rnd = _rnd.Random()
+    items = []
+    hard = bool(re.search(r"难|挑战|奥数|复杂", q))
+    for i in range(n):
+        if re.search(r"方程", q):
+            a = rnd.randint(2, 9)
+            x = rnd.randint(2, 12)
+            b = rnd.randint(1, 20)
+            op = rnd.choice(["+", "-"])
+            c = a * x + b if op == "+" else a * x - b
+            items.append({"q": "解方程：%dx %s %d = %d" % (a, op, b, c), "a": "x = %d" % x})
+        elif hard:
+            a, b, c = rnd.randint(2, 9), rnd.randint(2, 9), rnd.randint(2, 9)
+            items.append({"q": "%d × %d + %d = ?" % (a, b, c), "a": str(a * b + c)})
+        else:
+            op = rnd.choice(["×", "+", "-"])
+            if op == "×":
+                a, b = rnd.randint(2, 9), rnd.randint(2, 9)
+                items.append({"q": "%d × %d = ?" % (a, b), "a": str(a * b)})
+            elif op == "+":
+                x, y = rnd.randint(12, 98), rnd.randint(11, 89)
+                items.append({"q": "%d + %d = ?" % (x, y), "a": str(x + y)})
+            else:
+                x = rnd.randint(30, 99)
+                y = rnd.randint(11, x - 5)
+                items.append({"q": "%d - %d = ?" % (x, y), "a": str(x - y)})
+    return items
+
+
+def _xd_study_plan(q, sub):
+    s = sub or "各科"
+    lines = [
+        "可以试试「三步复习法」（针对%s）：" % s,
+        "1. 先过一遍课本和笔记，把不会的地方用红笔标出来（10 分钟）；",
+        "2. 只做 5 道典型题：先自己做，再对照答案，把错因写成一句话（15 分钟）；",
+        "3. 睡前用 3 分钟把今天的错因复述一遍，第二天早上再做 1 道同类题检验（5 分钟）。",
+        "",
+        "时间安排建议：每天固定一个 25 分钟的「专注块」，中间不碰手机；周末做一次 20 分钟的小测，只看错题。",
+        "如果孩子容易粗心，可以准备一张「检查清单」：抄对数字、看清符号、写单位和答句、算完再验算。",
+    ]
+    if "成绩" in q or "提高" in q:
+        lines.append("想提高成绩，先抓「错题反复错」的那一类，比多刷 10 套卷子更有效。")
+    return "\n".join(lines)
+
+
+def _xd_translate(q, text, to_en=True):
+    """本地翻译：单词级对照（整句翻译需外部模型）。"""
+    items = []
+    if to_en:
+        words = re.findall(r"[A-Za-z]{2,}", text)
+        for w in words:
+            lw = w.lower()
+            if lw in _XD_EN:
+                items.append({"w": w, "m": _XD_EN[lw]})
+        if items:
+            return {"text": "图中英文单词对照：\n" + "\n".join("%s：%s" % (x["w"], x["m"]) for x in items[:12]),
+                    "card": {"type": "words", "items": items[:12]}}
+    else:
+        for z, e in _XD_EN_REV.items():
+            if z in text:
+                items.append({"w": e, "m": z})
+        if items:
+            return {"text": "图中中文词语对照：\n" + "\n".join("%s：%s" % (x["w"], x["m"]) for x in items[:12]),
+                    "card": {"type": "words", "items": items[:12]}}
+    return {"text": "本地模式只能做常用单词对照；整句翻译需要管理员开启外部大模型（AI_BASE_URL / AI_API_KEY / AI_MODEL）。",
+            "card": None}
+
+
+def _xd_vision_brief(a):
+    """给对话卡片用的精简分析结果。"""
+    return {
+        "id": a.get("id"), "at": a.get("at"), "summary": a.get("summary"),
+        "scene": a.get("scene"), "subject": a.get("subject"), "grade": a.get("grade"),
+        "layout": {"qCount": (a.get("layout") or {}).get("qCount"),
+                   "questions": ((a.get("layout") or {}).get("questions") or [])[:6]},
+        "keywords": a.get("keywords"), "poem": a.get("poem"), "idioms": a.get("idioms"),
+        "math": {"count": (a.get("math") or {}).get("count"), "items": ((a.get("math") or {}).get("items") or [])[:6]},
+        "quality": a.get("quality"), "suggestions": a.get("suggestions"),
+        "ocrText": (a.get("ocr") or {}).get("clean", "")[:1200],
+    }
+
+
+def h_xd_chat(body, me):
+    """小丹多轮对话：文本 / 图片分析结果 → 回答（含卡片、出处、追问建议）。"""
+    text = re.sub(r"\s+", " ", str(body.get("text") or "")).strip()[:600]
+    img = body.get("image") if isinstance(body.get("image"), dict) else None
+    if not text and not img:
+        return {"ok": False, "error": "说点什么吧，或者发一张图片给小丹"}, 400
+    if text:
+        hit = _bad_word(text)
+        if hit:
+            return {"ok": False, "error": "内容包含不友善用语「%s」，请修改后再发送" % hit}, 400
+    if me:
+        who = me["name"]
+        if not _rate_ok(who, "xd_chat", 40):
+            return {"ok": False, "error": "发送太频繁了，请稍后再试（每分钟最多 40 条）"}, 429
+    else:
+        who = "访客"
+        _ip = getattr(_TLS, "ip", "") or "?"
+        if not _rate_ok("ip:" + _ip, "xd_chat", 12):
+            return {"ok": False, "error": "访客对话太频繁了，请稍后再试（每分钟最多 12 条）；登录后更多"}, 429
+    sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(body.get("sid") or ""))[:40] or ("s" + secrets.token_hex(6))
+    sess = _xd_chat_load(sid) or {"id": sid, "at": now_iso(), "by": who, "msgs": []}
+    msgs = sess.get("msgs") if isinstance(sess.get("msgs"), list) else []
+
+    analysis = None
+    if img:
+        a0 = img.get("analysis") if isinstance(img.get("analysis"), dict) else None
+        if a0 and a0.get("summary") and a0.get("scene"):
+            analysis = a0
+        else:
+            analysis = _xd_analyze(str(img.get("text") or ""), img.get("image") or {},
+                                   {"conf": img.get("conf") or 0, "engine": img.get("engine") or "browser-tesseract"},
+                                   img.get("name") or "")
+
+    # 外部大模型（管理员开启且配置齐全时）优先；失败静默降级为本地引擎
+    cfg = _ai_cfg()
+    reply_obj = None
+    if cfg.get("externalReady") and not (body.get("localOnly")):
+        try:
+            hist = []
+            for m0 in msgs[-6:]:
+                hist.append(("用户：" if m0.get("role") == "u" else "小丹：") + str(m0.get("text") or "")[:200])
+            ctx = "\n".join(hist)
+            user_txt = ""
+            if analysis:
+                user_txt += "【图片识别结果】\n" + (analysis.get("ocr", {}).get("clean") or "")[:1500] + "\n【图片分析】\n" + (analysis.get("summary") or "") + "\n"
+            user_txt += "【用户消息】" + (text or "请总结这张图片")
+            sys_p = ("你是燕丹学校的 AI 助教「小丹」，面向中小学教师、家长和学生。回答要准确、简洁、有步骤；"
+                     "不确定的校内制度不要编造，提示用户以学校通知或老师答复为准；涉及学生隐私、成绩、安全、心理危机的问题要建议联系班主任或老师。")
+            if ctx:
+                sys_p += "\n最近对话：\n" + ctx
+            ans, usage = _ai_chat_ext(cfg, sys_p, user_txt, max_tokens=700, timeout=25)
+            if ans and len(ans) >= 4:
+                reply_obj = {"reply": ans[:1800], "intent": "vision_qa" if analysis else "chat",
+                             "card": {"type": "vision", "analysis": _xd_vision_brief(analysis)} if analysis else None,
+                             "cites": [], "suggestions": (analysis.get("suggestions") if analysis else
+                                                          ["拍照识别一张试卷", "孩子发烧怎么请假？", "帮我出几道题"])[:4],
+                             "mode": "online", "model": cfg["env"]["model"]}
+        except Exception:
+            reply_obj = None
+    if reply_obj is None:
+        last_a = None
+        for m0 in reversed(msgs):
+            if m0.get("role") == "a":
+                last_a = m0
+                break
+        reply_obj = _xd_chat_answer(text, analysis, last_a, me)
+        reply_obj["model"] = "小丹 · 本地多模态引擎"
+
+    # 追加图片上下文到短追问（"那第二题呢"）
+    if analysis and not text:
+        text = "请总结这张图片"
+
+    now = now_iso()
+    u_msg = {"role": "u", "text": text, "at": now, "image": bool(analysis)}
+    a_msg = {"role": "a", "text": reply_obj.get("reply") or "", "at": now,
+             "intent": reply_obj.get("intent") or "chat",
+             "cardType": (reply_obj.get("card") or {}).get("type") if isinstance(reply_obj.get("card"), dict) else "",
+             "summary": (analysis.get("summary") if analysis else "")[:200]}
+    msgs.append(u_msg)
+    msgs.append(a_msg)
+    sess["msgs"] = msgs[-40:]
+    sess["at"] = now
+    sess["by"] = who
+    with _DB_LOCK, conn() as c:
+        _xd_chat_store(c, sid, sess)
+        if analysis:
+            try:
+                _ai_audit(c, me, "ai_vision", "图片智能识别", analysis.get("id") or "", (analysis.get("scene") or {}).get("label") or "",
+                          "—", "%s · %d 字" % ((analysis.get("scene") or {}).get("label") or "", (analysis.get("ocr") or {}).get("chars") or 0),
+                          "图片识别后向小丹提问：" + (text or "总结图片")[:60])
+            except Exception:
+                pass
+        c.commit()
+    return {"ok": True, "sid": sid, "reply": reply_obj.get("reply") or "", "intent": reply_obj.get("intent") or "chat",
+            "card": reply_obj.get("card"), "cites": reply_obj.get("cites") or [],
+            "suggestions": reply_obj.get("suggestions") or [], "mode": reply_obj.get("mode") or "local",
+            "model": reply_obj.get("model") or "", "ms": 0, "at": now, "guest": not bool(me),
+            "vision": _xd_vision_brief(analysis) if analysis else None}, 200
+
+
+def h_xd_chat_clear(body, me):
+    sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(body.get("sid") or ""))[:40]
+    if sid:
+        with _DB_LOCK, conn() as c:
+            c.execute("DELETE FROM kv WHERE ns='ai' AND k=?", ("chat_" + sid,))
+            c.commit()
+    return {"ok": True}, 200
+
+
+def h_xd_vision(body, me):
+    """图片智能识别：接收 OCR 文本 + 图片元信息（可选 base64 走云端视觉模型）。"""
+    text = str(body.get("text") or "")[:8000]
+    image = body.get("image") if isinstance(body.get("image"), dict) else {}
+    ocr = body.get("ocr") if isinstance(body.get("ocr"), dict) else {}
+    name = str(body.get("name") or "")[:80]
+    data_url = str(body.get("dataUrl") or "")
+    if not text.strip() and not data_url:
+        return {"ok": False, "error": "请先选择图片或粘贴文字"}, 400
+    if me:
+        who = me["name"]
+        if not _rate_ok(who, "xd_vision", 30):
+            return {"ok": False, "error": "识别太频繁了，请稍后再试"}, 429
+    else:
+        who = "访客"
+        _ip = getattr(_TLS, "ip", "") or "?"
+        if not _rate_ok("ip:" + _ip, "xd_vision", 10):
+            return {"ok": False, "error": "访客识别太频繁了，请稍后再试（每分钟最多 10 次）"}, 429
+    mode, model, cloud_note = "local", "小丹 · 本地多模态分析引擎", ""
+    # 可选：外部视觉模型（管理员开启 + AI_VISION_MODEL 配置 + 管理员显式传入 dataUrl）
+    if data_url and body.get("useCloud"):
+        try:
+            cfg = _ai_teach_cfg()
+            if cfg.get("visionReady") and cfg.get("external"):
+                got = _xd_vision_cloud(cfg, data_url)
+                if got and got.get("text"):
+                    text = (got.get("text") or "")[:8000]
+                    mode, model = "vision", cfg.get("visionModel") or "vision"
+                    cloud_note = got.get("note") or ""
+        except Exception:
+            mode, model, cloud_note = "local", "小丹 · 本地多模态分析引擎", "云端视觉模型暂不可用，已用本地 OCR 结果分析"
+    a = _xd_analyze(text, image, ocr, name)
+    a["mode"], a["model"] = mode, model
+    if cloud_note:
+        a["cloudNote"] = cloud_note
+    # 落库（识别历史）与审计
+    try:
+        rec = {"id": a["id"], "at": a["at"], "by": who, "name": name,
+               "kind": a["scene"]["kind"], "kindLabel": a["scene"]["label"],
+               "subject": (a["subject"].get("label") if a["subject"].get("key") else ""),
+               "chars": a["ocr"]["chars"], "conf": a["ocr"]["conf"],
+               "quality": a["quality"]["score"], "summary": a["summary"][:200],
+               "text": a["ocr"]["clean"][:1500], "mode": mode}
+        with _DB_LOCK, conn() as c:
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('ai',?,?,?,?) "
+                      "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, "
+                      "by_name=excluded.by_name",
+                      ("vis_" + a["id"], json.dumps(rec, ensure_ascii=False), a["at"], who))
+            try:
+                _ai_audit(c, me, "ai_vision", "图片智能识别", a["id"], name or a["scene"]["label"],
+                          "—", "%s · %d 字 · 置信度 %d%%" % (a["scene"]["label"], a["ocr"]["chars"], a["ocr"]["conf"]),
+                          "场景=%s 学科=%s 题目=%d 数学可解=%d" % (a["scene"]["label"],
+                                                                a["subject"].get("label") or "未判定",
+                                                                a["layout"]["qCount"], a["math"]["count"]))
+            except Exception:
+                pass
+            c.commit()
+    except Exception:
+        pass
+    return {"ok": True, "analysis": a, "id": a["id"], "mode": mode, "model": model}, 200
+
+
+def _xd_vision_cloud(cfg, data_url):
+    """外部视觉模型：返回 {text, note}（OpenAI 兼容多模态接口）。"""
+    url = cfg["env"]["base"].rstrip("/") + "/chat/completions"
+    sys_p = ("你是 OCR 与图文理解助手。请识别图片中的全部文字（保持原有换行），并判断图片类型。"
+             '只输出 JSON：{"text":"识别到的文字","scene":"试卷/作文/通知/表格/奖状/手抄报/聊天截图/课文/其他"}。'
+             "看不清的字不要编造，用□代替。")
+    payload = {"model": cfg["visionModel"], "temperature": 0, "max_tokens": 1600,
+               "messages": [{"role": "system", "content": sys_p},
+                            {"role": "user", "content": [{"type": "text", "text": "请识别这张图片"},
+                                                          {"type": "image_url", "image_url": {"url": data_url}}]}]}
+    req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                 headers={"Content-Type": "application/json",
+                                          "Authorization": "Bearer " + cfg["env"]["key"]}, method="POST")
+    with urllib.request.urlopen(req, timeout=40) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    txt = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    m = re.search(r"\{[\s\S]*\}", txt)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            if isinstance(d, dict) and d.get("text"):
+                return {"text": str(d.get("text"))[:8000], "note": "已由外部视觉模型识别（%s）" % (d.get("scene") or "")}
+        except Exception:
+            pass
+    if len(txt) >= 4:
+        return {"text": txt[:8000], "note": "已由外部视觉模型识别"}
+    return None
+
+
+def h_xd_vision_history(q, me):
+    if not me:
+        return {"ok": True, "list": []}, 200
+    who = me["name"]
+    rows = []
+    with _DB_LOCK, conn() as c:
+        for r in c.execute("SELECT k, v FROM kv WHERE ns='ai' AND k LIKE 'vis_%' ORDER BY updated_at DESC LIMIT 80").fetchall():
+            try:
+                rec = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if isinstance(rec, dict) and rec.get("by") == who:
+                rows.append({k: rec.get(k) for k in ("id", "at", "name", "kind", "kindLabel", "subject", "chars",
+                                                     "conf", "quality", "summary", "text")})
+            if len(rows) >= 20:
+                break
+    return {"ok": True, "list": rows}, 200
+
+
+def h_xd_capabilities(me):
+    cfg = _ai_teach_cfg()
+    vendor = os.path.join(BASE, "js", "vendor", "tesseract")
+    local_ocr = all(os.path.isfile(os.path.join(vendor, f)) for f in
+                    ("tesseract.min.js", "worker.min.js", "tesseract-core-simd-lstm.wasm.js",
+                     "chi_sim.traineddata", "eng.traineddata"))
+    return {
+        "ok": True, "version": XD_VERSION, "name": "小丹",
+        "ocr": {"engine": "browser-tesseract", "local": local_ocr, "langs": ["chi_sim", "eng"],
+                "vendor": "/js/vendor/tesseract/",
+                "cdnFallback": "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/",
+                "serverTesseract": bool(shutil.which("tesseract")),
+                "cloudVision": bool(cfg.get("visionReady") and cfg.get("external")),
+                "maxSide": 1800, "maxMB": 20},
+        "voice": {"asr": "browser-webspeech", "tts": "browser-speechsynthesis",
+                  "cloud": False, "lang": "zh-CN"},
+        "chat": {"online": bool(cfg.get("externalReady") and cfg.get("external")),
+                 "model": cfg["env"]["model"] if cfg.get("externalReady") else "小丹 · 本地多模态引擎",
+                 "intents": ["greet", "help", "time", "quiz", "math", "poem", "idiom", "english",
+                             "translate", "study", "summarize", "kb", "vision_summary", "vision_solve"]},
+        "limits": {"visionPerMin": 30, "chatPerMin": 40, "guestChatPerMin": 12, "imageMaxMB": 20},
+        "features": ["图片转文字（OCR）", "文字区域定位框", "试卷 / 作文 / 通知 / 表格 / 奖状 / 截图识别",
+                     "学科与年级判定", "题目抽取与题型分类", "四则运算与解方程分步求解", "单位换算",
+                     "古诗文与成语匹配", "实体抽取（时间 / 金额 / 数量）", "作文点评", "语音对话",
+                     "发帖附件自动识别图中文字"],
+    }, 200
 
 
 if __name__ == "__main__":

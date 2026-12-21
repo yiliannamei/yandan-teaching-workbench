@@ -12,7 +12,7 @@
 
   var ICO = function(i){ return (window.icon ? icon(i) : ''); };
   var AI = window.AIUI || (window.AIUI = {
-    tab: 'ask', cfg: null, list: [], all: null, stats: null, loaded: false, loading: null,
+    tab: 'chat', cfg: null, list: [], all: null, stats: null, loaded: false, loading: null,
     err: '', last: null, preview: null, localLast: null, openId: ''
   });
   var IM = window.IMPACT || (window.IMPACT = { stats: null, forum: null, ping: null, loading: null, loaded: false });
@@ -204,13 +204,13 @@
 
   function tabsBar(){
     var cfg = AI.cfg || {};
-    var tabs = [['ask', '问小丹', 'bulb'], ['published', '已公开问答', 'msg'], ['stats', '效果统计', 'chart']];
+    var tabs = [['chat', '和小丹对话', 'msg'], ['ocr', '图片识别', 'scan'], ['ask', '问小丹（先审后发）', 'bulb'], ['published', '已公开问答', 'msg'], ['stats', '效果统计', 'chart']];
     if(AI.cfg && AI.cfg.canReview){
       var n = 0;
       if(AI.all) n = AI.all.filter(function(x){ return x.status === 'pending' || x.status === 'escalated'; }).length;
-      tabs.splice(2, 0, ['review', '教师审核台', 'shield', n]);
+      tabs.splice(4, 0, ['review', '教师审核台', 'shield', n]);
     }
-    if(tabs.map(function(t){ return t[0]; }).indexOf(AI.tab) < 0) AI.tab = 'ask';
+    if(tabs.map(function(t){ return t[0]; }).indexOf(AI.tab) < 0) AI.tab = 'chat';
     return '<div class="gov-tabs ai-tabs" role="tablist">' + tabs.map(function(t){
       return '<button type="button" role="tab" aria-selected="' + (AI.tab === t[0]) + '" class="gov-tab' + (AI.tab === t[0] ? ' on' : '') + '" data-act="ai-tab" data-tab="' + t[0] + '">' + t[1]
         + (t[3] ? '<i>' + t[3] + '</i>' : '') + '</button>';
@@ -416,6 +416,7 @@
   /* 能力中心：把 AI 助教与 v19/v21 的 AI 能力串成一条线（整合入口） */
   function aiCapStrip(){
     var caps = [
+      ['ai', '多模态小丹', '图片转文字 · 试卷 / 作文 / 通知识别 · 语音聊天', 'scan'],
       ['lessonai', 'AI 备课讲评', '错题表 → 讲评提纲 + 分层练习，教师终审入库', 'edit'],
       ['toolbox?tool=comment', '五育评语', '德智体美劳 30 个观察标签 → 个性化评语草稿', 'doc'],
       ['toolbox?tool=ai', 'AI 摘要分类', '本地规则摘要 + 12 类自动分类，离线可用', 'bulb'],
@@ -446,6 +447,22 @@
     } else {
       banner = '<div class="ai-banner ai-banner-warn">' + ICO('cloud') + '<div><b>正在重新连接校内服务…</b><span>暂时连不上服务器（' + esc2(AI.err || '网络波动') + '）。小丹已切换为本地离线知识，每 5 秒自动重连；恢复后自动加载校内知识库，也可以直接问，不会卡住。</span></div>'
         + '<button type="button" class="btn sm primary" data-act="ai-retry">立即重试</button></div>';
+    }
+    if((AI.tab === 'chat' || AI.tab === 'ocr') && window.XD && window.XDOcr){
+      var obody = AI.tab === 'chat' ? XD.chatPanel() : XD.ocrPanel();
+      AI.prefill = '';
+      return '<div class="idn-page ai-page">'
+        + hero('AI ASSISTANT · 多模态 AI 助教', 'AI 助教 · 小丹',
+            '离线演示模式：可以体验「图片转文字（OCR）」与对话界面；启动服务器（server.py）后，小丹会判断图片类型、学科、题目并分步解答，还能语音聊天、查校内资料。',
+            '<button type="button" class="btn primary" data-act="xd-voice">' + ICO('mic') + '语音聊天</button>'
+            + '<button type="button" class="btn ghost" data-act="ai-tab" data-tab="ocr">' + ICO('scan') + ' 图片识别</button>'
+            + '<button type="button" class="btn ghost" data-act="ai-tab" data-tab="ask">' + ICO('bulb') + ' 问小丹（离线知识）</button>'
+            + '<button type="button" class="btn ghost" data-act="ai-guide">' + ICO('doc') + ' 使用说明</button>',
+            '<div class="idn-hero-side gov-side"><div class="gov-side-n"><b>OCR</b><span>图片转文字</span></div><div class="gov-side-n"><b>0</b><span>数据出校</span></div></div>')
+        + tabsBar()
+        + '<div class="gov-body ai-body">' + banner + obody + '</div>'
+        + aiCapStrip()
+        + '</div>';
     }
     var samples = (cfg.samples && cfg.samples.length ? cfg.samples : LOCAL_FAQ.map(function(f){ return f.q; }));
     var last = '';
@@ -498,15 +515,19 @@
       + '<div class="gov-side-n"><b>' + (real.autoRate || 0) + '%</b><span>自动解决率</span></div>'
       + '</div>';
 
-    var body = AI.tab === 'ask' ? askPanel()
+    var body = AI.tab === 'chat' ? (window.XD ? XD.chatPanel() : askPanel())
+      : AI.tab === 'ocr' ? (window.XD ? XD.ocrPanel() : askPanel())
+      : AI.tab === 'ask' ? askPanel()
       : AI.tab === 'published' ? publishedList()
       : AI.tab === 'review' ? reviewPanel()
       : statsPanel();
 
     return '<div class="idn-page ai-page">'
-      + hero('AI ASSISTANT · 校内 AI 助教', 'AI 助教 · 小丹',
-          esc2(cfg.welcome || '回答校内日常问题：带出处、标「AI 生成」、老师审核后公开；拿不准就转人工。'),
-          '<button type="button" class="btn primary" data-act="ai-tab" data-tab="ask">' + ICO('bulb') + '问小丹</button>'
+      + hero('AI ASSISTANT · 多模态 AI 助教', 'AI 助教 · 小丹',
+          '会看图的 AI 助教：拍照 / 上传图片 → 把图里的字认出来，判断试卷 / 作文 / 通知 / 表格，抽题、解方程、点评作文；还能像豆包一样语音聊天。校内问答带出处、先审后发、数据不出校。',
+          '<button type="button" class="btn primary" data-act="xd-voice">' + ICO('mic') + '语音聊天</button>'
+          + '<button type="button" class="btn ghost" data-act="ai-tab" data-tab="ocr">' + ICO('scan') + ' 图片识别</button>'
+          + '<button type="button" class="btn ghost" data-act="ai-tab" data-tab="ask">' + ICO('bulb') + ' 问小丹</button>'
           + '<button type="button" class="btn ghost" data-act="ai-guide">' + ICO('doc') + ' 使用说明</button>'
           + '<button type="button" class="btn ghost" data-act="route" data-route="impact">效果看板</button>'
           + '<button type="button" class="btn ghost" data-act="route" data-route="modqueue">治理日志</button>', side)
@@ -636,23 +657,30 @@
     var kbN = (cfg.kb && cfg.kb.total) || 0;
     var h = '<div class="modal-head"><h3>' + ICO('bulb') + ' AI 助教 · 小丹 使用说明</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
       + '<div class="ai-guide">'
-      +   '<h4>一、从哪里进（三个入口都能用）</h4>'
+      +   '<h4>一、小丹的新本领（多模态 · 会看会听会说）</h4>'
+      +   '<ul>'
+      +     '<li><b>语音聊天（像豆包一样）</b>：点标题下的「语音聊天」→ 直接说话，小丹识别后马上回答并用语音读出来；她说话时点一下就能<b>打断</b>，打开「连续对话」可一问一答不用反复点。建议用 Chrome / Edge，并允许麦克风。不想说话也可以在面板底部打字。</li>'
+      +     '<li><b>图片识别 · 图片变文字</b>：切到「图片识别」页签 → 拖入 / 选择 / 粘贴（Ctrl+V）/ 手机拍照，或直接点「示例：数学试卷」「示例：学校通知」体验。识别引擎装在本地，<b>离线可用、图片不出校</b>；识别出的文字可以改，改完点「重新分析」。</li>'
+      +     '<li><b>智能理解</b>：自动判断图片类型（试卷 / 作文 / 通知 / 表格）、学科和年级，抽取题目；数学题直接给分步解答，作文给点评与修改建议，通知 / 表格给要点摘要。识别结果可一键「发给小丹」「去发帖」。</li>'
+      +     '<li><b>发帖带附件也能识字</b>：在社区发帖 / 回帖时选择图片附件，会自动识别图里的文字并填进「图片文字识别」框，可修改后随帖发布；帖子详情里可展开原文、一键复制，全站搜索也能搜到图里的字。</li>'
+      +   '</ul>'
+      +   '<h4>二、从哪里进（三个入口都能用）</h4>'
       +   '<ul>'
       +     '<li><b>首页顶部</b>「AI 助教 · 小丹」入口条 → 点「问小丹」或下面的示例问题</li>'
       +     '<li><b>页面顶栏右侧</b>「问小丹」按钮（任何页面都能点，直接进提问）</li>'
       +     '<li><b>左侧菜单</b>「交流分享 → AI 助教小丹」</li>'
       +   '</ul>'
-      +   '<h4>二、三步就能用</h4>'
+      +   '<h4>三、三步就能用</h4>'
       +   '<ol>'
       +     '<li><b>提问</b>：在输入框把问题写清楚（如「孩子发烧要请假，需要怎么和老师说？」），也可以直接点下面「试试这样问」的示例；家长 / 学生先选身份，再点「问小丹」。</li>'
       +     '<li><b>读回答</b>：回答上方标「AI 生成」，下方列出「出处」（来自哪条通知 / 常见问题 / 教研话题 / 作息表，共 ' + kbN + ' 条校内资料）；找不到依据时小丹会直说不知道并转交老师。</li>'
       +     '<li><b>老师审核后公开</b>：每条回答先进入「教师审核台」，老师可修改 / 发布 / 驳回 / 转人工；审核通过的会出现在「已公开问答」，大家都能查。</li>'
       +   '</ol>'
-      +   '<h4>三、可以问什么（校内公开信息）</h4>'
+      +   '<h4>四、可以问什么（校内公开信息）</h4>'
       +   '<p>上下学接送时间、请假流程、作业与课后服务、校历与活动安排、食堂与作息、常见办事流程等。示例：孩子发烧怎么请假？课后服务到几点？周四为什么没有书面作业？</p>'
-      +   '<h4>四、不可以问什么</h4>'
+      +   '<h4>五、不可以问什么</h4>'
       +   '<p>涉及学生隐私、成绩排名、健康与安全的问题不会自动回答，会直接转交老师处理（页面会提示「已转人工」）。</p>'
-      +   '<h4>五、登录 / 不登录有什么区别</h4>'
+      +   '<h4>六、登录 / 不登录有什么区别</h4>'
       +   '<ul>'
       +     '<li><b>不登录（访客）</b>：也能直接问，每分钟 5 次，记录标为「访客」，回答同样带出处、同样进老师审核。</li>'
       +     '<li><b>登录后</b>：每分钟 12 次；提问记到你名下，可回看自己的提问、点「有帮助 / 没帮助」、一键转人工。</li>'
@@ -664,7 +692,7 @@
   };
 
   Actions['ai-tab'] = function(ds){
-    AI.tab = ds.tab || 'ask';
+    AI.tab = ds.tab || 'chat';
     if(AI.tab === 'review' && AI.cfg && AI.cfg.canReview && !AI.all && serverMode()){
       Net.req('ai/qas?status=all&demo=1&limit=100').then(function(r){ if(r && r.ok) AI.all = r.list || []; App.render(); }, function(){ App.render(); });
     }
@@ -776,7 +804,7 @@
   /* 首页 AI 卡片快捷提问：带问题跳到 AI 助教并自动填入 */
   Actions['home-ai-ask'] = function(ds){
     AI.prefill = ds.q || '';
-    if(AI.tab !== 'ask') AI.tab = 'ask';
+    AI.tab = 'chat';
     App.go('ai');
   };
 

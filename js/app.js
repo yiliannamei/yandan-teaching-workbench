@@ -103,6 +103,8 @@ const App = {
       setTimeout(animateCounts, 20);
     }
     if(changed) window.scrollTo(0, 0);
+    /* v25.0：多模态小丹页面的渲染后钩子（滚动到底、绑定拖拽/粘贴、绘制文字框） */
+    if(window.XD && XD.afterRender){ try{ XD.afterRender(); }catch(e){} }
   },
   markNav(){
     const hub = (window.HUB_OF && window.HUB_OF[this.route]) || '';

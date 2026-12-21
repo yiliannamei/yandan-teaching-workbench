@@ -788,7 +788,7 @@
       if(C.sort === 'solved' && !hasBest) return false;
       if(C.sort === 'unsolved' && hasBest) return false;
       if(q){
-        var hay = (p.title + ' ' + p.body + ' ' + (p.tags || []).join(' ') + ' ' + (p.author || '')).toLowerCase();
+        var hay = (p.title + ' ' + p.body + ' ' + (p.tags || []).join(' ') + ' ' + (p.author || '') + ' ' + ((p.attach && p.attach.ocrText) || '')).toLowerCase();
         if(hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -1349,9 +1349,13 @@
     var attach = '';
     if(post.attach && post.attach.url){
       var isImg = /\.(png|jpe?g|gif|webp|bmp)([?#].*)?$/i.test(String(post.attach.url)) || /^image\//.test(post.attach.type || '');
-      attach = isImg
-        ? '<figure class="cm-figure"><img class="cm-img cm-img-big" src="' + esc(post.attach.url) + '" alt="' + esc(post.attach.name || '图片附件') + '" loading="lazy"><figcaption>' + (window.icon ? icon('doc') : '') + esc(post.attach.name || '图片附件') + '</figcaption></figure>'
-        : '<a class="cm-attach" href="' + esc(post.attach.url) + '" target="_blank" rel="noopener">' + (window.icon ? icon('doc') : '') + '<span>' + esc(post.attach.name || '附件') + '</span></a>';
+      var _ocr = String(post.attach.ocrText || '').trim();
+      var ocrHtml = _ocr ? '<details class="cm-ocr-detail"><summary>' + (window.icon ? icon('scan') : '') + '图片文字识别（' + _ocr.replace(/\s/g, '').length + ' 字）· 点击展开</summary>'
+        + '<div class="tx" id="cm-ocr-tx">' + esc(_ocr) + '</div>'
+        + '<div class="tx" style="padding-top:0"><button type="button" class="btn xs ghost" data-act="cm-ocr-copy" data-id="' + esc(post.id) + '">' + (window.icon ? icon('copy') : '') + '复制识别文字</button></div></details>' : '';
+      attach = (isImg
+        ? '<figure class="cm-figure"><img class="cm-img cm-img-big" src="' + esc(post.attach.url) + '" alt="' + esc(post.attach.name || '图片附件') + '" loading="lazy"><figcaption>' + (window.icon ? icon('doc') : '') + esc(post.attach.name || '图片附件') + (window.icon ? ' <span class="cm-badge-ocr">' + icon('scan') + '已识别图中文字</span>' : '') + '</figcaption></figure>'
+        : '<a class="cm-attach" href="' + esc(post.attach.url) + '" target="_blank" rel="noopener">' + (window.icon ? icon('doc') : '') + '<span>' + esc(post.attach.name || '附件') + '</span></a>') + ocrHtml;
     }
     var poll = post.pollId ? pollHtml(post) : '';
     /* v14：相关话题推荐（Discourse 的 suggested topics 思路）：同板块或同标签，最多 4 条 */
@@ -1473,7 +1477,8 @@
       +   '<input id="cm-f-tags" maxlength="80" placeholder="用逗号或空格分隔，例如：科学, 小组合作, 实验教学" value="' + esc(f.tags || '') + '"></div>'
       + (editing ? '' : '<div class="cm-form-row"><label>附件（可选）</label>'
       +   '<input id="cm-f-file" type="file" aria-label="上传附件">'
-      +   '<span class="cm-form-hint">支持课件、图片、文档、音视频；单文件上限以当前岗位额度为准（教师最高 500MB，管理员 2GB）。</span></div>')
+      +   '<span class="cm-form-hint">支持课件、图片、文档、音视频；单文件上限以当前岗位额度为准（教师最高 500MB，管理员 2GB）。<b style="color:var(--ai-deep)">选择图片附件后会自动识别图中文字，随帖保存、可被搜索。</b></span>'
+      +   '<div id="cm-ocr-slot"></div></div>')
       + (editing ? '' : '<div class="cm-form-row cm-poll-build">'
       +   '<label class="cm-switch"><input type="checkbox" id="cm-f-haspoll"' + (f.hasPoll ? ' checked' : '') + '><span>附带一个投票</span></label>'
       +   '<div id="cm-poll-fields" class="cm-poll-fields"' + (f.hasPoll ? '' : ' hidden') + '>'
@@ -1640,7 +1645,13 @@
       + '<p class="cm-rules-p"><b>版主做什么：</b>置顶好帖、加精推荐、维护本版秩序、及时答疑；版主身份会在话题卡片、详情、回帖与最佳答案旁显示「版主」徽章（当前所在板块）。跨板块治理仍由管理员负责。</p></div>'
       + '<div class="modal-foot"><button class="btn primary" data-act="close-modal">知道了</button></div>');
   };
-  Actions['cm-form-cancel'] = function(){ C.form = null; C.editing = null; C._draftRestored = false; closeModal(); };
+  Actions['cm-form-cancel'] = function(){ C.form = null; C.editing = null; C._draftRestored = false; if(window.CMOCR) CMOCR.reset(); closeModal(); };
+  Actions['cm-ocr-copy'] = function(ds){
+    var p = findPost(ds.id);
+    var t = (p && p.attach && p.attach.ocrText) || '';
+    if(!t){ toast('这个话题没有识别文字'); return; }
+    try{ navigator.clipboard.writeText(t); toast('已复制识别文字'); }catch(e){ toast('复制失败，请手动选择文字'); }
+  };
   Actions['cm-draft-save'] = function(){
     var f = readForm();
     if(!f.title && !f.body){ toast('先写一点内容再存草稿'); return; }
@@ -1737,6 +1748,7 @@
       chain = chain.then(function(){ return Social.putPost(p); });
       afterWrite(chain, editing ? '话题已更新' : '话题已发布，感谢你的分享', function(){
         if(!editing) draftClear();
+        if(window.CMOCR) CMOCR.reset();
         C._draftRestored = false;
         C.form = null; C.editing = null;
         C.openId = p.id;
@@ -1754,7 +1766,10 @@
         toast('正在上传附件…');
         Net.upload(file).then(function(r){
           if(!r || !r.ok){ toast((r && r.error) || '附件上传失败'); return; }
-          doSave({ name: file.name, url: r.url || ('share_files/' + encodeURIComponent(r.name || file.name)), size: file.size });
+          var _att = { name: file.name, url: r.url || ('share_files/' + encodeURIComponent(r.name || file.name)), size: file.size, type: file.type || '' };
+          var _o = (window.CMOCR && CMOCR.read) ? CMOCR.read() : null;
+          if(_o && _o.text){ _att.ocrText = _o.text; _att.ocrConf = _o.conf || 0; _att.ocrAt = nowIso(); }
+          doSave(_att);
         }, function(){ toast('附件上传失败，请稍后再试'); });
       }else{
         doSave(null);
