@@ -28,6 +28,41 @@
   食堂菜谱 / 问卷调研（多题）/ 版权登记）、**离线二维码**（去掉外网接口）、**本地规则 AI 摘要与自动分类**、
   **古诗词飞花令 / 文本处理 / 图片加水印**四件新工具；配色统一为 v21.0「樱雾花漾」令牌并重排版面
 
+### v24.1 数据同步与三种上线方式（GitHub Pages 静态演示 / Render 动态部署 / 本机 + 公网隧道）
+
+> 用户诉求：数据要同步；能在 GitHub 中访问；要一个可公网访问、数据可维护管理的地址。
+
+**一、数据同步（本机为唯一数据源）**
+
+- 数据库：`data/workbench.db`（SQLite，含 10 个账号、13 篇示范帖、166 条 KV、审核与日志）；`python build_full_package.py` 前会 `PRAGMA wal_checkpoint(TRUNCATE)` 并把最新库打进 `完整包.zip`；`build_github_package.py` 自动剔除 `data/*.db`、`data/admin_code.txt`、`backups/`、`share_files/`（密钥与数据不进仓库）。
+- 本机与公网隧道访问的是**同一个库**：浏览器里注册、发帖、审核、改权限、上传附件都即时落库；后台「校务管理 → 维护备份」可一键备份 / 下载整库；「数据中台」可筛选 / 脱敏 / 导出 CSV·Excel·JSON。
+
+**二、GitHub 上传（三步，仓库已备好 CI）**
+
+```bash
+cd yandan-v22
+git remote add origin https://github.com/<你的用户名>/<仓库名>.git
+git push -u origin master
+```
+
+- 仓库已含 `.github/workflows/ci.yml`（每次 push 自动跑 `python tests/test_v22.py` 216 项）、`Dockerfile`、`render.yaml`、`Procfile`、`.nojekyll`。
+- **GitHub Pages（静态演示）**：仓库 Settings → Pages → Source 选 `master` / `root` → 得到 `https://<用户名>.github.io/<仓库名>/`。GitHub Pages 只能托管静态文件，没有 Python 后端时前端会自动降级为**浏览器本地演示模式**（数据存在浏览器 localStorage，可浏览全部页面、演示数据、AI 工具与角色矩阵，但注册 / 发帖不落服务器库）。
+- **动态论坛（完整后端 + SQLite）**：GitHub Pages 跑不了 `server.py`，需要能运行 Python 的托管：
+  - **Render 一键部署**：New → Blueprint → 选该仓库（读取 `render.yaml`，启动命令 `python server.py`，自动注入 `PORT`）；或 New → Web Service，Build `python -m py_compile server.py`，Start `python server.py`。
+  - **Railway / Zeabur / Fly.io**：直接用 `Procfile` 或 `Dockerfile`（`CMD ["python", "server.py"]`，监听 `0.0.0.0:$PORT`）。
+  - 注意：Render 免费实例磁盘是临时的，重启 / 重新部署会回到仓库状态（仓库不含数据库）——请定期在后台「维护备份」下载备份；要长期保存数据请挂持久盘，或改用本机 + 隧道 / 云服务器。
+- **本机 + 公网隧道（当前即用）**：`python 公网访问.py --port 5173`（或双击 `公网访问.bat`），当前地址写入 `data/公网地址.txt` 与左侧栏「公网地址」；Tunnelmole 会话内地址不换，重启会换新地址；固定地址需自备 Cloudflare 命名隧道 / ngrok token（见《公网访问说明.html》）。
+
+**三、数据维护入口（管理员登录后）**
+
+| 需求 | 入口 |
+|---|---|
+| 审核待审帖 / 评论 / 影音，退回填原因，下架 / 置顶 / 加精 / 删除 | 校园管理 → 审核中心 `#/modqueue`「待审内容」 |
+| 筛选 / 脱敏 / 导出数据（CSV·Excel·JSON·打印） | 校园管理 → 数据中台 `#/datacenter` |
+| 账号角色、岗位权限组、能力矩阵 | 校园管理 → 用户与权限 / 角色与权限 `#/roles` |
+| 整库备份 / 下载 / 恢复、自动备份（每 6 小时） | 校务管理 → 维护备份 |
+| 审核策略（先审后发 / 先发后审 / 信誉阈值） | 审核中心 → 策略卡（仅超级管理员可改） |
+
 ### v24.0 更新 · 九类角色 × 先审后发审核流 × 审核中心（待审队列 / 审核策略 / 全量操作日志）
 
 > 用户诉求：系统需要设置超级管理员 / 学校管理员 / 学校领导 / 教委领导 / 教师 / 家长 / 学生 / 技术爱好者 / 访客九类角色；所有用户发布的帖子、图片、视频、音频、文档、评论、回复、投票、工具链接和附件默认进入待审核；审核流程 7 条（提交 → 学校管理员或栏目负责人审核 → 通过公开 → 不通过填写原因退回 → 已发布可编辑 / 下架 / 置顶 / 加精 / 归档 / 删除 → 评论先审后发或按信誉自动放行 → 所有审核 / 删除 / 置顶 / 编辑 / 权限变更 / 文件下载写操作日志）。

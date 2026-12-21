@@ -21,7 +21,8 @@ INCLUDE = [
     '.gitignore', '.dockerignore', 'Dockerfile', 'deploy.manifest.json',
     'build_single.py', 'build_github_package.py', 'build_full_package.py',
     'css/v15.css', 'css/wucai.css', 'css/blush.css', 'css/v22.css', 'css/v23.css',
-    'sw.js', 'manifest.webmanifest', 'icon.svg', 'docs/v23-架构设计.md', 'docs/v24-角色与审核.md',
+    'sw.js', 'manifest.webmanifest', 'icon.svg', 'render.yaml', 'Procfile', '.nojekyll',
+    'docs/v23-架构设计.md', 'docs/v24-角色与审核.md',
     'tests/test_v22.py', 'tests/test_public.py', '.github/workflows/ci.yml',
 ]
 DIRS = ['js']
