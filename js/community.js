@@ -1719,7 +1719,8 @@
       pollCfg = { q: f.pq, opts: opts, multi: f.pm, anon: f.pa, pd: f.pd };
     }
     var fileEl = document.getElementById('cm-f-file');
-    var file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0] : null;
+    var file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0]
+      : ((window.CMOCR && CMOCR.pendingFile) ? CMOCR.pendingFile() : null);
     var doSave = function(attach){
       var now = nowIso();
       var p;

@@ -614,7 +614,7 @@
       }
     }).then(function (out) {
       XD.ocr = {
-        status: 'done', name: name || (file && file.name) || '图片', url: out.url, img: out.img,
+        status: 'done', name: name || (file && file.name) || '图片', url: out.url, img: out.img, file: file,
         stats: out.stats, ocr: out.ocr, analysis: out.analysis, offline: !!out.offline,
         note: out.analysisErr || '', editText: (out.ocr && out.ocr.text) || '', showBox: true,
         p: 100, stage: '识别完成'
@@ -802,6 +802,7 @@
       } else if (t.id === 'xd-ocr-file' || t.id === 'xd-ocr-cam-file') {
         runOcr(f); t.value = '';
       } else if (t.id === 'cm-f-file') {
+        cmPending = null;
         if (/^image\//.test(f.type || '') || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || '')) cmOcrPick(f, 'attach');
       } else if (t.id === 'cm-f-img') {
         if (/^image\//.test(f.type || '')) cmOcrPick(f, 'inline');
@@ -883,6 +884,8 @@
 
   /* ---------------- 发帖附件 OCR ---------------- */
   var cmOcr = { text: '', conf: 0, status: 'idle', name: '', scope: '', err: '' };
+  /* 从「图片识别 → 去发帖」带进来的本机图片：提交时随帖上传（用户重新选附件则作废） */
+  var cmPending = null;
 
   function cmOcrBoxHtml() {
     if (cmOcr.status === 'idle') return '';
@@ -895,7 +898,8 @@
         + '<div class="b"><button type="button" data-act="cm-ocr-retry">重试</button><button type="button" data-act="cm-ocr-drop">不用了</button></div>';
     } else {
       var n = (cmOcr.text || '').replace(/\s/g, '').length;
-      h = '<div class="h">' + ico('scan') + '已识别图片文字 <span class="xd-pill mint">' + n + ' 字 · 置信度 ' + cmOcr.conf + '%</span><span class="sp"></span>'
+      h = '<div class="h">' + ico('scan') + '已识别图片文字 <span class="xd-pill mint">' + n + ' 字 · 置信度 ' + cmOcr.conf + '%</span>'
+        + (cmPending ? '<span class="xd-pill">原图随帖上传</span>' : '') + '<span class="sp"></span>'
         + '<span style="font-weight:500;color:var(--ink2)">' + esc(cmOcr.name || '') + '</span></div>'
         + '<textarea id="cm-ocr-text" spellcheck="false" placeholder="识别到的文字（可修改）" aria-label="识别到的文字">' + esc(cmOcr.text || '') + '</textarea>'
         + '<div class="b"><button type="button" data-act="cm-ocr-insert">' + (cmOcr.scope === 'inline' ? '插入到正文' : '插入正文开头') + '</button>'
@@ -1107,7 +1111,12 @@
           if (body && !body.value) {
             body.value = '【图片识别文字】\n' + (text || '') + (a.summary ? '\n\n【智能分析】\n' + a.summary : '');
           }
-          if (window.toast) toast('已把识别文字填入发帖正文，可继续修改');
+          /* v25.1：把识别页上传的本机图片一起带进帖子（原图随帖上传，附件可展开看识别文字） */
+          var _f = o.file || (window.XD && XD.ocr && XD.ocr.file) || null;
+          if (_f && window.CMOCR && CMOCR.setPending) {
+            CMOCR.setPending(_f, o.name || _f.name || '图片', text || '', (o.ocr && o.ocr.conf) || 0);
+          }
+          if (window.toast) toast(_f ? '已带入本机图片与识别文字，可直接发布' : '已把识别文字填入发帖正文，可继续修改');
         }, 160);
       } catch (e) { toast('已复制文字，可手动粘贴到论坛发帖'); }
     } else toast('已复制识别文字，可到论坛发帖粘贴');
@@ -1142,9 +1151,19 @@
   /* 供社区发帖提交时读取 OCR 文字 */
   window.CMOCR = {
     read: function () { return cmReadOcr(); },
-    reset: function () { cmOcr = { status: 'idle', text: '', conf: 0, name: '', scope: '', err: '' }; },
+    reset: function () { cmOcr = { status: 'idle', text: '', conf: 0, name: '', scope: '', err: '' }; cmPending = null; },
     html: function () { return cmOcrBoxHtml(); },
-    state: cmOcr
+    state: cmOcr,
+    pendingFile: function () { return cmPending && cmPending.file ? cmPending.file : null; },
+    pendingName: function () { return cmPending ? (cmPending.name || '') : ''; },
+    /* 把识别页的本机图片 + 已有识别结果直接带进发帖弹窗（不重复 OCR） */
+    setPending: function (file, name, text, conf) {
+      if (!file) return;
+      cmPending = { file: file, name: name || file.name || '图片' };
+      cmOcr = { status: 'done', text: text || '', conf: conf || 0, name: cmPending.name, scope: 'attach', err: '' };
+      if (!String(cmOcr.text || '').trim()) { cmOcr.status = 'err'; cmOcr.err = '没有识别到文字，仍可随帖上传'; }
+      cmOcrRender();
+    }
   };
 
   /* ---------------- afterRender 钩子（由 app.js 调用） ---------------- */
