@@ -57,9 +57,9 @@ td code{background:#f4f1fa;color:#7c5cc4;padding:1px 6px;border-radius:5px;font-
     <table>
       <tr><th>账号</th><th>角色</th><th>初始密码</th><th>权限说明</th></tr>
       <tr><td>管理员</td><td>超级管理员</td><td><code>见 data/admin_code.txt</code></td><td>全站治理：审核策略、版块权限、用户管理、整库备份恢复；免审直接发布</td></tr>
-      <tr><td>校管-王主任</td><td>学校管理员</td><td><code>你的初始密码</code></td><td>审核队列、用户与栏目管理；免审直接发布</td></tr>
-      <tr><td>校领导-李校长</td><td>学校领导</td><td><code>你的初始密码</code></td><td>查看全校教学 / 德育 / 活动统计，发布通知批示；先发后审</td></tr>
-      <tr><td>教委-张督学</td><td>教委领导</td><td><code>你的初始密码</code></td><td>只读查看全校数据与检索，不修改校内数据</td></tr>
+      <tr><td>校管-王主任</td><td>学校管理员</td><td><code>Ydxx@2026</code></td><td>审核队列、用户与栏目管理；免审直接发布</td></tr>
+      <tr><td>校领导-李校长</td><td>学校领导</td><td><code>Ydxx@2026</code></td><td>查看全校教学 / 德育 / 活动统计，发布通知批示；先发后审</td></tr>
+      <tr><td>教委-张督学</td><td>教委领导</td><td><code>Ydxx@2026</code></td><td>只读查看全校数据与检索，不修改校内数据</td></tr>
     </table>
     <div class="ok">✅ 以上账号已用初始密码实测登录通过。</div>
     <div class="hl">⚠️ <b>安全提醒：</b>首次登录后请立即修改初始密码。管理口令（<code>data/admin_code.txt</code>）用于注册管理类账号，请妥善保管，不要写进公开文档或提交到公开仓库。</div>
@@ -69,7 +69,7 @@ td code{background:#f4f1fa;color:#7c5cc4;padding:1px 6px;border-radius:5px;font-
     <h2><span class="n">3</span>其他账号</h2>
     <table>
       <tr><th>账号</th><th>角色</th><th>说明</th></tr>
-      <tr><td>张丽娟 / 李伟 / 王芳 / 赵磊 / 陈晓 / 刘敏 / 周航</td><td>教师</td><td>示范教师账号，密码为初始统一密码 <code>你的初始密码</code>（登录后建议修改）</td></tr>
+      <tr><td>张丽娟 / 李伟 / 王芳 / 赵磊 / 陈晓 / 刘敏 / 周航</td><td>教师</td><td>示范教师账号，密码为初始统一密码 <code>Ydxx@2026</code>（登录后建议修改）</td></tr>
       <tr><td>林小雨 / 陈一鸣</td><td>访客</td><td>只读体验账号</td></tr>
       <tr><td colspan="3" class="small">教师 / 技术爱好者 / 家长 / 访客可在登录页自助注册；学生与所有管理类账号须用管理口令创建。</td></tr>
     </table>
@@ -91,6 +91,20 @@ td code{background:#f4f1fa;color:#7c5cc4;padding:1px 6px;border-radius:5px;font-
       · <b>全站发帖可带附件</b>：38 个讨论区 + 4 个论坛，发帖回帖均可上传；<br>
       · <b>九类角色 + 审核流程</b>：角色与权限矩阵 <code>#/roles</code>、审核中心 <code>#/modqueue</code>；<br>
       · 完整功能与更新记录见 <code>README.md</code> 与 <code>docs/</code> 目录。
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">6</span>管理员如何彻底删除数据（v26.2 新增）</h2>
+    <div class="small" style="font-size:13px;line-height:1.9">
+      以前删除只是「软删除」（藏起来、进回收站，数据还在库里），现在超级管理员可以真正物理删除，长期维护数据：
+      <ol style="margin:6px 0 0 0;padding-left:20px">
+        <li><b>光影社区删视频</b>：打开任意影音 → 详情右下角「删除」按钮（仅管理员可见），确认后连条目、评论、对应文件一起删掉；</li>
+        <li><b>社区彻底删帖</b>：论坛页「回收站」里，每个话题 / 评论旁有「彻底删除」按钮，物理移除，不可恢复；</li>
+        <li><b>数据维护面板</b>：校务管理 <code>#/admin</code> → 「维护备份」标签 →「数据概览与硬删除」，可查看各模块数据量、按命名空间浏览条目、逐条彻底删除；</li>
+        <li>删除前建议先点「立即备份」；所有硬删除都会记入「审计日志」，可查谁在何时删了什么。</li>
+      </ol>
+      <p style="color:var(--danger,#C0504D);margin:8px 0 0">注意：硬删除不可恢复，私信数据受保护不通过通用接口删除。</p>
     </div>
   </div>
 
