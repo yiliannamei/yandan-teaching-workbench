@@ -25,6 +25,7 @@ const NAV = [
   { r: 'teaching',    t: '教学工作',   i: 'doc',    g: '教学教研' },
   { r: 'toolbox',     t: '教学百宝箱', i: 'bulb',   g: '教学教研' },
   { r: 'lessonai',    t: 'AI 备课讲评', i: 'edit',   g: '教学教研' },
+  { r: 'aiwork',      t: 'AI 工作台',   i: 'bulb',   g: '教学教研' },
   { r: 'poetry',      t: '古诗词 · 成语', i: 'star', g: '教学教研' },
   { r: 'subjecttools', t: '学科工具',  i: 'flask',  g: '教学教研' },
   { r: 'resourcehub', t: '资源库',     i: 'cloud',  g: '教学教研' },
@@ -41,6 +42,8 @@ const NAV = [
   { r: 'govconfig',   t: '治理设置',   i: 'gear',   g: '治理与开放' },
   { r: 'growth',      t: '成长学院',   i: 'award',  g: '校园管理' },
   { r: 'officehub',   t: '协同办公',   i: 'doc',    g: '校园管理' },
+  { r: 'collabdocs',  t: '协作文档',   i: 'edit',   g: '校园管理' },
+  { r: 'datacenter',  t: '数据中台',   i: 'chart',  g: '校园管理' },
   { r: 'adminhub',    t: '校务管理',   i: 'shield', g: '校园管理' }
 ];
 /* 移动端底栏：只留最常用的四个 + 更多 */

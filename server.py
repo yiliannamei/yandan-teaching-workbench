@@ -4903,13 +4903,15 @@ class Handler(SimpleHTTPRequestHandler):
     # ---------- 白名单静态服务 ----------
     # 只放行页面 / 样式 / js，其余（data、*.py、*.db、*.json、备份）一律不放
     _OK_EXACT = ("/index.html", "/app.css", "/单文件演示版.html",
-                 "/about.html", "/faq.html")
+                 "/about.html", "/faq.html",
+                 "/sw.js", "/manifest.webmanifest", "/icon.svg")
     _OK_EXT = {".html": "text/html; charset=utf-8",
                ".css": "text/css; charset=utf-8",
                ".js": "application/javascript; charset=utf-8",
                ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".svg": "image/svg+xml", ".ico": "image/x-icon",
-               ".woff": "font/woff", ".woff2": "font/woff2"}
+               ".woff": "font/woff", ".woff2": "font/woff2",
+               ".webmanifest": "application/manifest+json; charset=utf-8"}
 
     def _deny(self, code, msg):
         out = json.dumps({"ok": False, "error": msg}, ensure_ascii=False).encode("utf-8")
@@ -8048,7 +8050,7 @@ def _ai_family_view_bump():
 # ---- 通用命名空间 KV：让新专区页面在服务器模式下也能真正共享数据 ----
 # v11.0 新增 social（论坛/投票/徽章/私信）与 office（在线文档/表格/演示）。
 KV_NS = {"family", "workbuddy", "multimedia", "motion", "campus", "board",
-         "social", "office", "v22"}
+         "social", "office", "v22", "v23", "v23p"}
 
 # social 命名空间里属于「私密」的键：私信正文与已读游标。只对参与者或本人可见。
 _DM_KEY_PREFIX = ("dm|", "dmread|")
@@ -8637,6 +8639,12 @@ def h_kv_set(body, me):
     if not k:
         return {"ok": False, "error": "缺少键名"}, 400
     v_raw = body.get("v")
+    if v_raw is None and ns in ("v23", "v23p"):
+        # v23.0：协作文档 / 在线心跳以 v=null 表示删除该键（不再写入字符串 "null"）
+        with _DB_LOCK, conn() as c:
+            c.execute("DELETE FROM kv WHERE ns=? AND k=?", (ns, k))
+            c.commit()
+        return {"ok": True, "ns": ns, "k": k, "deleted": True}
     if ns == "board" and k in ("mods", "perm_matrix"):
         # v17.1：版主名单与身份权限矩阵为治理配置，仅管理员可写（读公开）
         if not (is_forum_admin(me) or (me and role_of(me) == "admin")):

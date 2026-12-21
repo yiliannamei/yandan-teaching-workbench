@@ -1,0 +1,14 @@
+{
+  "name": "燕丹学校 · 教学工作台 v23.0",
+  "short_name": "燕丹工作台",
+  "description": "中小学一体化教师智慧校园工作台：论坛 · 教学 · 协作 · AI · 校务 · 家校",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#FAF6F3",
+  "theme_color": "#A83B63",
+  "lang": "zh-CN",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

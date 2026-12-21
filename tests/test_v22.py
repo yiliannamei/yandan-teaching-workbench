@@ -180,9 +180,10 @@ def main():
                   "officehub", "adminhub", "inbox", "impact", "evidence", "roles", "teacherspace",
                   "leaderdesk", "familyzone", "visitorguide", "ai", "notices", "lessonai", "subjecttools",
                   "classrank", "stuexpo", "canteen", "survey", "copyright", "modqueue", "trust",
-                  "apidocs", "govconfig", "search", "me", "todos", "multimedia", "poetry"}
-    check("讨论区覆盖 35 个顶层页（v22.3 34 页 + v22.5 古诗词页）",
-          need_zones.issubset(zone_keys) and len(zone_keys) == 35, "缺：%s" % sorted(need_zones - zone_keys))
+                  "apidocs", "govconfig", "search", "me", "todos", "multimedia", "poetry",
+                  "aiwork", "collabdocs", "datacenter"}
+    check("讨论区覆盖 38 个顶层页（v22.5 35 页 + v23.0 AI 工作台 / 协作文档 / 数据中台）",
+          need_zones.issubset(zone_keys) and len(zone_keys) == 38, "缺：%s" % sorted(need_zones - zone_keys))
     check("讨论区包装可重复执行（后注册视图也挂载）",
           "function wrapZones" in dzjs and "__dzWrapped" in dzjs and "DOMContentLoaded" in dzjs and "setTimeout(wrapZones" in dzjs)
     check("讨论区入口条按身份如实显示状态",
@@ -231,8 +232,8 @@ def main():
     check("白话 → 诗句 / 成语 AI（recommend / 应用示例 / 朗读 / 收藏 / 说明弹窗）",
           "function recommend" in ptjs and "function applyText" in ptjs and "speakZh" in ptjs
           and "twb_poetry_fav_v1" in ptjs and "Actions['pt-run']" in ptjs and "Actions['pt-guide']" in ptjs)
-    check("讨论区新增「古诗词 · 成语」顶层页并更新 77 路由口径",
-          "poetry:      { t: '古诗词 · 成语'" in dzjs and "77 个可访问路由" in dzjs)
+    check("讨论区新增「古诗词 · 成语」顶层页并更新路由口径（v23.0 为 80 路由）",
+          "poetry:      { t: '古诗词 · 成语'" in dzjs and "80 个可访问路由" in dzjs)
     check("学科工具扩展为 15 个学科（新增 11 科，每科带本学科 AI）",
           "SJX.subjects" in sjx
           and len(re.findall(r"k: '(chinese|math|morality|pe|music|labor|physics|chem|bio|history|geo)'", sjx)) == 11
@@ -245,6 +246,61 @@ def main():
           ".pt-pcard{" in v22css and ".pt-icard{" in v22css and ".pt-ai{" in v22css and ".sj-ai-card{" in v22css
           and 'html[data-theme="dark"] .pt-pcard' in v22css and "@media (max-width:720px)" in v22css)
     check("README 记录 v22.5 古诗词成语 AI 与全学科在线 AI", "v22.5" in read("README.md"))
+
+    # v23.0 配色 · 弹力动效 · AI 工作台 · 协作文档 · 数据中台 · 论坛增强
+    css23 = read("css/v23.css")
+    sp23 = read("js/v23-spring.js")
+    ai23 = read("js/v23-ai.js")
+    cd23 = read("js/v23-collab.js")
+    dc23 = read("js/v23-datacenter.js")
+    fm23 = read("js/v23-forum.js")
+    sw23 = read("sw.js") if os.path.exists(os.path.join(BASE_DIR, "sw.js")) else ""
+    mf23 = read("manifest.webmanifest") if os.path.exists(os.path.join(BASE_DIR, "manifest.webmanifest")) else ""
+    check("v23.css 最后加载并重定义配色令牌（含深色与 WCAG 注释）",
+          idx.find("css/v22.css") < idx.find("css/v23.css")
+          and "--primary:#A83B63" in css23.replace(" ", "")
+          and 'html[data-theme="dark"]' in css23 and "WCAG" in css23 and "prefers-reduced-motion" in css23)
+    check("v23.css 含弹力曲线 / 磁吸 / 涟漪 / 揭示动效与三新页样式",
+          "--sp-bounce" in css23 and ".s23-ripple" in css23 and ".s23-reveal" in css23
+          and ".aw-hero{" in css23 and ".cd-layout{" in css23 and ".dc-hero{" in css23 and ".fm-summary{" in css23)
+    check("弹力引擎 Spring23：k/c/m 物理积分 + enter/pop/shake/flip/reduced",
+          "window.Spring23" in sp23 and "(-k * dx - c * v" in sp23
+          and all(x in sp23 for x in ("function enter", "function pop", "function shake", "function flip", "REDUCE")) and "App.render" in sp23)
+    check("AI 工作台：22 个工具 / 5 个分组 / 历史记录 / 教案·评语·配色·PS·合规检查",
+          "Views.aiwork" in ai23 and "window.AIWORK" in ai23
+          and all(("k: '%s'" % k) in ai23 for k in ("lesson", "homework", "exam", "courseware", "question", "project",
+                                                    "comment", "parent", "classmeeting", "talk", "notice", "parenthub",
+                                                    "growth", "observe", "research", "plan", "score", "prompt",
+                                                    "palette", "ps", "media", "activity"))
+          and "twb_aiwork_hist_v1" in ai23 and "WCAG" in ai23 and "Actions['aw-run']" in ai23)
+    check("协作文档中心：5 种文档 / 12 模板 / 版本 / 评论 / 任务 / 权限 / 在线心跳 / 差异对比",
+          "Views.collabdocs" in cd23 and "window.COLLAB23" in cd23
+          and all(("'%s'" % t) in cd23 for t in ("blank", "lesson", "observe", "research", "parenthub", "activity",
+                                                 "leave", "evaluate", "duty", "minutes", "md", "ppt"))
+          and "function canEdit" in cd23 and "function lineDiff" in cd23 and "startPresence" in cd23
+          and "scheduleSave" in cd23 and "versions" in cd23 and "comments" in cd23 and "tasks" in cd23
+          and "kvAll('v23')" in cd23 and "kvSet('v23p'" in cd23 and "kv?ns=" in cd23
+          and "Actions['cd-ver-diff']" in cd23 and "Actions['cd-perm-save']" in cd23)
+    check("数据中台：7 类数据聚合 / 筛选 / 脱敏 / CSV·Excel·JSON·打印 / 统计与体检",
+          "Views.datacenter" in dc23 and "window.DATACENTER23" in dc23
+          and all(("'%s'" % t) in dc23 for t in ("帖子", "评论", "影音", "文档", "论坛帖", "资源", "校园"))
+          and "function maskText" in dc23 and "function computeStats" in dc23
+          and "Actions['dc-export']" in dc23 and "Actions['dc-mask']" in dc23 and "Actions['dc-print']" in dc23)
+    check("论坛增强：快捷键 / AI 摘要 / 阅读进度 / PWA 注册",
+          "window.FM23" in fm23 and "function extractSummary" in fm23 and "MutationObserver" in fm23
+          and "fm-ai-btn" in fm23 and "fm-progress" in fm23 and "serviceWorker" in fm23 and "manifest.webmanifest" in fm23)
+    check("PWA 文件齐全（sw.js / manifest / icon）且服务端白名单放行",
+          "yandan-v23.0" in sw23 and "req.mode === 'navigate'" in sw23 and "caches.match" in sw23 and "start_url" in mf23 and "#A83B63" in mf23
+          and os.path.exists(os.path.join(BASE_DIR, "icon.svg"))
+          and '"/sw.js"' in srv and '"/manifest.webmanifest"' in srv and '".webmanifest"' in srv)
+    check("服务端 KV 新增 v23 / v23p 命名空间",
+          '"v23"' in srv and '"v23p"' in srv and "KV_NS" in srv)
+    check("导航新增 AI 工作台 / 协作文档 / 数据中台 三项",
+          "r: 'aiwork'" in appjs and "r: 'collabdocs'" in appjs and "r: 'datacenter'" in appjs)
+    check("index.html 在 app.js 之后按序加载 v23 五个脚本（spring → ai → collab → datacenter → forum）",
+          0 < idx.find("js/app.js") < idx.find("js/v23-spring.js") < idx.find("js/v23-ai.js") < idx.find("js/v23-collab.js")
+          < idx.find("js/v23-datacenter.js") < idx.find("js/v23-forum.js"))
+    check("README 记录 v23.0", "v23.0" in read("README.md"))
 
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
@@ -514,6 +570,38 @@ def main():
         st, r = call(base, "GET", "/kv?ns=social&k=post_p_poetry_loop", token=admin)
         pv = ((r.get("data") or {}).get("post_p_poetry_loop") or {}) if isinstance(r, dict) else {}
         check("古诗词页话题读回 zone=poetry", pv.get("zone") == "poetry", str(pv)[:160])
+
+        print("== 9f. v23.0 新能力回归（AI 工作台 / 协作文档 / 数据中台 / PWA）==")
+        for path, kw in (("/js/v23-spring.js", "Spring23"), ("/js/v23-ai.js", "Views.aiwork"),
+                         ("/js/v23-collab.js", "Views.collabdocs"), ("/js/v23-datacenter.js", "Views.datacenter"),
+                         ("/js/v23-forum.js", "FM23"), ("/css/v23.css", "--sp-bounce"),
+                         ("/sw.js", "yandan-v23.0"), ("/manifest.webmanifest", "start_url"), ("/icon.svg", "<svg")):
+            st, body = get_text(base, path)
+            check("静态资源可访问 %s" % path, st == 200 and kw in body, "%s %s" % (st, body[:60]))
+        st, r = call(base, "POST", "/kv", {
+            "ns": "v23", "k": "doc_regress_v23",
+            "v": {"id": "doc_regress_v23", "title": "回归测试协作文档", "type": "doc", "owner": "测试管理员",
+                  "at": "2026-12-18T10:20:00", "rev": 2, "body": "<p>协作正文</p>",
+                  "versions": [{"rev": 1, "by": "测试管理员", "at": "2026-12-18T10:19:00", "body": "<p>初稿</p>"}],
+                  "comments": [{"id": "c1", "by": "测试管理员", "at": "2026-12-18T10:20:00", "text": "建议补充学情分析", "done": False}],
+                  "tasks": [{"id": "t1", "by": "测试管理员", "to": "测试教师", "text": "补充作业分层", "done": False}],
+                  "perm": {"view": "all", "edit": "teacher", "comment": "all", "download": True, "print": True},
+                  "group": "语文组,五年级组"}}, admin)
+        check("v23 命名空间写入协作文档成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/kv?ns=v23&k=doc_regress_v23", token=admin)
+        dv = ((r.get("data") or {}).get("doc_regress_v23") or {}) if isinstance(r, dict) else {}
+        check("协作文档读回：rev=2 / 1 个历史版本 / 1 条批注 / 1 个任务 / 共享组",
+              dv.get("rev") == 2 and len(dv.get("versions") or []) == 1 and len(dv.get("comments") or []) == 1
+              and len(dv.get("tasks") or []) == 1 and dv.get("group") == "语文组,五年级组", str(dv)[:160])
+        st, r = call(base, "POST", "/kv", {
+            "ns": "v23p", "k": "p_doc_regress_v23_测试教师",
+            "v": {"name": "测试教师", "doc": "doc_regress_v23", "at": "2026-12-18T10:21:00", "cursor": "第 2 段"}}, teacher)
+        check("v23p 命名空间写入在线心跳成功", st == 200 and r.get("ok"), str(r)[:160])
+        st, r = call(base, "GET", "/kv?ns=v23p&k=p_doc_regress_v23_%E6%B5%8B%E8%AF%95%E6%95%99%E5%B8%88", token=admin)
+        pv = (r.get("data") or {}) if isinstance(r, dict) else {}
+        check("在线心跳读回含光标位置", any(isinstance(v, dict) and v.get("cursor") == "第 2 段" for v in pv.values()), str(pv)[:160])
+        st, r = call(base, "POST", "/kv", {"ns": "v23", "k": "x" * 5, "v": {"a": 1}}, guest)
+        check("访客（guest）也能写 v23 命名空间（协作无额外门槛）", st == 200, st)
 
         print("== 10. 既有能力回归 ==")
         st, r = call(base, "GET", "/campus", token=teacher)
