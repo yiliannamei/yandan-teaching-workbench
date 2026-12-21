@@ -2345,13 +2345,15 @@
     var ph = posts.length ? posts.map(function(p){
       return '<div class="cm-modq-item"><div class="cm-modq-h"><b>' + esc(p.title || '未命名话题') + '</b><i>已删除话题</i></div>'
         + '<div class="cm-modq-meta">' + esc(p.author || '') + ' · ' + ago(p.at) + '</div>'
-        + '<div class="cm-modq-ops"><button type="button" class="btn xs primary" data-act="cm-restore-post" data-id="' + esc(p.id) + '">恢复话题</button></div></div>';
+        + '<div class="cm-modq-ops"><button type="button" class="btn xs primary" data-act="cm-restore-post" data-id="' + esc(p.id) + '">恢复话题</button>'
+        + '<button type="button" class="btn xs danger" data-act="cm-purge-post" data-id="' + esc(p.id) + '">彻底删除</button></div></div>';
     }).join('') : '<div class="empty">没有已删除的话题</div>';
     var ch = cmts.length ? cmts.slice(0, 60).map(function(o){
       var p2 = Social.posts[o.pid];
       return '<div class="cm-modq-item"><div class="cm-modq-h"><b>' + esc(String(o.c.text || '').slice(0, 40) || '（空内容）') + '</b><i>已删除评论</i></div>'
         + '<div class="cm-modq-meta">' + esc(o.c.author || '') + ' · ' + ago(o.c.at) + (p2 ? ' · 话题：' + esc(String(p2.title || '').slice(0, 20)) : '') + '</div>'
-        + '<div class="cm-modq-ops"><button type="button" class="btn xs primary" data-act="cm-restore-cmt" data-pid="' + esc(o.pid) + '" data-id="' + esc(o.c.id) + '">恢复评论</button></div></div>';
+        + '<div class="cm-modq-ops"><button type="button" class="btn xs primary" data-act="cm-restore-cmt" data-pid="' + esc(o.pid) + '" data-id="' + esc(o.c.id) + '">恢复评论</button>'
+        + '<button type="button" class="btn xs danger" data-act="cm-purge-cmt" data-pid="' + esc(o.pid) + '" data-id="' + esc(o.c.id) + '">彻底删除</button></div></div>';
     }).join('') : '<div class="empty">没有已删除的评论</div>';
     openModal('<div class="modal-head"><h3>' + (window.icon ? icon('loop') : '') + '回收站 · 误删可恢复</h3><button class="x" data-act="close-modal">×</button></div>'
       + '<div class="cm-modq"><h4 class="cm-modq-sec">话题（' + posts.length + '）</h4>' + ph
@@ -2378,6 +2380,34 @@
       logGov('restore_cmt', '恢复评论', { target: 'comment', targetId: c.id, pid: ds.pid, title: String(c.text || '').slice(0, 40), before: '已删除', after: '已恢复', detail: '从回收站恢复评论' });
       toast('评论已恢复'); Actions['cm-recycle']();
     }, function(e){ toast(e.message || '恢复失败'); });
+  };
+  /* 管理员彻底删除：物理移除 KV 记录，不可恢复 */
+  Actions['cm-purge-post'] = function(ds){
+    if(!isAdmin()) return;
+    var p = findPost(ds.id);
+    if(!p) return;
+    if(!window.confirm('彻底删除话题「' + (p.title || '未命名') + '」？\n\n'
+      + '话题、评论、附件及相关记录将一并物理删除，不可恢复。\n确定继续？')) return;
+    Net.req('admin/purge', { method: 'POST', body: { ns: 'social', k: 'post_' + p.id,
+      reason: '管理员彻底删除话题：' + (p.title || p.id) } }).then(function(r){
+      if(!r || !r.ok){ toast('删除失败：' + ((r && r.error) || '网络错误')); return; }
+      delete Social.posts[p.id];
+      delete Social.cmts[p.id];
+      logGov('purge_post', '彻底删除话题', { target: 'post', targetId: p.id, pid: p.id, title: p.title, detail: '物理删除，不可恢复' });
+      toast('已彻底删除'); C.openId = null; Actions['cm-recycle']();
+    });
+  };
+  Actions['cm-purge-cmt'] = function(ds){
+    if(!isAdmin()) return;
+    if(!window.confirm('彻底删除这条评论？\n物理移除后不可恢复，确定继续？')) return;
+    Net.req('admin/purge', { method: 'POST', body: { ns: 'social', k: 'cmt_' + ds.pid, cmt_id: ds.id,
+      reason: '管理员彻底删除评论' } }).then(function(r){
+      if(!r || !r.ok){ toast('删除失败：' + ((r && r.error) || '网络错误')); return; }
+      var arr = (Social.cmts[ds.pid] || []).filter(function(x){ return x.id !== ds.id; });
+      if(arr.length) Social.cmts[ds.pid] = arr; else delete Social.cmts[ds.pid];
+      logGov('purge_cmt', '彻底删除评论', { target: 'comment', targetId: ds.id, pid: ds.pid, detail: '物理删除，不可恢复' });
+      toast('已彻底删除'); Actions['cm-recycle']();
+    });
   };
   Actions['cm-health'] = function(){
     if(!isAdmin()){ toast('只有管理员可以执行数据体检'); return; }
