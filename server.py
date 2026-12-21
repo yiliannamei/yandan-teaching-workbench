@@ -8518,6 +8518,25 @@ def _attach_ok(a):
     return True
 
 
+def _attach_list_ok(lst, maxn=9):
+    """v25.3：帖子 / 回帖的多附件列表校验（最多 9 个，每个地址合法、大小不超硬顶）。"""
+    if lst is None:
+        return True
+    if not isinstance(lst, list) or len(lst) > maxn:
+        return False
+    for a in lst:
+        if not _attach_ok(a):
+            return False
+        sz = a.get("size")
+        if sz is not None:
+            try:
+                if int(sz) < 0 or int(sz) > MAX_UPLOAD:
+                    return False
+            except Exception:
+                return False
+    return True
+
+
 def _social_check(key, v, me, prev, c=None):
     """校验一次 social 写入。返回 (错误信息, HTTP 状态码)；通过则 (None, 0)。
     c：当前事务连接（可选，用于校验最佳答案引用的帖子与评论是否存在）。"""
@@ -8560,6 +8579,8 @@ def _social_check(key, v, me, prev, c=None):
             return "浏览数超出范围", 400
         if not _attach_ok(v.get("attach")):
             return "附件地址不合法", 400
+        if not _attach_list_ok(v.get("attaches")):
+            return "附件列表不合法（最多 9 个）", 400
         hist = v.get("history") or []
         if not isinstance(hist, list) or len(hist) > 10:
             return "编辑历史格式不正确", 400
@@ -8587,7 +8608,7 @@ def _social_check(key, v, me, prev, c=None):
             return "只能删除自己的话题", 403
         if author != name:
             # 非作者：正文/标题/标签等核心字段一律冻结
-            core = ("author", "title", "body", "board", "tags", "sub", "pollId", "at", "attach", "history")
+            core = ("author", "title", "body", "board", "tags", "sub", "pollId", "at", "attach", "attaches", "history")
             for f in core:
                 if v.get(f) != prev.get(f):
                     return "只能修改自己的话题内容", 403
@@ -8642,6 +8663,8 @@ def _social_check(key, v, me, prev, c=None):
                 return "评论点赞数据格式不正确", 400
             if not _reacts_ok(c.get("reacts")):
                 return "评论表情回应格式不正确", 400
+            if not _attach_list_ok(c.get("attaches")):
+                return "评论附件不合法（最多 9 个）", 400
             if c.get("deleted") not in (None, False, True):
                 return "评论状态格式不正确", 400
             if not c.get("deleted"):

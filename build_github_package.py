@@ -22,7 +22,7 @@ INCLUDE = [
     'build_single.py', 'build_github_package.py', 'build_full_package.py',
     'css/v15.css', 'css/wucai.css', 'css/blush.css', 'css/v22.css', 'css/v23.css', 'css/v25.css',
     'sw.js', 'manifest.webmanifest', 'icon.svg', 'render.yaml', 'Procfile', '.nojekyll',
-    'docs/v23-架构设计.md', 'docs/v24-角色与审核.md', 'docs/v25-小丹多模态.md',
+    'docs/v23-架构设计.md', 'docs/v24-角色与审核.md', 'docs/v25-小丹多模态.md', 'docs/v25.3-论坛附件与多类型发帖.md',
     'assets/demo/ocr-demo-worksheet.png', 'assets/demo/ocr-demo-notice.png',
     'js/vendor/tesseract/tesseract.min.js', 'js/vendor/tesseract/worker.min.js',
     'js/vendor/tesseract/tesseract-core-simd-lstm.wasm.js',

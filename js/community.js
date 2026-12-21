@@ -787,8 +787,9 @@
       var hasBest = !!(Social.bests[p.id] && Social.bests[p.id].cid);
       if(C.sort === 'solved' && !hasBest) return false;
       if(C.sort === 'unsolved' && hasBest) return false;
+      if(C.akind && C.akind !== 'all' && window.FA && FA.kindsOf(p).indexOf(C.akind) < 0) return false;
       if(q){
-        var hay = (p.title + ' ' + p.body + ' ' + (p.tags || []).join(' ') + ' ' + (p.author || '') + ' ' + ((p.attach && p.attach.ocrText) || '')).toLowerCase();
+        var hay = (p.title + ' ' + p.body + ' ' + (p.tags || []).join(' ') + ' ' + (p.author || '') + ' ' + ((p.attach && p.attach.ocrText) || '') + ' ' + (window.FA ? FA.searchText(p) : '')).toLowerCase();
         if(hay.indexOf(q) < 0) return false;
       }
       return true;
@@ -835,6 +836,7 @@
       +     (p.status === 'rejected' ? '<span class="cm-flag rej" title="' + esc(p.modReason || '') + '">已退回' + (p.modReason ? '：' + esc(String(p.modReason).slice(0, 16)) : '') + '</span>' : '')
       +     ((p.status === 'taken_down' || p.status === 'archived') ? '<span class="cm-flag rej">已下架</span>' : '')
       +     poll
+      +     (window.FA && FA.countOf(p) ? '<span class="cm-flag fa-att" title="附件 ' + FA.countOf(p) + ' 个">' + (window.icon ? icon('folder') : '') + '附件 ' + FA.countOf(p) + '</span>' : '')
       +     (best ? '<span class="cm-flag best">' + (window.icon ? icon('check') : '') + '已解决</span>' : '')
       +   '</div>'
       +   '<h3 class="cm-post-t">' + hl(p.title, C.q) + '</h3>'
@@ -1018,6 +1020,12 @@
       +   '<div class="cm-view">'
       +     '<button type="button" class="cm-cta" data-act="cm-new">' + (window.icon ? icon('plus') : '') + '发起话题</button>'
       +   '</div>'
+      + '</div>'
+      + '<div class="cm-afilter" role="group" aria-label="按附件类型筛选">'
+      +   '<span class="cm-afilter-l">' + (window.icon ? icon('folder') : '') + '按附件看</span>'
+      +   [['all', '全部'], ['image', '图片'], ['audio', '音频'], ['video', '视频'], ['doc', '文档']].map(function(x){
+            return '<button type="button" class="cm-afbtn' + ((C.akind || 'all') === x[0] ? ' on' : '') + '" data-act="cm-akind" data-k="' + x[0] + '" aria-pressed="' + ((C.akind || 'all') === x[0] ? 'true' : 'false') + '">' + x[1] + '</button>';
+          }).join('')
       + '</div>';
   }
 
@@ -1265,7 +1273,9 @@
       +     (isAuthor ? '<span class="cm-c-owner">楼主</span>' : '')
       +     (isBest ? '<span class="cm-best-flag">' + (window.icon ? icon('check') : '') + '最佳答案</span>' : '')
       +     '<time>' + ago(c.at) + '</time></div>'
-      +   body + ops
+      +   body
+      +   (!c.deleted && c.attaches && c.attaches.length ? '<div class="cm-c-atts">' + (window.FA ? FA.renderAttaches(c.attaches, { compact: true }) : '') + '</div>' : '')
+      +   ops
       + '</div>'
       + (children ? '<div class="cm-c-thread">' + children + '</div>' : '')
       + '</div>';
@@ -1302,7 +1312,11 @@
     }
     var form = '<div class="cm-c-form">'
       + replyTip
-      + '<textarea id="cm-c-input" rows="2" maxlength="800" placeholder="' + (guest ? '登录后参与讨论…' : '写下你的想法：补充经验、回答问题，或给同学一点鼓励（输入 @ 可提及同事）') + '"' + (guest ? ' disabled' : '') + '></textarea>'
+      + '<textarea id="cm-c-input" rows="2" maxlength="800" placeholder="' + (guest ? '登录后参与讨论…' : '写下你的想法：补充经验、回答问题，或给同学一点鼓励（输入 @ 可提及同事；也可以只发附件）') + '"' + (guest ? ' disabled' : '') + '></textarea>'
+      + (guest ? '' : '<div class="fa-c-bar"><input id="cm-c-file" type="file" multiple hidden aria-label="添加回帖附件">'
+          + '<button type="button" class="fa-add-btn" data-act="fa-pick" data-scope="comment">' + (window.icon ? icon('upload') : '') + ' 添加附件</button>'
+          + '<span class="fa-c-hint">图片 / 音频 / 视频 / Office 文档均可，可多选、可粘贴截图、可拖拽</span>'
+          + '<div id="cm-c-slot"></div></div>')
       + '<div class="cm-c-formbar">'
       +   (guest ? '<button type="button" class="btn xs primary" data-act="net-login">登录</button><span>登录后即可回复与点赞</span>' : '<span>' + avatar(me, 'xs') + ' 以 <b>' + esc(me) + '</b> 身份参与讨论</span>')
       +   '<button type="button" class="btn sm primary" data-act="cm-csend" data-pid="' + esc(post.id) + '"' + (guest ? ' disabled' : '') + '>发表评论</button>'
@@ -1346,16 +1360,13 @@
     var tags = (post.tags || []).map(function(t){
       return '<button type="button" class="cm-tag" data-act="cm-tag" data-t="' + esc(t) + '">#' + esc(tagLabel(t)) + '</button>';
     }).join('');
+    /* v25.3：帖子附件统一由附件中心渲染（图片画廊 / 音频播放器 / 视频播放器 / 文档卡片），兼容旧版单附件 post.attach */
     var attach = '';
-    if(post.attach && post.attach.url){
-      var isImg = /\.(png|jpe?g|gif|webp|bmp)([?#].*)?$/i.test(String(post.attach.url)) || /^image\//.test(post.attach.type || '');
-      var _ocr = String(post.attach.ocrText || '').trim();
-      var ocrHtml = _ocr ? '<details class="cm-ocr-detail"><summary>' + (window.icon ? icon('scan') : '') + '图片文字识别（' + _ocr.replace(/\s/g, '').length + ' 字）· 点击展开</summary>'
-        + '<div class="tx" id="cm-ocr-tx">' + esc(_ocr) + '</div>'
-        + '<div class="tx" style="padding-top:0"><button type="button" class="btn xs ghost" data-act="cm-ocr-copy" data-id="' + esc(post.id) + '">' + (window.icon ? icon('copy') : '') + '复制识别文字</button></div></details>' : '';
-      attach = (isImg
-        ? '<figure class="cm-figure"><img class="cm-img cm-img-big" src="' + esc(post.attach.url) + '" alt="' + esc(post.attach.name || '图片附件') + '" loading="lazy"><figcaption>' + (window.icon ? icon('doc') : '') + esc(post.attach.name || '图片附件') + (window.icon ? ' <span class="cm-badge-ocr">' + icon('scan') + '已识别图中文字</span>' : '') + '</figcaption></figure>'
-        : '<a class="cm-attach" href="' + esc(post.attach.url) + '" target="_blank" rel="noopener">' + (window.icon ? icon('doc') : '') + '<span>' + esc(post.attach.name || '附件') + '</span></a>') + ocrHtml;
+    if(window.FA){
+      attach = FA.renderAttaches(post.attaches || post.attach);
+      if(attach && String(post.attach && post.attach.ocrText || '').trim() && !(post.attaches && post.attaches.length)){
+        attach += '<div class="fa-ocr-actions"><button type="button" class="btn xs ghost" data-act="cm-ocr-copy" data-id="' + esc(post.id) + '">' + (window.icon ? icon('copy') : '') + '复制识别文字</button></div>';
+      }
     }
     var poll = post.pollId ? pollHtml(post) : '';
     /* v14：相关话题推荐（Discourse 的 suggested topics 思路）：同板块或同标签，最多 4 条 */
@@ -1468,17 +1479,16 @@
       +   '<textarea id="cm-f-body" rows="7" maxlength="5000" placeholder="补充背景、你已经试过的方法、希望获得怎样的帮助。支持 **加粗**、`行内代码`、```代码块```、&gt; 引用、- 列表、@同事，以及 ![图片](链接)。">' + esc(f.body || '') + '</textarea>'
       +   (C._draftRestored ? '<span class="cm-draft-tip">' + (window.icon ? icon('doc') : '') + '已恢复上次未发布的草稿 <button type="button" class="cm-link" data-act="cm-draft-clear">清空草稿</button></span>' : '')
       + '</div>'
-      + '<div class="cm-form-row cm-img-row"><label>正文配图（可选）</label>'
-      +   '<div class="cm-img-bar"><input id="cm-f-img" type="file" accept="image/*" aria-label="选择正文图片">'
-      +   '<button type="button" class="btn xs" data-act="cm-img-upload">' + (window.icon ? icon('video') : '') + '上传并插入图片</button>'
-      +   '<span class="cm-form-hint">支持 JPG / PNG / GIF / WebP；也可以直接写 ![](图片地址)</span></div>'
-      + '</div>'
       + '<div class="cm-form-row"><label for="cm-f-tags">标签</label>'
       +   '<input id="cm-f-tags" maxlength="80" placeholder="用逗号或空格分隔，例如：科学, 小组合作, 实验教学" value="' + esc(f.tags || '') + '"></div>'
-      + (editing ? '' : '<div class="cm-form-row"><label>附件（可选）</label>'
-      +   '<input id="cm-f-file" type="file" aria-label="上传附件">'
-      +   '<span class="cm-form-hint">支持课件、图片、文档、音视频；单文件上限以当前岗位额度为准（教师最高 500MB，管理员 2GB）。<b style="color:var(--ai-deep)">选择图片附件后会自动识别图中文字，随帖保存、可被搜索。</b></span>'
-      +   '<div id="cm-ocr-slot"></div></div>')
+      + (editing
+          ? '<div class="cm-form-row"><label>附件（可选）</label><span class="cm-form-hint">编辑时保留原帖附件（' + ((window.FA && FA.countOf(editing)) || 0) + ' 个），不会丢失；要增删附件请删除后重新发帖。</span></div>'
+          : '<div class="cm-form-row fa-row-form"><label>附件（可选 · 图片 / 音频 / 视频 / 文档，可多选）</label>'
+            +   '<div class="fa-picker"><input id="cm-f-file" type="file" multiple aria-label="添加附件" hidden>'
+            +   '<button type="button" class="btn sm" data-act="fa-pick" data-scope="post">' + (window.icon ? icon('upload') : '') + ' 添加附件</button>'
+            +   '<span class="fa-pick-hint">图片、MP3 / M4A / WAV、MP4 / WebM、PDF / Word / Excel / PPT / 压缩包等任意文件；也可<b>拖拽</b>到窗口或 <b>Ctrl+V 粘贴截图</b>（最多 9 个）</span></div>'
+            +   '<div id="cm-f-slot"></div>'
+            +   '<span class="cm-form-hint">单文件上限以当前岗位额度为准；<b style="color:var(--ai-deep)">图片会自动识别图中文字、随帖保存、可被搜索</b>；音频 / 视频可在帖内直接播放，Office / PDF 文档可点开下载；大文件自动分片上传。</span></div>')
       + (editing ? '' : '<div class="cm-form-row cm-poll-build">'
       +   '<label class="cm-switch"><input type="checkbox" id="cm-f-haspoll"' + (f.hasPoll ? ' checked' : '') + '><span>附带一个投票</span></label>'
       +   '<div id="cm-poll-fields" class="cm-poll-fields"' + (f.hasPoll ? '' : ' hidden') + '>'
@@ -1577,7 +1587,8 @@
     C.page = 1;
     App.render();
   };
-  Actions['cm-clear'] = function(){ C.tag = ''; C.q = ''; C.sort = 'new'; C.page = 1; App.render(); };
+  Actions['cm-clear'] = function(){ C.tag = ''; C.q = ''; C.sort = 'new'; C.page = 1; C.akind = 'all'; App.render(); };
+  Actions['cm-akind'] = function(ds){ C.akind = ds.k || 'all'; C.page = 1; App.render(); };
   Actions['cm-page'] = function(ds){
     var all = visiblePosts(), pages = pageCount(all.length);
     var p = ds.p === 'prev' ? C.page - 1 : ds.p === 'next' ? C.page + 1 : parseInt(ds.p, 10);
@@ -1605,6 +1616,7 @@
       return;
     }
     C.editing = null;
+    if(window.FA) FA.clear('post');
     var d = draftRead();
     C._draftRestored = !!(d && (d.title || d.body || d.tags));
     if(C._draftRestored){
@@ -1645,10 +1657,14 @@
       + '<p class="cm-rules-p"><b>版主做什么：</b>置顶好帖、加精推荐、维护本版秩序、及时答疑；版主身份会在话题卡片、详情、回帖与最佳答案旁显示「版主」徽章（当前所在板块）。跨板块治理仍由管理员负责。</p></div>'
       + '<div class="modal-foot"><button class="btn primary" data-act="close-modal">知道了</button></div>');
   };
-  Actions['cm-form-cancel'] = function(){ C.form = null; C.editing = null; C._draftRestored = false; if(window.CMOCR) CMOCR.reset(); closeModal(); };
+  Actions['cm-form-cancel'] = function(){ C.form = null; C.editing = null; C._draftRestored = false; if(window.CMOCR) CMOCR.reset(); if(window.FA) FA.clear('post'); closeModal(); };
   Actions['cm-ocr-copy'] = function(ds){
     var p = findPost(ds.id);
-    var t = (p && p.attach && p.attach.ocrText) || '';
+    var t = '';
+    if(p){
+      var _as = (window.FA ? FA.normalize(p.attaches || p.attach) : []);
+      t = _as.map(function(a){ return a.ocrText || ''; }).filter(Boolean).join('\n\n') || ((p.attach && p.attach.ocrText) || '');
+    }
     if(!t){ toast('这个话题没有识别文字'); return; }
     try{ navigator.clipboard.writeText(t); toast('已复制识别文字'); }catch(e){ toast('复制失败，请手动选择文字'); }
   };
@@ -1718,11 +1734,10 @@
       if(checkText(f.pq + ' ' + opts.join(' '))){ toast('投票内容包含不友善用语，请修改'); return; }
       pollCfg = { q: f.pq, opts: opts, multi: f.pm, anon: f.pa, pd: f.pd };
     }
-    var fileEl = document.getElementById('cm-f-file');
-    var file = fileEl && fileEl.files && fileEl.files[0] ? fileEl.files[0]
-      : ((window.CMOCR && CMOCR.pendingFile) ? CMOCR.pendingFile() : null);
-    var doSave = function(attach){
+    var doSave = function(attaches){
       var now = nowIso();
+      var alist = (attaches || []).slice();
+      var first = alist.length ? alist[0] : null;
       var p;
       if(editing){
         var hist = (editing.history || []).concat([{ at: now, title: editing.title, body: editing.body }]).slice(-5);
@@ -1732,7 +1747,7 @@
         p = {
           id: pid, board: f.board, sub: subVal, title: f.title, body: f.body, tags: tags,
           author: meName(), at: now, updatedAt: now, likes: [], reacts: {}, views: 0,
-          attach: attach || null, pollId: pollCfg ? ('pl_' + pid.slice(2)) : ''
+          attach: first || null, attaches: alist, pollId: pollCfg ? ('pl_' + pid.slice(2)) : ''
         };
       }
       var chain = Promise.resolve();
@@ -1750,6 +1765,7 @@
       afterWrite(chain, editing ? '话题已更新' : '话题已发布，感谢你的分享', function(){
         if(!editing) draftClear();
         if(window.CMOCR) CMOCR.reset();
+        if(window.FA) FA.clear('post');
         C._draftRestored = false;
         C.form = null; C.editing = null;
         C.openId = p.id;
@@ -1761,22 +1777,32 @@
         setTimeout(function(){ if(Social.posts[p.id]) Actions['cm-open']({ id: p.id }); }, 120);
       });
     };
-    if(file && !editing){
-      if(isServer() && Net.mode === 'server'){
-        if(!Net.upload){ toast('当前环境不支持上传'); return; }
-        toast('正在上传附件…');
-        Net.upload(file).then(function(r){
-          if(!r || !r.ok){ toast((r && r.error) || '附件上传失败'); return; }
-          var _att = { name: file.name, url: r.url || ('share_files/' + encodeURIComponent(r.name || file.name)), size: file.size, type: file.type || '' };
-          var _o = (window.CMOCR && CMOCR.read) ? CMOCR.read() : null;
-          if(_o && _o.text){ _att.ocrText = _o.text; _att.ocrConf = _o.conf || 0; _att.ocrAt = nowIso(); }
-          doSave(_att);
-        }, function(){ toast('附件上传失败，请稍后再试'); });
-      }else{
-        doSave(null);
+    if(editing){ doSave(null); return; }
+    /* v25.3：附件走附件中心（多文件 / 大文件分片 / 图片 OCR），兼容旧 CMOCR 带入 */
+    var q = (window.FA ? FA.list('post') : []);
+    if(!q.length && window.CMOCR && CMOCR.pendingFile && CMOCR.pendingFile()){
+      if(window.FA) FA.add('post', [CMOCR.pendingFile()], {});
+      q = (window.FA ? FA.list('post') : []);
+    }
+    if(q.length){
+      if(!(isServer() && Net.uploadXhr)){
+        /* 单机演示模式：没有服务端上传，只能发文字 */
+        toast('当前为单机演示模式，不支持上传附件（启动 server.py 后可用）');
+        return;
       }
+      var btn = document.querySelector('.modal-foot [data-act="cm-submit"]');
+      if(btn){ btn.disabled = true; btn.textContent = '正在上传附件…'; }
+      toast('正在上传 ' + q.length + ' 个附件…');
+      FA.uploadAll('post').then(function(r){
+        if(btn){ btn.disabled = false; btn.textContent = '发布话题'; }
+        if(!r || !r.ok){ toast((r && r.error) || '附件上传失败，请重试'); return; }
+        doSave(r.attaches || []);
+      }, function(){
+        if(btn){ btn.disabled = false; btn.textContent = '发布话题'; }
+        toast('附件上传失败，请稍后再试');
+      });
     }else{
-      doSave(editing && editing.attach ? editing.attach : null);
+      doSave([]);
     }
   };
 
@@ -1794,6 +1820,7 @@
   };
   Actions['cm-close'] = function(){
     C.openId = null; C.reply = null;
+    if(window.FA) FA.clear('comment');
     closeModal();
     /* 关掉详情后刷新列表中的浏览/回复数字 */
     if(App.route === 'community' || App.route === 'wbcommunity') App.render();
@@ -2002,24 +2029,46 @@
     if(p.locked && !isAdmin()){ toast('该话题已锁定，暂时不能回复'); return; }
     var ta = document.getElementById('cm-c-input');
     var text = ((ta ? ta.value : '') || '').trim();
-    if(!text){ toast('先写点内容再发表'); return; }
+    var q = (window.FA ? FA.list('comment') : []);
+    if(!text && !q.length){ toast('先写点内容或添加附件再发表'); return; }
     if(text.length > 800){ toast('评论最多 800 字'); return; }
-    var hit = checkText(text);
-    if(hit){ toast('评论包含不友善用语「' + hit + '」，请修改后再发表'); return; }
-    var arr = (Social.cmts[p.id] || []).slice();
-    var c = {
-      id: 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
-      author: meName(), at: nowIso(), text: text, parent: '', likes: [], reacts: {}
+    if(text){
+      var hit = checkText(text);
+      if(hit){ toast('评论包含不友善用语「' + hit + '」，请修改后再发表'); return; }
+    }
+    var save = function(attaches){
+      var arr = (Social.cmts[p.id] || []).slice();
+      var c = {
+        id: 'c_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+        author: meName(), at: nowIso(), text: text || '', parent: '', likes: [], reacts: {}
+      };
+      if(attaches && attaches.length) c.attaches = attaches;
+      if(C.reply && C.reply.postId === p.id && C.reply.cid) c.parent = C.reply.cid;
+      arr.push(c);
+      Social.putComments(p.id, arr).then(function(){
+        C.reply = null;
+        if(ta) ta.value = '';
+        if(window.FA) FA.clear('comment');
+        refreshDetail(true);
+        Social.syncBadges(meName());
+        if(typeof window.confetti === 'function') window.confetti(10);
+      }, function(e){ toast(e.message || '评论保存失败'); });
     };
-    if(C.reply && C.reply.postId === p.id && C.reply.cid) c.parent = C.reply.cid;
-    arr.push(c);
-    Social.putComments(p.id, arr).then(function(){
-      C.reply = null;
-      if(ta) ta.value = '';
-      refreshDetail(true);
-      Social.syncBadges(meName());
-      if(typeof window.confetti === 'function') window.confetti(10);
-    }, function(e){ toast(e.message || '评论保存失败'); });
+    if(q.length){
+      if(!(isServer() && Net.uploadXhr)){ toast('当前为单机演示模式，不支持上传附件'); return; }
+      var btn = document.querySelector('.cm-c-formbar [data-act="cm-csend"]');
+      if(btn){ btn.disabled = true; btn.textContent = '正在上传附件…'; }
+      FA.uploadAll('comment').then(function(r){
+        if(btn){ btn.disabled = false; btn.textContent = '发表评论'; }
+        if(!r || !r.ok){ toast((r && r.error) || '附件上传失败，请重试'); return; }
+        save(r.attaches || []);
+      }, function(){
+        if(btn){ btn.disabled = false; btn.textContent = '发表评论'; }
+        toast('附件上传失败，请稍后再试');
+      });
+    }else{
+      save([]);
+    }
   };
   Actions['cm-creply'] = function(ds){
     if(!requireLogin()) return;

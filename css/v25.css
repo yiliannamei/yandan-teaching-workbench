@@ -330,3 +330,74 @@
 /* 发帖 / 详情弹窗标题：图标 + 标题不折行（窄弹窗里「发起新话题」曾被挤成三行） */
 .modal-head h3{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media (max-width:520px){.modal-head h3{white-space:normal}}
+
+/* ==========================================================
+   v25.3 论坛附件中心（发帖 / 回帖多附件：图片 / 音频 / 视频 / 文档）
+   ========================================================== */
+.fa-picker{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:8px}
+.fa-pick-hint,.fa-c-hint{font-size:12px;color:var(--mute);line-height:1.6}
+.fa-pick-hint b,.fa-c-hint b{color:var(--ai-deep);font-weight:600}
+.fa-list{display:flex;flex-direction:column;gap:8px;margin:6px 0 8px}
+.fa-row{display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:12px;background:var(--paper)}
+.fa-row.is-err{border-color:#F1C4C4;background:#FDF3F3}
+.fa-ico{width:34px;height:34px;flex:0 0 34px;border-radius:10px;display:grid;place-items:center;color:#fff;background:var(--primary)}
+.fa-ico svg{width:17px;height:17px}
+.fa-ico.k-image{background:#3F7E7A}
+.fa-ico.k-audio{background:#7C5AA6}
+.fa-ico.k-video{background:#A83B63}
+.fa-ico.k-doc{background:#A9782F}
+.fa-ico.k-file{background:#6B7280}
+.fa-meta{flex:1;min-width:0}
+.fa-name{display:flex;align-items:center;gap:6px;font-size:13.4px;font-weight:600;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fa-tag{flex:0 0 auto;font-size:11px;font-weight:600;padding:1px 7px;border-radius:999px;color:#fff;background:var(--primary)}
+.fa-tag.k-image{background:#3F7E7A}.fa-tag.k-audio{background:#7C5AA6}.fa-tag.k-video{background:#A83B63}.fa-tag.k-doc{background:#A9782F}.fa-tag.k-file{background:#6B7280}
+.fa-sub{font-size:12px;color:var(--mute);margin-top:1px}
+.fa-bar{height:4px;border-radius:99px;background:var(--line-2);margin-top:5px;overflow:hidden}
+.fa-bar i{display:block;height:100%;background:var(--primary);border-radius:99px;transition:width .2s}
+.fa-x{flex:0 0 auto;width:26px;height:26px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--mute);cursor:pointer;font-size:16px;line-height:1}
+.fa-x:hover{color:#B4373B;border-color:#F1C4C4}
+.fa-btn{flex:0 0 auto;font-size:11.6px;padding:4px 9px;border-radius:8px;border:1px solid var(--line);background:#fff;color:var(--ink2);cursor:pointer}
+.fa-btn:hover{border-color:var(--primary);color:var(--primary)}
+.fa-atts{display:flex;flex-direction:column;gap:12px;margin:12px 0 4px}
+.fa-gallery{display:grid;grid-template-columns:1fr;gap:10px}
+.fa-gallery.is-multi{grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.fa-gallery.is-multi .cm-img-big{max-height:240px;object-fit:cover}
+.fa-fig{margin:0}
+.fa-fig figcaption i{font-style:normal;color:var(--mute);font-size:11.6px;margin-left:6px}
+.fa-img-link{display:block;cursor:zoom-in}
+.fa-media{border:1px solid var(--line);border-radius:14px;background:var(--paper);overflow:hidden}
+.fa-media-h{display:flex;align-items:center;gap:8px;padding:9px 12px;font-size:13px;color:var(--ink2);border-bottom:1px solid var(--line-2)}
+.fa-media-h b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink);font-weight:600}
+.fa-media-h span{font-size:11.6px;color:var(--mute);flex:0 0 auto}
+.fa-dl{flex:0 0 auto;font-size:11.8px;color:var(--primary);text-decoration:none;display:inline-flex;align-items:center;gap:3px}
+.fa-dl:hover{text-decoration:underline}
+.fa-media audio{display:block;width:100%;padding:6px 8px 8px;background:var(--paper)}
+.fa-media video{display:block;width:100%;max-height:420px;background:#0b0b0d}
+.fa-docs{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.fa-doc{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#fff;text-decoration:none;color:var(--ink);transition:border-color .15s,box-shadow .15s}
+.fa-doc:hover{border-color:var(--primary);box-shadow:0 6px 18px -12px rgba(168,59,99,.45)}
+.fa-doc-ico{position:relative;width:40px;height:40px;flex:0 0 40px;border-radius:10px;background:var(--gold-soft, #F7EDDC);color:var(--gold,#A9782F);display:grid;place-items:center}
+.fa-doc-ico b{font-size:10px;letter-spacing:.02em}
+.fa-doc-ico svg{width:15px;height:15px;opacity:.55;position:absolute;right:3px;bottom:3px}
+.fa-doc-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.fa-doc-meta b{font-size:13.2px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fa-doc-meta span{font-size:11.6px;color:var(--mute)}
+.fa-doc-go{flex:0 0 auto;font-size:11.8px;color:var(--primary);display:inline-flex;align-items:center;gap:3px}
+.fa-ocr-tx{padding:10px 12px;white-space:pre-wrap;font-size:13px;line-height:1.7;color:var(--ink2)}
+.fa-c-bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px}
+.fa-add-btn{display:inline-flex;align-items:center;gap:5px;padding:6px 11px;border-radius:10px;border:1px dashed var(--line);background:var(--paper);color:var(--ink2);font-size:12.6px;cursor:pointer}
+.fa-add-btn:hover{border-color:var(--primary);color:var(--primary)}
+.fa-c-bar #cm-c-slot{flex:1 0 100%}
+.cm-c-atts .fa-atts{margin:8px 0 2px;gap:8px}
+.cm-c-atts .fa-media video{max-height:300px}
+.cm-c-atts .fa-gallery.is-multi{grid-template-columns:repeat(auto-fill,minmax(160px,1fr))}
+.cm-afilter{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:2px 0 12px}
+.cm-afilter-l{font-size:12px;color:var(--mute);display:inline-flex;align-items:center;gap:4px;margin-right:2px}
+.cm-afbtn{font-size:12.2px;padding:4px 11px;border-radius:999px;border:1px solid var(--line);background:#fff;color:var(--ink2);cursor:pointer}
+.cm-afbtn.on{background:var(--primary);border-color:var(--primary);color:#fff}
+.cm-flag.fa-att{display:inline-flex;align-items:center;gap:3px}
+.fa-ocr-actions{margin-top:6px}
+
+/* v25.3 细节：附件区隐藏行不被 flex 样式顶出来；单图限高避免长图把播放器挤到首屏外 */
+.cm-form-row[hidden]{display:none!important}
+.fa-fig .cm-img-big{max-height:420px;object-fit:contain;background:var(--paper)}

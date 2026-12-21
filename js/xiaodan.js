@@ -802,6 +802,7 @@
       } else if (t.id === 'xd-ocr-file' || t.id === 'xd-ocr-cam-file') {
         runOcr(f); t.value = '';
       } else if (t.id === 'cm-f-file') {
+        if (window.FA) return; /* v25.3：发帖附件统一由附件中心（多文件 / 音频 / 视频 / 文档）处理 */
         cmPending = null;
         if (/^image\//.test(f.type || '') || /\.(png|jpe?g|webp|bmp)$/i.test(f.name || '')) cmOcrPick(f, 'attach');
       } else if (t.id === 'cm-f-img') {
@@ -1113,7 +1114,10 @@
           }
           /* v25.1：把识别页上传的本机图片一起带进帖子（原图随帖上传，附件可展开看识别文字） */
           var _f = o.file || (window.XD && XD.ocr && XD.ocr.file) || null;
-          if (_f && window.CMOCR && CMOCR.setPending) {
+          if (_f && window.FA) {
+            /* v25.3：走附件中心（支持多附件 / 大文件分片 / 类型识别），带入原图与已有 OCR 结果，不重复识别 */
+            FA.add('post', [_f], { ocrText: text || '', ocrConf: (o.ocr && o.ocr.conf) || 0 });
+          } else if (_f && window.CMOCR && CMOCR.setPending) {
             CMOCR.setPending(_f, o.name || _f.name || '图片', text || '', (o.ocr && o.ocr.conf) || 0);
           }
           if (window.toast) toast(_f ? '已带入本机图片与识别文字，可直接发布' : '已把识别文字填入发帖正文，可继续修改');
