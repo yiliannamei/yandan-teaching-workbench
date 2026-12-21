@@ -61,6 +61,7 @@ import time
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import urllib.request
 import urllib.error
+import urllib.parse
 from urllib.parse import unquote, unquote_plus, parse_qs, urlparse, quote
 
 # 控制台是 UTF-8 才能安全打印中文：Windows 控制台、Linux 容器（LANG=C 时
@@ -5289,6 +5290,8 @@ def dispatch(method, path, q, body, me, token):
             if not (is_forum_admin(me) or group_of(me) == "forum_admin"):
                 return {"ok": False, "error": "仅管理员可查看备份清单"}, 403
             return {"ok": True, "backups": backup_list()}, 200
+        if p == "/admin/overview":
+            return h_admin_overview(q, me)
         if p == "/stu":
             return stu_list(me, str(_qval(q, "cls", "")), str(_qval(q, "q", ""))), 200
         if p == "/stu/template":
@@ -5472,6 +5475,8 @@ def dispatch(method, path, q, body, me, token):
         return {"ok": False, "error": "未知接口 %s" % p}, 404
 
     if method == "POST":
+        if p == "/admin/purge":
+            return h_admin_purge(B, me)
         if p == "/auth/register":
             return h_register(B, me)
         if p == "/auth/login":
@@ -10844,6 +10849,143 @@ def h_kv_set(body, me):
                             str(_cm.get("status") or "approved"))
     realtime_notice("kv", ns=ns, k=k, by=me["name"])
     return {"ok": True, "ns": ns, "k": k}
+
+
+# ===============================================================
+# v26.2 管理员数据维护：硬删除任意 KV 条目 + 关联文件/台账 + 全局概览
+#   说明：软删除（deleted 标记）用于用户侧"可恢复删除"；
+#   硬删除仅超级管理员可用，物理移除数据并写审计，供长期数据维护。
+# ===============================================================
+def _purge_attach_for_urls(urls, who):
+    """按附件 URL 清理物理文件 + 台账 + 关联（供硬删除调用）。返回清理计数。"""
+    removed_files = 0
+    names = set()
+    for u in urls or []:
+        s = str(u or "")
+        if "/share_files/" not in s:
+            continue
+        name = urllib.parse.unquote(s.split("/share_files/", 1)[1].split("?", 1)[0])
+        if name and "/" not in name and ".." not in name:
+            names.add(name)
+    with _DB_LOCK, conn() as c:
+        aids = []
+        for nm in names:
+            fp = os.path.join(SHARE_FILE_DIR, nm)
+            try:
+                if os.path.isfile(fp):
+                    os.remove(fp)
+                    removed_files += 1
+            except OSError:
+                pass
+            for r in c.execute("SELECT id FROM attachments WHERE name=?", (nm,)).fetchall():
+                aids.append(r["id"])
+        if aids:
+            ph = ",".join("?" * len(aids))
+            c.execute("DELETE FROM attachment_links WHERE attach_id IN (%s)" % ph, aids)
+            c.execute("DELETE FROM attachments WHERE id IN (%s)" % ph, aids)
+            c.commit()
+    return removed_files, len(aids)
+
+
+def h_admin_purge(body, me):
+    """超级管理员硬删除一条 KV 数据（社区帖子/评论、光影条目等）。"""
+    err = need(me, ("admin",))
+    if err:
+        return {"ok": False, "error": err}, 403
+    ns = str(body.get("ns") or "")
+    k = str(body.get("k") or "")
+    cmt_id = str(body.get("cmt_id") or "")[:80]
+    reason = str(body.get("reason") or "")[:200]
+    if ns not in KV_NS:
+        return {"ok": False, "error": "未知命名空间"}, 400
+    if not k or len(k) > 120:
+        return {"ok": False, "error": "缺少或非法键名"}, 400
+    # 私密数据禁止通过通用接口硬删，避免管理员误操作抹掉私信证据
+    if ns == "social" and k.startswith(("dm|", "dmread|", "dmdraft|")):
+        return {"ok": False, "error": "私信数据不通过此接口删除"}, 400
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM kv WHERE ns=? AND k=?", (ns, k)).fetchone()
+        if not row:
+            return {"ok": False, "error": "数据不存在或已被删除"}, 404
+        try:
+            val = json.loads(row["v"] or "null")
+        except Exception:
+            val = None
+        # 删除前留快照到审计表，便于追溯（取摘要，不存全文）
+        snapshot = ""
+        if isinstance(val, dict):
+            snapshot = " | ".join("%s=%s" % (f, str(val.get(f, ""))[:40])
+                                  for f in ("title", "author", "name", "text") if val.get(f))
+        elif isinstance(val, list):
+            snapshot = "数组 %d 项" % len(val)
+        # 收集要清理的附件 URL
+        urls = []
+        if isinstance(val, dict):
+            for f in ("attaches", "attachments"):
+                a = val.get(f)
+                if isinstance(a, list):
+                    for x in a:
+                        if isinstance(x, dict) and x.get("url"):
+                            urls.append(x["url"])
+            if val.get("attach") and isinstance(val["attach"], dict) and val["attach"].get("url"):
+                urls.append(val["attach"]["url"])
+        elif isinstance(val, list):
+            for x in val:
+                if cmt_id and isinstance(x, dict) and x.get("id") == cmt_id:
+                    if isinstance(x.get("attaches"), list):
+                        for a in x["attaches"]:
+                            if isinstance(a, dict) and a.get("url"):
+                                urls.append(a["url"])
+                    continue
+                if isinstance(x, dict) and x.get("attaches"):
+                    for a in x["attaches"]:
+                        if isinstance(a, dict) and a.get("url"):
+                            urls.append(a["url"])
+        # 硬删除主记录（评论数组支持只移除指定一条）
+        if cmt_id and isinstance(val, list) and ns == "social" and k.startswith("cmt_"):
+            remain = [x for x in val if not (isinstance(x, dict) and x.get("id") == cmt_id)]
+            if remain:
+                c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                          "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, by_name=excluded.by_name",
+                          (ns, k, json.dumps(remain, ensure_ascii=False), now_iso(), me["name"]))
+            else:
+                c.execute("DELETE FROM kv WHERE ns=? AND k=?", (ns, k))
+        else:
+            c.execute("DELETE FROM kv WHERE ns=? AND k=?", (ns, k))
+        # 社区帖子：连带删除其评论 / 最佳答案 / 投票 / 举报
+        if ns == "social" and k.startswith("post_"):
+            pid = k[5:]
+            for pref in ("cmt_", "best_", "poll_", "report_", "appeal_"):
+                c.execute("DELETE FROM kv WHERE ns='social' AND k=?", (pref + pid,))
+        audit(c, me["name"], me["role"], "硬删除", "%s#%s" % (ns, k),
+              (reason + " | " if reason else "") + "快照:" + snapshot[:200])
+        c.commit()
+    removed_files, removed_aids = _purge_attach_for_urls(urls, me["name"])
+    realtime_notice("kv", ns=ns, k=k, by=me["name"], act="purge")
+    return {"ok": True, "deleted": True, "ns": ns, "k": k,
+            "files": removed_files, "attachments": removed_aids}, 200
+
+
+def h_admin_overview(q, me):
+    """超级管理员数据概览：各命名空间/表的数据量，供维护面板展示。"""
+    err = need(me, ("admin",))
+    if err:
+        return {"ok": False, "error": err}, 403
+    out = {"kv": {}, "tables": {}, "files": 0, "at": now_iso()}
+    with _DB_LOCK, conn() as c:
+        for r in c.execute("SELECT ns, COUNT(*) n FROM kv GROUP BY ns").fetchall():
+            out["kv"][r["ns"]] = r["n"]
+        for t in ("posts", "replies", "users", "attachments", "attachment_links", "audit", "notice"):
+            try:
+                out["tables"][t] = c.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
+            except Exception:
+                out["tables"][t] = -1
+    try:
+        out["files"] = len([f for f in os.listdir(SHARE_FILE_DIR)
+                            if os.path.isfile(os.path.join(SHARE_FILE_DIR, f))])
+    except Exception:
+        out["files"] = -1
+    return {"ok": True, "overview": out}, 200
 
 
 def h_forum_export(q, me):
