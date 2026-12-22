@@ -392,6 +392,7 @@ const LoginPanel = {
           ${isLogin ? '<button class="btn sm demo-login" data-act="net-demo" style="width:100%;margin-top:8px">填入管理员姓名（口令看 data/admin_code.txt）</button>' : ''}
           <div class="login-foot">
             <button class="btn sm ghost" data-act="net-skip">先以游客身份看看</button>
+            <button class="btn sm ghost" data-act="route" data-route="agreement">《服务与安全协议》</button>
           </div>
         </div>
       </div>`;
@@ -664,13 +665,22 @@ function pvUrl(url, inline){
 
 /* v26.1 附件缩略图：图片 / 视频封面走 /api/thumb，失败 onerror 回退原图。 */
 function attThumbUrl(url){
-  return '/api/thumb?url=' + encodeURIComponent(String(url || '')) + '&w=320&h=240';
+  const tk = Net.token ? '&t=' + encodeURIComponent(Net.token) : '';
+  return '/api/thumb?url=' + encodeURIComponent(String(url || '')) + '&w=320&h=240' + tk;
 }
 function attThumbFallback(url){
-  const u = String(url || '');
-  const inline = u + (u.indexOf('?') > -1 ? '&' : '?') + 'inline=1';
-  return ' onerror="this.onerror=null;this.src=' + esc(JSON.stringify(inline)) + '"';
+  /* <img> 请求不会带 X-Token，回退原图同样要拼 &t= 才不会 403 */
+  const u = pvUrl(String(url || ''), true);
+  return ' data-fallback="' + esc(u) + '"';
 }
+document.addEventListener('error', function(e){
+  const img = e && e.target;
+  if(!img || img.tagName !== 'IMG') return;
+  const fb = img.getAttribute('data-fallback');
+  if(!fb) return;
+  img.removeAttribute('data-fallback');
+  if(img.getAttribute('src') !== fb) img.src = fb;
+}, true);
 function attIsVideo(a){
   const name = String((a && a.name) || '');
   return /\.(mp4|webm|mov|m4v|mkv|ogv)(\?|$)/i.test(name)

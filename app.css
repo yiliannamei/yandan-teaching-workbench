@@ -1930,7 +1930,9 @@ a.att-chip:hover{border-color:var(--primary-d);color:var(--primary-d);background
    ========================================================== */
 
 /* ---------- 手绘图标与分隔符 ---------- */
-.sk-ico{stroke-width:1.55}
+/* 全局默认尺寸：sk-ico 是 viewBox 24x24 的替换元素，未设宽高时会在 flex/grid 行里
+   按默认 300x150 撑开，把正文挤成竖排；这里给所有手绘图标兜底，具体容器规则可继续覆盖。 */
+.sk-ico{width:18px;height:18px;flex:0 0 18px;vertical-align:-3px;stroke-width:1.55}
 .nav-item .sk-ico,.tb .sk-ico{transform:rotate(-.4deg)}
 .nav-item:hover .sk-ico{transform:rotate(-2deg) scale(1.04);transition:transform .18s ease}
 .sk-hr{color:var(--line);margin:10px 0;line-height:0}
@@ -4704,3 +4706,59 @@ button.mh-tag:hover{border-style:solid;color:var(--primary,#0C7D6E);background:#
 /* v16.1 补丁：发起话题弹窗窄屏标题不挤压（图标定尺寸、允许换行） */
 .modal-head h3.dz-title{min-width:0;flex-wrap:wrap;font-size:15px;line-height:1.45;overflow-wrap:anywhere}
 .modal-head h3.dz-title svg{width:18px;height:18px;flex:0 0 18px;display:inline-block;vertical-align:-3px}
+
+/* v26.2 附件中心上传入口：与现有樱雾·青瓷配色一致 */
+.att-upload-box{padding:16px 20px 6px}
+.att-upload-box .dz-tip{margin:0 0 12px}
+.att-upload-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+  padding:24px 16px;border:1.5px dashed var(--primary-l,#D9B6C7);border-radius:14px;background:var(--bg-soft,#FBF7F9);
+  cursor:pointer;text-align:center;transition:border-color .18s,background .18s}
+.att-upload-drop:hover,.att-upload-drop.over{border-color:var(--primary,#A83B63);background:var(--primary-soft,#FCEEF4)}
+.att-upload-drop input[type=file]{max-width:100%;font-size:12px;color:var(--muted)}
+.att-upload-drop > span svg{width:28px;height:28px;color:var(--primary-d,#8A2E56)}
+.att-upload-drop b{font-size:13.5px;color:var(--ink)}
+.att-upload-drop small{font-size:11.5px;color:var(--muted)}
+.att-upload-prog{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:14px;font-size:12px;color:var(--ink-2)}
+.att-upload-prog[hidden]{display:none}
+.att-upload-bar{flex:1 1 160px;height:8px;border-radius:99px;background:var(--line,#E9DFE4);overflow:hidden}
+.att-upload-bar i{display:block;height:100%;width:0;background:var(--primary,#A83B63);border-radius:99px;transition:width .16s}
+.att-upload-prog > span{font-weight:700;color:var(--primary-d,#8A2E56)}
+.att-upload-prog > small{flex:1 1 100%;color:var(--muted);overflow-wrap:anywhere}
+
+/* v26.2 全站页脚 & 《服务与安全协议》入口 */
+.site-foot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;
+  margin:22px 0 8px;padding:12px 16px;border-top:1px solid var(--line,#E9DFE4);
+  font-size:11.5px;color:var(--muted)}
+.site-foot-links{display:flex;flex-wrap:wrap;gap:14px;align-items:center}
+.site-foot-links button,.site-foot-links a{border:0;background:none;padding:0;font:inherit;font-size:11.5px;
+  color:var(--primary-d,#8A2E56);cursor:pointer;text-decoration:none}
+.site-foot-links button:hover,.site-foot-links a:hover{text-decoration:underline}
+.side-agree{display:block;width:100%;margin-top:8px;padding:6px 8px;border:1px solid var(--line,#E9DFE4);
+  border-radius:8px;background:transparent;color:var(--primary-d,#8A2E56);font-size:11.5px;cursor:pointer;text-align:center}
+.side-agree:hover{border-color:var(--primary-l,#D9B6C7);background:var(--primary-soft,#FCEEF4)}
+
+.ag-grid{display:grid;grid-template-columns:250px minmax(0,1fr);gap:16px;align-items:start;margin-top:16px}
+.ag-toc{position:sticky;top:16px;padding:16px}
+.ag-toc h3{display:flex;align-items:center;gap:6px;font-size:14px;margin:0 0 10px;color:var(--primary-d,#8A2E56)}
+.ag-toc h3 svg{width:16px;height:16px;flex:0 0 16px}
+.ag-toc-item{display:flex;align-items:center;gap:7px;padding:8px 9px;border-radius:9px;font-size:12.5px;
+  color:var(--ink-2);text-decoration:none;line-height:1.45}
+.ag-toc-item:hover{background:var(--primary-soft,#FCEEF4);color:var(--primary-d,#8A2E56)}
+.ag-toc-item svg{width:15px;height:15px;flex:0 0 15px;color:var(--primary-d,#8A2E56)}
+.ag-toc-note{margin-top:12px;padding-top:12px;border-top:1px solid var(--line,#E9DFE4);
+  font-size:11.5px;line-height:1.7;color:var(--muted)}
+.ag-main{display:flex;flex-direction:column;gap:14px;min-width:0}
+.ag-sec{scroll-margin-top:16px;padding:18px 20px}
+.ag-sec h2{display:flex;align-items:center;gap:8px;font-size:15.5px;margin:0 0 10px;color:var(--ink)}
+.ag-sec h2 svg{width:18px;height:18px;flex:0 0 18px;color:var(--primary-d,#8A2E56)}
+.ag-sec ul{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:8px}
+.ag-sec li{font-size:13.2px;line-height:1.8;color:var(--ink-2);overflow-wrap:anywhere}
+.ag-foot-card{padding:16px 20px}
+.ag-foot-card h3{display:flex;align-items:center;gap:7px;font-size:14px;margin:0 0 8px}
+.ag-foot-card h3 svg{width:16px;height:16px;flex:0 0 16px}
+.ag-foot-card p{margin:0 0 12px;font-size:12.8px;line-height:1.75;color:var(--muted)}
+.ag-foot-acts{display:flex;flex-wrap:wrap;gap:8px}
+@media (max-width:900px){
+  .ag-grid{grid-template-columns:1fr}
+  .ag-toc{position:static}
+}

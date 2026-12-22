@@ -241,6 +241,8 @@ Views.overview = () => {
       <button class="hw-pill" data-act="route" data-route="homework">${icon('task')}去批改</button>
       <button class="hw-pill" data-act="route" data-route="science">${icon('flask')}实验台账</button>
       <button class="hw-pill hp-warm" data-act="route" data-route="community">${icon('msg')}nhj</button>
+      <button class="hw-pill" data-act="dz-new" data-zone="overview">${icon('plus')}发起话题</button>
+      <button class="hw-pill" data-act="dz-attach" data-zone="overview">${icon('upload')}上传附件</button>
       <button class="hw-pill" data-act="route" data-route="mediahub">${icon('video')}光影社区</button>
     </div>
   </section>

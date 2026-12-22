@@ -44,6 +44,10 @@
     leaderdesk:  { t: '管理驾驶舱', board: 'edu'  },
     familyzone:  { t: '家长通道',   board: 'edu'  },
     visitorguide:{ t: '访客导览',   board: 'edu'  },
+    studentzone: { t: '学生频道',   board: 'edu'  },
+    tasks:       { t: '教学任务',   board: 'edu'  },
+    moral:       { t: '德育与校园活动', board: 'edu' },
+    attachments: { t: '附件管理',   board: 'tech' },
     ai:          { t: 'AI 助教小丹', board: 'edu' },
     notices:     { t: '通知中心',   board: 'edu'  },
     lessonai:    { t: 'AI 备课讲评', board: 'edu' },
@@ -189,9 +193,9 @@
     var logged = !!(window.Net && Net.me);
     var canP = !isSrv || !Net.can || Net.can('post');
     var canR = !isSrv || !Net.can || Net.can('reply');
-    var st = (isSrv && !logged) ? '登录后可发帖回帖'
+    var st = (isSrv && !logged) ? '游客只读 · 登录后可发帖回帖'
            : (canP && canR ? '能发帖 · 能回帖'
-           : (canR ? '可回帖 · 当前身份只读' : (canP ? '可发帖 · 当前身份仅浏览' : '当前身份只读')));
+           : (canR ? '可回帖 · 发帖只读' : (canP ? '可发帖 · 仅浏览' : '当前身份只读 · 不发布')));
     return '<div class="dz-bar" data-dz-zone="' + esc(zone) + '">'
       + '<span class="dz-bar-ico">' + ico('msg') + '</span>'
       + '<span class="dz-bar-t">' + esc(cfg.t) + ' · 讨论区</span>'
@@ -199,6 +203,7 @@
       + '<span class="dz-bar-s">' + st + '</span>'
       + '<span class="dz-bar-acts">'
       +   '<button type="button" class="btn sm" data-act="dz-jump">查看 / 回帖</button>'
+      +   '<button type="button" class="btn sm" data-act="dz-attach" data-zone="' + esc(zone) + '">' + ico('upload') + ' 上传附件</button>'
       +   '<button type="button" class="btn primary sm" data-act="dz-new" data-zone="' + esc(zone) + '">' + ico('plus') + ' 发起话题</button>'
       + '</span></div>';
   };
@@ -285,6 +290,68 @@
     if(inp) inp.click();
   };
 
+  /* 讨论区独立「上传附件」入口：复用 Net.uploadXhr（服务端鉴权 + 100MB 硬顶 + 进度），
+     上传后附件自动进入附件台账；发帖时也可再用「添加附件」随帖提交。 */
+  Actions['dz-attach'] = function(ds){
+    if(!requireLogin({ act: 'dz-attach', zone: (ds && ds.zone) || D.active })) return;
+    if(isServer() && Net.can && !Net.can('attach')){
+      toast('当前身份没有上传附件的权限'); return;
+    }
+    var cap = Math.min(100, (window.Net && typeof Net.attachMB === 'function' && Net.attachMB()) || 100);
+    var zone = (ds && ds.zone) || D.active || zoneOf(App.route);
+    var h = '<div class="modal-head"><h3 class="dz-title">' + ico('upload') + ' 上传附件 · ' + esc((ZONES[zone] || {}).t || '讨论区') + '</h3>'
+      + '<button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="att-upload-box">'
+      + '<p class="dz-tip">单个文件上限 ' + cap + 'MB（硬顶 100MB），走服务端鉴权与内容校验；图片 / 压缩包自动放行，办公文档与音视频进入人工审核。</p>'
+      + '<label class="att-upload-drop" for="dz-up-file">'
+      + '<input id="dz-up-file" type="file" aria-label="选择要上传的附件">'
+      + '<span>' + ico('cloud') + '</span><b>点击选择文件</b><small>支持拖拽文件到此处</small></label>'
+      + '<div id="dz-up-prog" class="att-upload-prog" hidden><div class="att-upload-bar"><i id="dz-up-fill"></i></div>'
+      + '<span id="dz-up-pct">0%</span><small id="dz-up-msg">准备上传…</small></div>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      + '<button class="btn primary" data-act="dz-upload-go">' + ico('upload') + ' 开始上传</button></div>';
+    if(typeof openModal === 'function') openModal(h, true);
+  };
+  Actions['dz-upload-go'] = function(){
+    var inp = document.getElementById('dz-up-file');
+    var f = inp && inp.files && inp.files[0];
+    if(!f){ toast('请先选择要上传的文件'); return; }
+    if(isServer() && Net.can && !Net.can('attach')){ toast('当前身份没有上传附件的权限'); return; }
+    var cap = Math.min(100, (window.Net && typeof Net.attachMB === 'function' && Net.attachMB()) || 100);
+    if(f.size > cap * 1048576 || f.size > 100 * 1048576){
+      toast('「' + f.name + '」超过 ' + cap + 'MB 上限（硬顶 100MB），请压缩或拆分后再传'); return;
+    }
+    var btn = document.querySelector('[data-act="dz-upload-go"]');
+    var box = document.getElementById('dz-up-prog');
+    if(btn) btn.disabled = true;
+    if(box) box.hidden = false;
+    Net.uploadXhr(f, function(p){
+      var n = (p && p.pct) || 0;
+      var fill = document.getElementById('dz-up-fill');
+      var pct = document.getElementById('dz-up-pct');
+      var msg = document.getElementById('dz-up-msg');
+      if(fill) fill.style.width = n + '%';
+      if(pct) pct.textContent = n + '%';
+      if(msg) msg.textContent = '正在上传「' + f.name + '」… ' + n + '%';
+    }).then(function(r){
+      if(btn) btn.disabled = false;
+      if(r && r.ok){
+        toast('附件「' + (r.name || f.name) + '」上传成功，已登记到附件台账');
+        if(typeof closeModal === 'function') closeModal();
+        if(window.ATT16 && ATT16.reload) ATT16.reload();
+      }else{
+        var err = (r && r.error) || '上传失败，请重试';
+        var msg2 = document.getElementById('dz-up-msg');
+        if(msg2) msg2.textContent = err;
+        toast(err);
+      }
+    }, function(){
+      if(btn) btn.disabled = false;
+      toast('网络异常，上传失败');
+    });
+  };
+
   Actions['dz-submit'] = function(){
     if(!requireLogin()) return;
     var zone = D.formZone || D.active || zoneOf(window.App ? App.route : 'overview');
@@ -361,10 +428,14 @@
      v22.3：discuss.js 先于 net-plus.js 加载，Views.search / Views.me 等是
      在它之后才注册的，所以包装函数要可重复执行（已包过的打 __dzWrapped 标记），
      并在 DOMContentLoaded / 延时后各补一次，保证「后注册的视图」也挂上讨论区。 */
+  var wrappedOnce = D._wrappedOnce = {};
   function wrapZones(){
     Object.keys(ZONES).forEach(function(zone){
       var orig = Views[zone];
-      if(typeof orig !== 'function' || orig.__dzWrapped) return;
+      /* v27-flow / v27-ai 等后加载模块会再包一层 Views.overview / Views.visitorguide，
+         外层函数没有 __dzWrapped 标记；用 _wrappedOnce 记录「本页已挂过讨论区」，
+         避免 App.render 前置补包时重复挂载，同时不影响 v27 新增视图的首次补包。 */
+      if(typeof orig !== 'function' || orig.__dzWrapped || wrappedOnce[zone]) return;
       var wrapped = function(){
         var out = orig.apply(this, arguments);
         if(typeof out !== 'string') return out;
@@ -378,10 +449,20 @@
         return out + parts.box;
       };
       wrapped.__dzWrapped = true;
+      wrappedOnce[zone] = true;
       Views[zone] = wrapped;
     });
   }
   wrapZones();
+  /* v27 的 v27-campus.js / v27-tasks.js 等在 discuss.js 之后才注册 Views.studentzone / Views.tasks，
+     在每次 App.render 前补包一次（__dzWrapped 保证幂等），避免新页面漏挂讨论区。 */
+  if(window.App && typeof App.render === 'function'){
+    var _origRender = App.render.bind(App);
+    App.render = function(){
+      wrapZones();
+      return _origRender.apply(this, arguments);
+    };
+  }
   if(typeof document !== 'undefined'){
     if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', wrapZones);
     setTimeout(wrapZones, 0);

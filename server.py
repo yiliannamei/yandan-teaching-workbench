@@ -155,6 +155,33 @@ _REG_HIT = {}                     # 注册限速 {ip: [时间戳]}
 _REG_LIMIT = 5                    # 10 分钟内同一 IP 最多注册 5 个号
 _REG_WINDOW = 600
 
+# ---- v27.1 安全服务协议（只读，内置常量，版本化）----
+# 前端「社区公约」此前散落在 js/community.js，无统一接口、无版本/生效日期。
+# 这里给一个结构化、可版本化的只读契约，供各页面统一引用；内容是内置常量，
+# 不落库、不提供写接口，避免未授权篡改。更新协议只需改这里并升 version/effective_date。
+AGREEMENT = {
+    "id": "yandan-workbench-agreement",
+    "version": "1.0.0",
+    "effective_date": "2026-12-01",
+    "title": "燕丹学校教学工作台 · 安全服务协议",
+    "summary": "本协议说明账号、内容、附件与隐私的基本规则；登录或使用本工作台即表示您已阅读并同意。",
+    "sections": [
+        {"id": "account", "title": "一、账号与身份",
+         "body": "账号按教师 / 家长 / 学生 / 管理员等角色分配权限；请勿借用、共享账号，离校或离职应及时停用。"},
+        {"id": "content", "title": "二、内容规范",
+         "body": "发布内容须与教学相关、友善表达；禁止广告、人身攻击、造谣及与学习无关的链接。"},
+        {"id": "privacy", "title": "三、隐私保护",
+         "body": "学生与家长的个人信息仅在授权范围内可见，学生频道按脱敏规则展示，不得转发或外传。"},
+        {"id": "attachment", "title": "四、附件与知识产权",
+         "body": "上传附件须遵守文件类型与 100MB 大小限制；不得上传伪装文件或侵权内容；尊重他人知识产权。"},
+        {"id": "security", "title": "五、安全与审计",
+         "body": "上传下载、审核、管理等关键操作均留痕审计；发现安全漏洞请联系管理员，请勿私自利用。"},
+        {"id": "changes", "title": "六、协议更新",
+         "body": "协议版本与生效日期随接口返回；更新后继续使用即视为接受新版本，重大变更会另行通知。"},
+    ],
+    "contact": "如需咨询或投诉，请联系学校管理员。",
+}
+
 
 # ===============================================================
 # v11.0 实时推送中心（WebSocket + SSE 双通道）
@@ -5738,12 +5765,21 @@ def h_moral_stats(me):
         "byMonth": dict(sorted(by_month.items()))}}, 200
 
 
+def h_agreement():
+    """GET /api/agreement：结构化、版本化的安全服务协议（只读，公开可读）。
+    前端社区公约此前散落在 js 里，无统一契约；此接口给出唯一权威来源。
+    """
+    return {"ok": True, "agreement": AGREEMENT}, 200
+
+
 def dispatch(method, path, q, body, me, token, headers=None):
     """返回 (dict, status)。"""
     p = path[len("/api"):] or "/"
     B = body if isinstance(body, dict) else {}
 
     if method == "GET":
+        if p == "/agreement":
+            return h_agreement()
         if p == "/ping":
             return h_ping(q), 200
         if p == "/public-url":
@@ -6276,7 +6312,18 @@ class Handler(SimpleHTTPRequestHandler):
                 return v.split(",")[0].strip()[:64]
         return (self.client_address[0] if self.client_address else "") or ""
 
-    def _json(self, obj, code=200):
+    def _cookie_token(self):
+        """从 Cookie 头取会话令牌（供 <img>/<video> 等无法带自定义头的子资源使用）。
+        浏览器对同源子资源会自动带 Cookie，这样缩略图 / 附件下载在前端未拼 &t= 时也能鉴权。
+        """
+        raw = self.headers.get("Cookie") or ""
+        for part in raw.split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "twb_sid" and v:
+                return v
+        return ""
+
+    def _json(self, obj, code=200, extra_headers=None):
         out = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -6284,6 +6331,8 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, hv)
         origin = self.headers.get("Origin") or ""
         if (urlparse(getattr(self, "path", "") or "").path or "").startswith("/api/open/"):
             # v17.0：开放只读接口允许跨域，便于第三方轻应用读取公开话题
@@ -6361,7 +6410,38 @@ class Handler(SimpleHTTPRequestHandler):
             out, code = {"ok": False, "error": str(exc)}, 400
         except Exception as exc:
             out, code = {"ok": False, "error": "服务器异常：%s" % exc}, 500
-        self._json(out, code)
+        # v27.1：契约保证——任何响应体都是合法 JSON 对象。
+        # 若某个 handler 误返回非 dict（字符串 / None / 列表），前端 JSON.parse 后取 .ok
+        # 会拿到 undefined 甚至直接抛错；统一兜成 {ok:false,...} 并标记非 2xx。
+        if not isinstance(out, dict):
+            out = {"ok": False, "error": "接口返回格式异常（%s）" % type(out).__name__}
+            if 200 <= code < 300:
+                code = 500
+        # v27.1：登录 / 注册成功后下发 HttpOnly 会话 Cookie，作为 <img>/<video> 子资源
+        # 的鉴权兜底（这些请求带不了 X-Token 头）。退出时清除。X-Token 仍是主通道。
+        # 反代 / 隧道下请求经 https 进入时给 Cookie 加 Secure；直连 http 不加，否则本地登录态失效
+        _fwd = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip().lower()
+        _secure = "; Secure" if _fwd == "https" else ""
+        extra = None
+        if code == 200 and isinstance(out, dict) and out.get("ok") and out.get("token") \
+                and path in ("/api/auth/login", "/api/auth/register"):
+            extra = {"Set-Cookie": "twb_sid=%s; Path=/; HttpOnly; SameSite=Lax%s" % (out["token"], _secure)}
+        elif path == "/api/auth/logout":
+            extra = {"Set-Cookie": "twb_sid=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0%s" % _secure}
+        self._json(out, code, extra)
+
+    def send_error(self, code, message=None, explain=None):
+        """基类在畸形请求 / 不支持的方法等场景会回 HTML 错误页；
+        /api/ 下一律改回合法 JSON，杜绝前端 JSON.parse 拿到空体或 HTML 崩溃。"""
+        p = urlparse(getattr(self, "path", "") or "").path or ""
+        if p.startswith("/api/"):
+            msg = str(message or self.responses.get(code, ("",))[0])[:200]
+            try:
+                self._json({"ok": False, "error": msg or "请求错误"}, code)
+                return
+            except Exception:
+                pass
+        return super().send_error(code, message, explain)
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -6654,7 +6734,7 @@ class Handler(SimpleHTTPRequestHandler):
         _TLS.ip = self._client_ip()
         u = urlparse(self.path)
         q = parse_qs(u.query)
-        token = (self.headers.get("X-Token") or "") or ((q.get("t") or [""])[0])
+        token = (self.headers.get("X-Token") or "") or ((q.get("t") or [""])[0]) or self._cookie_token()
         auth = self.headers.get("Authorization") or ""
         if not token and auth.startswith("Bearer "):
             token = auth[7:]
@@ -6730,7 +6810,7 @@ class Handler(SimpleHTTPRequestHandler):
             _u = urlparse(self.path)
             _q = parse_qs(_u.query)
             _tok = (self.headers.get("X-Token") or "") or \
-                   ((_q.get("t") or [""])[0])
+                   ((_q.get("t") or [""])[0]) or self._cookie_token()
             _dlme = user_by_token(_tok)
             if not can(_dlme, "download"):
                 self._json({"ok": False, "error": "当前身份没有下载共享资源的权限"}, 403)

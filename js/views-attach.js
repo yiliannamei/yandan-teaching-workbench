@@ -8,25 +8,65 @@
   'use strict';
   if(typeof window === 'undefined' || typeof Views === 'undefined') return;
 
-  var E = function(s){ return window.esc ? esc(String(s == null ? '' : s)) : String(s == null ? '' : s); };
+  /* 独立 HTML 转义：ui.js 的 esc 是顶层 const，并未挂到 window 上；
+     旧版用 window.esc ? esc(...) : String(...) 时实际走了 String 分支，
+     导致文件名里的引号截断 onerror 属性，触发 "Unexpected end of input" 崩溃并留下 XSS 口子。 */
+  function E(s){
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
   function I(n, cls){ try { return window.icon ? icon(n, cls || '') : ''; } catch(e){ return ''; } }
   function T(m){ if(window.toast) toast(m); }
+  /* 安全解析：空体 / 403 / 非 JSON 一律返回友好错误对象，绝不抛异常 */
+  function safeJson(text, fallback){
+    try {
+      var v = JSON.parse(text || '');
+      return (v && typeof v === 'object') ? v : (fallback || { ok: false, error: '服务器返回格式异常' });
+    } catch(e){
+      return fallback || { ok: false, error: '服务器返回为空或不是有效数据（可能无权限或请求被拦截）' };
+    }
+  }
+  function api(path, opt){
+    return Net.req(path, opt || {}).then(function(d){
+      if(d && d.__status === 403) return { ok: false, error: '当前身份无权访问该附件资源（403）', __status: 403 };
+      if(d && !d.ok && !d.error) d.error = '服务器返回为空或请求被拦截，请检查权限后重试';
+      return d;
+    });
+  }
 
-  /* v26.1 缩略图：服务端 /api/thumb 失败时 onerror 回退原图（inline=1）。
-     回退地址先 JSON.stringify 再 E()，避免文件名里的引号 / 尖括号拼进 JS 造成 XSS。 */
+  /* v26.1 缩略图：服务端 /api/thumb 失败时回退原图（inline=1）。
+     改用 data-fallback + 委托 error 监听，不生成内联 JS 属性，彻底杜绝空体 / 引号导致的语法崩溃。 */
+  function withToken(u){
+    var s = String(u || '');
+    if(!s) return '';
+    var tk = (window.Net && Net.token) || '';
+    if(!tk || s.indexOf('t=') > -1) return s;
+    return s + (s.indexOf('?') > -1 ? '&' : '?') + 't=' + encodeURIComponent(tk);
+  }
   function thumbUrl(url, w, h){
     var u = String(url || '');
     if(!u) return '';
-    return '/api/thumb?url=' + encodeURIComponent(u) + '&w=' + (w || 320) + '&h=' + (h || 240);
+    var tk = (window.Net && Net.token) || '';
+    return '/api/thumb?url=' + encodeURIComponent(u) + '&w=' + (w || 320) + '&h=' + (h || 240)
+      + (tk ? '&t=' + encodeURIComponent(tk) : '');
   }
   function inlineUrl(url){
     var u = String(url || '');
     if(!u) return '';
-    return u + (u.indexOf('?') > -1 ? '&' : '?') + 'inline=1';
+    return withToken(u + (u.indexOf('?') > -1 ? '&' : '?') + 'inline=1');
   }
   function imgFallback(url){
-    return ' onerror="this.onerror=null;this.src=' + E(JSON.stringify(inlineUrl(url))) + '"';
+    return ' data-fallback="' + E(inlineUrl(url)) + '"';
   }
+  document.addEventListener('error', function(e){
+    var img = e && e.target;
+    if(!img || img.tagName !== 'IMG') return;
+    var fb = img.getAttribute('data-fallback');
+    if(!fb) return;
+    img.removeAttribute('data-fallback');
+    if(img.getAttribute('src') !== fb) img.src = fb;
+  }, true);
   function isVideo(a){
     var name = String((a && a.name) || '');
     if(/\.(mp4|webm|mov|m4v|mkv|ogv)(\?|$)/i.test(name)) return true;
@@ -55,7 +95,7 @@
     page: 1, total: 0, items: [],
     q: '', status: '', kind: '', category: '', orphan: false,
     cfg: null, stats: null, cleanupPreview: null,
-    admin: false, me: null
+    admin: false, me: null, loadError: '', upload: { open: false, pct: 0, msg: '', busy: false }
   };
 
   function serverMode(){ return !!(window.Net && Net.mode === 'server'); }
@@ -70,16 +110,17 @@
     S.loading = true;
     try { if(window.Net && Net.me) S.me = Net.me; } catch(e){}
     Promise.all([
-      Net.req('attachments?page='+S.page
+      api('attachments?page='+S.page
         + (S.q?'&q='+encodeURIComponent(S.q):'')
         + (S.status?'&status='+encodeURIComponent(S.status):'')
         + (S.kind?'&kind='+encodeURIComponent(S.kind):'')
         + (S.category?'&category='+encodeURIComponent(S.category):'')
         + (S.orphan?'&orphan=1':'')),
-      Net.req('attach/config'),
-      Net.req('attachments/stats').catch(function(){ return {ok:false}; })
+      api('attach/config'),
+      api('attachments/stats').catch(function(){ return {ok:false}; })
     ]).then(function(r){
       S.loading = false; S.loaded = true;
+      S.loadError = (r[0] && !r[0].ok) ? (r[0].error || '读取附件台账失败') : '';
       if(r[0] && r[0].ok){ S.items = r[0].items||[]; S.total = r[0].total||0; S.admin = !!r[0].admin; }
       if(r[1] && r[1].ok) S.cfg = r[1].config;
       if(r[2] && r[2].ok) S.stats = r[2].stats;
@@ -87,6 +128,7 @@
       if(window.App) App.render();
     }, function(){
       S.loading = false; S.loaded = true;
+      S.loadError = '附件服务暂时不可用，请稍后刷新重试';
       if(window.App) App.render();
     });
   }
@@ -153,7 +195,7 @@
         + '</div>'
         + '<div class="att-actions">'
         +   '<span class="att-status s-'+E(a.status)+'">'+E(st)+'</span>'
-        +   '<a class="btn sm ghost" href="'+E(a.url)+'" target="_blank" rel="noopener" title="下载">'+I('upload')+'</a>'
+        +   '<a class="btn sm ghost" href="'+E(withToken(a.url))+'" target="_blank" rel="noopener" title="下载">'+I('upload')+'</a>'
         +   '<button type="button" class="btn sm ghost" data-act="att-detail" data-id="'+E(a.id)+'">详情</button>'
         +   (isAdm() && a.status!=='approved' ? '<button type="button" class="btn sm primary" data-act="att-approve" data-id="'+E(a.id)+'">通过</button>' : '')
         +   (isAdm() ? '<button type="button" class="btn sm ghost" data-act="att-delete" data-id="'+E(a.id)+'">删除</button>' : '')
@@ -282,25 +324,95 @@
     if(window.openModal) openModal(h, true);
   }
 
+  function canUpload(){
+    if(!serverMode()) return false;
+    if(!Net.can) return !!Net.me;
+    return !!Net.can('attach');
+  }
+  function uploadCapMB(){
+    return (window.Net && typeof Net.attachMB === 'function' && Net.attachMB()) || 100;
+  }
+  function uploadModal(){
+    var cap = Math.min(100, uploadCapMB() || 100);
+    var h = '<div class="modal-head"><h3>'+I('upload')+' 上传附件</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="att-upload-box">'
+      + '<p class="dz-tip">附件直接进入全站附件台账：图片 / 压缩包自动放行，办公文档与音视频进入人工审核；单个文件上限 '+cap+'MB（硬顶 100MB），禁止脚本与可执行伪装文件。</p>'
+      + '<label class="att-upload-drop" for="att-upload-file">'
+      + '<input id="att-upload-file" type="file" aria-label="选择要上传的附件">'
+      + '<span>'+I('cloud')+'</span><b>点击选择文件</b><small>支持拖拽文件到此处 · 走服务端鉴权与内容校验</small></label>'
+      + '<div id="att-upload-prog" class="att-upload-prog" hidden><div class="att-upload-bar"><i id="att-upload-bar-fill"></i></div>'
+      + '<span id="att-upload-pct">0%</span><small id="att-upload-msg">准备上传…</small></div>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      + '<button class="btn primary" data-act="att-upload-go">'+I('upload')+' 开始上传</button></div>';
+    if(window.openModal) openModal(h, true);
+  }
+  function runUpload(){
+    var inp = document.getElementById('att-upload-file');
+    var f = inp && inp.files && inp.files[0];
+    if(!f){ T('请先选择要上传的文件'); return; }
+    if(!canUpload()){ T('当前身份没有上传附件的权限'); return; }
+    var cap = Math.min(100, uploadCapMB() || 100);
+    if(f.size > cap * 1048576 || f.size > 100 * 1048576){
+      T('「'+f.name+'」超过 '+cap+'MB 上限（硬顶 100MB），请压缩或拆分后再传'); return;
+    }
+    if(S.upload.busy) return;
+    S.upload.busy = true;
+    var box = document.getElementById('att-upload-prog');
+    var fill = document.getElementById('att-upload-bar-fill');
+    var pct = document.getElementById('att-upload-pct');
+    var msg = document.getElementById('att-upload-msg');
+    var btn = document.querySelector('[data-act="att-upload-go"]');
+    if(box) box.hidden = false;
+    if(btn) btn.disabled = true;
+    if(msg) msg.textContent = '正在上传「'+f.name+'」…';
+    Net.uploadXhr(f, function(p){
+      var n = (p && p.pct) || 0;
+      if(fill) fill.style.width = n + '%';
+      if(pct) pct.textContent = n + '%';
+      if(msg) msg.textContent = '正在上传「'+f.name+'」… '+n+'%';
+    }).then(function(r){
+      S.upload.busy = false;
+      if(btn) btn.disabled = false;
+      if(r && r.ok){
+        if(msg) msg.textContent = '上传成功，已登记到附件台账';
+        if(window.closeModal) closeModal();
+        T('附件「'+(r.name||f.name)+'」上传成功'+(r.url?'':''));
+        S.tab = 'ledger'; S.page = 1; reload();
+      }else{
+        var err = (r && r.error) || '上传失败，请重试';
+        if(msg) msg.textContent = err;
+        T(err);
+      }
+    }, function(){
+      S.upload.busy = false;
+      if(btn) btn.disabled = false;
+      if(msg) msg.textContent = '网络异常，上传失败';
+      T('网络异常，上传失败');
+    });
+  }
+
   Views.attachments = function(){
     if(!serverMode()){
       return hero('ATTACHMENT CENTER · 附件中心','附件管理','附件管理需要服务器模式：启动 server.py 后可用。')
         + '<div class="card">'+emptyBox('folder','当前是浏览器本地演示模式','附件上传与后台管理需要服务端数据库支持。')+'</div>';
     }
     if(!S.loaded && !S.loading){ setTimeout(load, 0); }
+    var acts = '<button type="button" class="btn primary" data-act="att-upload-open">' + I('upload') + ' 上传附件</button>';
     var body = S.tab==='ledger' ? ledgerPanel()
       : S.tab==='audit' ? auditPanel()
       : S.tab==='category' ? categoryPanel()
       : S.tab==='cleanup' ? cleanupPanel()
       : S.tab==='config' ? configPanel()
       : statsPanel();
+    if(S.loadError) body = '<div class="card att-note">'+I('shield')+'<div><b>加载提示</b><span>'+E(S.loadError)+'</span></div></div>' + body;
     var side = '<div class="idn-hero-side gov-side">'
       + '<div class="gov-side-n"><b>'+(S.total||0)+'</b><span>附件总数</span></div>'
       + '<div class="gov-side-n"><b>'+(S.stats?fmtSize(S.stats.totalBytes):'—')+'</b><span>总占用</span></div>'
       + '<div class="gov-side-n"><b>'+((S.stats&&S.stats.orphanCount)||0)+'</b><span>孤儿附件</span></div>'
       + '</div>';
     return '<div class="idn-page att-page">'
-      + hero('ATTACHMENT CENTER · 附件中心','附件管理','全站发帖 / 回帖附件的统一管理：查看、下载、审核、分类、清理、统计，每一步都留痕。', '', side)
+      + hero('ATTACHMENT CENTER · 附件中心','附件管理','全站发帖 / 回帖附件的统一管理：上传、查看、下载、审核、分类、清理、统计，每一步都留痕。', acts, side)
       + tabBar()
       + '<div class="gov-body" role="tabpanel">'+body+'</div>'
       + '</div>';
@@ -312,7 +424,13 @@
     if(!el) return;
     var act = el.getAttribute('data-act');
     var id = el.getAttribute('data-id');
-    if(act === 'att-tab'){ S.tab = el.getAttribute('data-t'); if(window.App) App.render(); }
+    if(act === 'att-upload-open'){
+      if(!canUpload()){ T('当前身份没有上传附件的权限（学生 / 游客只读）'); return; }
+      S.upload = { open: true, pct: 0, msg: '', busy: false };
+      uploadModal();
+    }
+    else if(act === 'att-upload-go'){ runUpload(); }
+    else if(act === 'att-tab'){ S.tab = el.getAttribute('data-t'); if(window.App) App.render(); }
     else if(act === 'att-filter'){
       S.q = (document.getElementById('att-q')||{}).value||'';
       S.status = (document.getElementById('att-status')||{}).value||'';
@@ -392,9 +510,30 @@
         external_hint: (document.getElementById('cfg-hint')||{}).value||'',
         office_media_manual: !!(document.getElementById('cfg-manual')||{}).checked
       };
-      Net.req('attach/config',{method:'POST',body:cfgBody}).then(function(r){
+      api('attach/config',{method:'POST',body:cfgBody}).then(function(r){
         T(r&&r.ok?'策略已保存':((r&&r.error)||'保存失败')); reload();
       });
+    }
+  });
+
+  /* 拖拽文件到上传弹窗的选择区 */
+  document.addEventListener('dragover', function(e){
+    var drop = e.target && e.target.closest ? e.target.closest('.att-upload-drop') : null;
+    if(drop){ e.preventDefault(); drop.classList.add('over'); }
+  });
+  document.addEventListener('dragleave', function(e){
+    var drop = e.target && e.target.closest ? e.target.closest('.att-upload-drop') : null;
+    if(drop) drop.classList.remove('over');
+  });
+  document.addEventListener('drop', function(e){
+    var drop = e.target && e.target.closest ? e.target.closest('.att-upload-drop') : null;
+    if(!drop) return;
+    e.preventDefault(); drop.classList.remove('over');
+    var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    var inp = document.getElementById('att-upload-file');
+    if(f && inp){
+      try{ inp.files = e.dataTransfer.files; }catch(err){}
+      T('已选择「'+f.name+'」，点「开始上传」继续');
     }
   });
 

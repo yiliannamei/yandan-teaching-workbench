@@ -43,6 +43,7 @@ const NAV = [
   { r: 'trust',       t: '信任等级',   i: 'award',  g: '治理与开放' },
   { r: 'apidocs',     t: '开放接口',   i: 'cloud',  g: '治理与开放' },
   { r: 'govconfig',   t: '治理设置',   i: 'gear',   g: '治理与开放' },
+  { r: 'agreement',   t: '服务与安全协议', i: 'shield', g: '治理与开放' },
   { r: 'growth',      t: '成长学院',   i: 'award',  g: '校园管理' },
   { r: 'officehub',   t: '协同办公',   i: 'doc',    g: '校园管理' },
   { r: 'collabdocs',  t: '协作文档',   i: 'edit',   g: '校园管理' },

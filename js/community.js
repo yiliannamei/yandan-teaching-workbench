@@ -143,13 +143,17 @@
   }
   function mdEsc(s){ return typeof esc === 'function' ? esc(String(s == null ? '' : s)) : String(s == null ? '' : s); }
   function mdThumbUrl(u){
-    try { return '/api/thumb?url=' + encodeURIComponent(mdRawUrl(u)) + '&w=320&h=240'; }
+    try {
+      var tk = (window.Net && Net.token) ? '&t=' + encodeURIComponent(Net.token) : '';
+      return '/api/thumb?url=' + encodeURIComponent(mdRawUrl(u)) + '&w=320&h=240' + tk;
+    }
     catch(e){ return mdRawUrl(u); }
   }
   function mdThumbFallback(u){
     var raw = mdRawUrl(u);
-    var inline = raw + (raw.indexOf('?') > -1 ? '&' : '?') + 'inline=1';
-    return ' onerror="this.onerror=null;this.src=' + mdEsc(JSON.stringify(inline)) + '"';
+    var tk = (window.Net && Net.token) ? ((raw.indexOf('?') > -1 ? '&' : '?') + 't=' + encodeURIComponent(Net.token)) : '';
+    var inline = raw + (raw.indexOf('?') > -1 ? '&' : '?') + 'inline=1' + tk;
+    return ' data-fallback="' + mdEsc(inline) + '"';
   }
   function mdInline(s){
     s = s.replace(/`([^`\n]{1,240})`/g, '<code class="cm-code-in">$1</code>');
@@ -935,6 +939,7 @@
       + '<div class="cm-side-card cm-conv">'
       +   '<h4>' + (window.icon ? icon('shield') : '') + 'nhj 社区公约</h4>'
       +   '<ul><li>尊重每一位同学与老师，先说事实再表达观点</li><li>不发布个人隐私、联系方式与未经核实的消息</li><li>引用他人成果请注明来源，影音资源标注出处</li><li>遇到不适内容请点「举报」，管理员会尽快处理</li></ul>'
+      +   '<button type="button" class="cm-link" data-act="route" data-route="agreement">查看《服务与安全协议》 →</button>'
       + '</div>'
       + checkinCard
       + '<div class="cm-side-card">'
@@ -1520,7 +1525,7 @@
       +     '</div>'
       +   '</div>'
       + '</div>')
-      + '<div class="cm-form-tip">' + (window.icon ? icon('shield') : '') + '发布即表示同意《nhj 社区公约》：友善表达、保护隐私、不发布与学习无关的广告。</div>'
+      + '<div class="cm-form-tip">' + (window.icon ? icon('shield') : '') + '发布即表示同意<button type="button" class="cm-link" data-act="route" data-route="agreement">《服务与安全协议》</button>与《nhj 社区公约》：友善表达、保护隐私、不发布与学习无关的广告。</div>'
       + '<div class="modal-foot">'
       +   (editing ? '' : '<button type="button" class="btn ghost" data-act="cm-draft-save">存草稿</button>')
       +   '<button type="button" class="btn" data-act="cm-form-cancel">取消</button>'

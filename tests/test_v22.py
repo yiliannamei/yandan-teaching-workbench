@@ -183,8 +183,11 @@ def main():
                   "classrank", "stuexpo", "canteen", "survey", "copyright", "modqueue", "trust",
                   "apidocs", "govconfig", "search", "me", "todos", "multimedia", "poetry",
                   "aiwork", "collabdocs", "datacenter"}
+    # v27.1：前端可为附件/学生频道/教学任务等新增顶层 zone，属功能增量而非回归。
+    # 只要求「原有 38 个一个不少」，新增 zone 不再误判失败（早期写死 ==38 会误伤）。
     check("讨论区覆盖 38 个顶层页（v22.5 35 页 + v23.0 AI 工作台 / 协作文档 / 数据中台）",
-          need_zones.issubset(zone_keys) and len(zone_keys) == 38, "缺：%s" % sorted(need_zones - zone_keys))
+          need_zones.issubset(zone_keys) and len(zone_keys) >= 38,
+          "缺：%s" % sorted(need_zones - zone_keys) + ("；现有 %d" % len(zone_keys)))
     check("讨论区包装可重复执行（后注册视图也挂载）",
           "function wrapZones" in dzjs and "__dzWrapped" in dzjs and "DOMContentLoaded" in dzjs and "setTimeout(wrapZones" in dzjs)
     check("讨论区入口条按身份如实显示状态",

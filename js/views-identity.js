@@ -137,6 +137,7 @@
       + '<div class="idn-me-acts">'
       +   '<button type="button" class="btn sm primary" data-act="route" data-route="' + cur.home + '">' + ICO('home') + '进入' + esc(cur.page) + '</button>'
       +   '<button type="button" class="btn sm ghost" data-act="idn-switch">' + ICO('users') + (logged ? '切换账号' : '登录 / 注册') + '</button>'
+      +   '<button type="button" class="btn sm ghost" data-act="route" data-route="agreement">' + ICO('shield') + '服务与安全协议</button>'
       + '</div></div>';
     var cards = ['leader', 'teacher', 'family', 'visitor'].map(function(k){
       var d = Identity.IDS[k], isCur = (k === curKey);
