@@ -1,4 +1,4 @@
-name: v22 smoke test
+name: v27 full regression
 
 on:
   push:
@@ -11,6 +11,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.13"
+      - name: Python 语法检查
+        run: python -m py_compile server.py 公网访问.py tools/usage_guard.py
       - name: 运行 v22.0 冒烟测试（零依赖）
         run: python tests/test_v22.py
+      - name: 运行 v26.1 特性回归测试
+        run: python tests/test_v26_1_features.py
+      - name: 运行 v27 契约回归测试
+        run: python tests/test_v27_contract.py
+      - name: 前端 JS 语法检查
+        run: for f in js/*.js; do node --check "$f" || exit 1; done
