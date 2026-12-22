@@ -662,6 +662,20 @@ function pvUrl(url, inline){
   return url + t + i;
 }
 
+/* v26.1 附件缩略图：图片 / 视频封面走 /api/thumb，失败 onerror 回退原图。 */
+function attThumbUrl(url){
+  return '/api/thumb?url=' + encodeURIComponent(String(url || '')) + '&w=320&h=240';
+}
+function attThumbFallback(url){
+  const u = String(url || '');
+  const inline = u + (u.indexOf('?') > -1 ? '&' : '?') + 'inline=1';
+  return ' onerror="this.onerror=null;this.src=' + esc(JSON.stringify(inline)) + '"';
+}
+function attIsVideo(a){
+  const name = String((a && a.name) || '');
+  return /\.(mp4|webm|mov|m4v|mkv|ogv)(\?|$)/i.test(name)
+    || !!(a && a.kind === 'media' && !/\.(mp3|wav|m4a|ogg|aac|flac)(\?|$)/i.test(name));
+}
 function attChips(list){
   if(!list || !list.length) return '';
   return `<div class="att-chips">${list.map(a => {
@@ -670,7 +684,12 @@ function attChips(list){
       return `<span class="att-pair"><span class="att-chip">📎 ${esc(a.name)}<i>${Attach.fmtSize(a.size)} · 仅本机</i></span></span>`;
     }
     const k = pvKind(a.name);
-    return `<span class="att-pair"><a class="att-chip" href="${href}" target="_blank" rel="noopener">📎 ${esc(a.name)}<i>${Attach.fmtSize(a.size)}</i></a>${
+    const video = attIsVideo(a);
+    const thumb = (k === 'image' || video) ? `<span class="att-chip-cover">`
+      + `<img src="${esc(attThumbUrl(a.url))}" alt="" loading="lazy"${attThumbFallback(a.url)}>`
+      + (video ? '<span class="att-chip-play" aria-hidden="true"></span>' : '')
+      + `</span>` : '<span class="att-ico">📎</span>';
+    return `<span class="att-pair"><a class="att-chip" href="${href}" target="_blank" rel="noopener">${thumb}${esc(a.name)}<i>${Attach.fmtSize(a.size)}</i></a>${
       k ? `<button type="button" class="att-pv" data-act="att-preview" data-url="${href}"
         data-name="${esc(a.name)}" data-kind="${k}" title="不下载，直接在这里看">预览</button>` : ''}</span>`;
   }).join('')}</div>`;
@@ -726,7 +745,9 @@ function forumServerDetail(p){
   const isAdmin = Net.isAdmin();
   const draft = SF.draftAttach || [];
   const myName = Net.me ? Net.me.name : '';
-  const canEdit = isAdmin || (Net.me && Net.me.name === p.author && Net.can('post'));
+  const isMine = !!(Net.me && Net.me.name === p.author);
+  const canEdit = isAdmin || Net.isForumAdmin || (isMine && Net.can('post'));
+  const canRevs = isAdmin || Net.isForumAdmin || isMine;
 
   return `
   <div class="page">
@@ -737,8 +758,9 @@ function forumServerDetail(p){
         <div class="page-sub">${esc(p.author)} · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))} · ${esc(p.board)} · ${p.views || 0} 浏览${p.locked ? ' · 已锁定' : ''}</div>
       </div>
       <div class="page-act">
-        ${(isAdmin || (Net.me && Net.me.name === p.author)) ? `<button class="btn sm ghost" data-act="sf-solve" data-id="${esc(p.id)}">${p.solved ? '取消已解决' : '标记已解决'}</button>` : ''}
+        ${(isAdmin || isMine) ? `<button class="btn sm ghost" data-act="sf-solve" data-id="${esc(p.id)}">${p.solved ? '取消已解决' : '标记已解决'}</button>` : ''}
         ${canEdit ? `<button class="btn sm ghost" data-act="sf-edit" data-id="${esc(p.id)}">编辑</button>` : ''}
+        ${canRevs ? `<button class="btn sm ghost" data-act="sf-revs" data-id="${esc(p.id)}">历史版本</button>` : ''}
         ${isAdmin ? `
           <button class="btn sm ghost" data-act="sf-op" data-op="pin" data-id="${esc(p.id)}">${p.pinned ? '取消置顶' : '置顶'}</button>
           <button class="btn sm ghost" data-act="sf-op" data-op="lock" data-id="${esc(p.id)}">${p.locked ? '解锁' : '锁帖'}</button>
@@ -869,7 +891,10 @@ Actions['sf-reply'] = async ds => {
 Actions['sf-attach'] = async () => {
   const f = await Attach.pick();
   if(!f) return;
-  if(f.size > 40 * 1024 * 1024) return toast('单个附件不超过 40MB');
+  /* 与服务端 MAX_UPLOAD(100MB) 及 forum-attach.js 的预检保持一致；
+     岗位额度更低时按岗位额度走，不再硬编码 40MB。 */
+  var capMB = Net.attachMB && Net.attachMB() ? Math.min(Net.attachMB(), 100) : 100;
+  if(f.size > capMB * 1024 * 1024) return toast('单个附件不超过 ' + capMB + 'MB');
   toast('正在上传…');
   const d = await Net.upload(f);
   if(!d.ok) return toast(d.error || '上传失败');
@@ -884,25 +909,80 @@ Actions['sf-attach'] = async () => {
 Actions['sf-edit'] = ds => {
   const p = SF.detail;
   if(!p) return;
+  const boards = (SF.boards && SF.boards.length)
+    ? SF.boards.map(b => b.name || b).filter(Boolean)
+    : ['教学研讨', '实验教学', '跨学科', '技术求助', '资源共享'];
+  if(p.board && boards.indexOf(p.board) < 0) boards.unshift(p.board);
   formModal({
     title: '编辑帖子',
     fields: [
       { k: 'title', label: '标题', req: true, span: true },
-      { k: 'body', label: '正文', type: 'textarea', span: true }
+      { k: 'board', label: '板块', type: 'select', options: boards },
+      { k: 'tags', label: '标签', ph: '用逗号分隔，如：三年级,观察' },
+      { k: 'body', label: '正文', type: 'textarea', req: true, span: true }
     ],
-    values: { title: p.title, body: p.body },
+    values: { title: p.title, board: p.board, tags: (p.tags || []).join(', '), body: p.body },
     submitText: '保存',
+    wide: true,
     onSave: async v => {
-      const d = await Net.req('posts/' + ds.id + '/op', { method: 'POST',
-        body: { op: 'edit', title: v.title, body: v.body } });
+      /* v26.1：统一走 PUT /api/posts/<id>，服务端生成历史版本与 diff 统计 */
+      const d = await Net.req('posts/' + encodeURIComponent(ds.id), { method: 'PUT', body: {
+        title: v.title, body: v.body,
+        tags: String(v.tags || '').split(/[,，]/).map(s => s.trim()).filter(Boolean),
+        board: v.board
+      }});
       if(!d.ok) return toast(d.error || '保存失败');
       await SF.open(ds.id);
       SF.loaded = false;
       await SF.req_posts();
       App.render();
-      toast('已保存');
+      if(d.diff_add != null || d.diff_del != null){
+        toast('已保存，变更 +' + (d.diff_add || 0) + ' / -' + (d.diff_del || 0) + ' 行');
+      }else{
+        toast('已保存');
+      }
     }
   });
+};
+
+/* v26.1 历史版本：列表 → 单版本 unified diff。所有文本逐行 esc 后再拼 DOM。 */
+function sfDiffHtml(diff){
+  const lines = String(diff == null ? '' : diff).split(/\r?\n/);
+  return lines.map(line => {
+    const cls = line.indexOf('@@') === 0 ? ' hunk'
+      : line.charAt(0) === '+' ? ' add'
+      : line.charAt(0) === '-' ? ' del' : '';
+    return `<span class="dl${cls}">${esc(line)}</span>`;
+  }).join('');
+}
+Actions['sf-revs'] = async ds => {
+  const id = ds.id || (SF.detail && SF.detail.id);
+  if(!id) return;
+  const d = await Net.req('posts/' + encodeURIComponent(id) + '/revs');
+  if(!d.ok) return toast(d.error || '读取历史版本失败');
+  const revs = d.revs || [];
+  const list = revs.length ? `<div class="post-revs">${revs.map(r => `
+    <button type="button" class="post-rev" data-act="sf-rev-view" data-id="${esc(id)}" data-rev="${esc(r.rev)}">
+      <span class="pr-v">r${esc(r.rev)}</span>
+      <span class="pr-m"><b>${esc(r.title || SF.detail && SF.detail.title || '')}</b>
+        <i>${esc(r.at || '')} · ${esc(r.by_name || r.by || '佚名')}</i></span>
+      <span class="pr-d">+${esc(r.diff_add || 0)} / -${esc(r.diff_del || 0)}</span>
+    </button>`).join('')}</div>`
+    : `<div class="empty">尚无编辑记录，当前为初始版本</div>`;
+  openModal(`<div class="modal-head"><h3>历史版本</h3>
+      <button class="x" data-act="close-modal">×</button></div>
+    <div class="stack">${list}
+      <div class="row-s">点任一版本查看改动；${revs.length ? '当前版本 r' + esc(revs[0].rev) : '当前为初始版本'}</div></div>
+    <div class="modal-foot"><button class="btn" data-act="close-modal">关闭</button></div>`, true);
+};
+Actions['sf-rev-view'] = async ds => {
+  const d = await Net.req('posts/' + encodeURIComponent(ds.id) + '/revs/' + encodeURIComponent(ds.rev));
+  if(!d.ok) return toast(d.error || '读取版本失败');
+  openModal(`<div class="modal-head"><h3>版本 r${esc(d.rev != null ? d.rev : ds.rev)} · 改动明细</h3>
+      <button class="x" data-act="close-modal">×</button></div>
+    <div class="stack"><pre class="post-diff">${sfDiffHtml(d.diff || '')}</pre></div>
+    <div class="modal-foot"><button class="btn" data-act="sf-revs" data-id="${esc(ds.id)}">返回版本列表</button>
+      <button class="btn primary" data-act="close-modal">关闭</button></div>`, true);
 };
 Actions['sf-op'] = async ds => {
   const body = { op: ds.op };

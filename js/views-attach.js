@@ -11,6 +11,27 @@
   var E = function(s){ return window.esc ? esc(String(s == null ? '' : s)) : String(s == null ? '' : s); };
   function I(n, cls){ try { return window.icon ? icon(n, cls || '') : ''; } catch(e){ return ''; } }
   function T(m){ if(window.toast) toast(m); }
+
+  /* v26.1 缩略图：服务端 /api/thumb 失败时 onerror 回退原图（inline=1）。
+     回退地址先 JSON.stringify 再 E()，避免文件名里的引号 / 尖括号拼进 JS 造成 XSS。 */
+  function thumbUrl(url, w, h){
+    var u = String(url || '');
+    if(!u) return '';
+    return '/api/thumb?url=' + encodeURIComponent(u) + '&w=' + (w || 320) + '&h=' + (h || 240);
+  }
+  function inlineUrl(url){
+    var u = String(url || '');
+    if(!u) return '';
+    return u + (u.indexOf('?') > -1 ? '&' : '?') + 'inline=1';
+  }
+  function imgFallback(url){
+    return ' onerror="this.onerror=null;this.src=' + E(JSON.stringify(inlineUrl(url))) + '"';
+  }
+  function isVideo(a){
+    var name = String((a && a.name) || '');
+    if(/\.(mp4|webm|mov|m4v|mkv|ogv)(\?|$)/i.test(name)) return true;
+    return !!(a && a.kind === 'media' && !/\.(mp3|wav|m4a|ogg|aac|flac)(\?|$)/i.test(name));
+  }
   function fmtSize(n){
     n = Number(n) || 0;
     if(n >= 1073741824) return (n/1073741824).toFixed(2)+' GB';
@@ -111,9 +132,18 @@
     var rows = S.items.map(function(a){
       var st = STAT_CN[a.status] || a.status;
       var links = (a.links||[]).map(function(l){ return E(l.target_type)+':'+E(String(l.target_id).slice(0,12)); }).join('、') || '—';
-      var preview = a.kind==='image'
-        ? '<a href="'+E(a.url)+'?inline=1" target="_blank" rel="noopener"><img src="'+E(a.url)+'?inline=1" alt="'+E(a.name)+'" class="att-thumb" loading="lazy"></a>'
-        : I(a.kind==='external'?'link':(a.kind==='media'?'volume':'doc'));
+      var url = a.url ? String(a.url) : '';
+      var preview;
+      if(a.kind === 'image' && url){
+        preview = '<a href="'+E(inlineUrl(url))+'" target="_blank" rel="noopener" title="打开原图">'
+          + '<img src="'+E(thumbUrl(url, 320, 240))+'" alt="'+E(a.name)+'" class="att-thumb" loading="lazy"'+imgFallback(url)+'></a>';
+      }else if(isVideo(a) && url){
+        preview = '<a href="'+E(inlineUrl(url))+'" target="_blank" rel="noopener" class="att-cover" title="打开原视频">'
+          + '<img src="'+E(thumbUrl(url, 320, 240))+'" alt="'+E(a.name)+' 视频封面" class="att-thumb" loading="lazy"'+imgFallback(url)+'>'
+          + '<span class="att-play" aria-hidden="true"></span></a>';
+      }else{
+        preview = I(a.kind==='external'?'link':(a.kind==='media'?'volume':'doc'));
+      }
       return '<div class="att-row" data-aid="'+E(a.id)+'">'
         + '<div class="att-preview">'+preview+'</div>'
         + '<div class="att-meta"><b>'+E(a.name)+'</b>'

@@ -212,6 +212,7 @@ Views.search = () => {
         <div class="sp-tip"><b>找课</b>搜「水」「单元」「观察」，帖子标题正文一起命中</div>
         <div class="sp-tip"><b>找稿</b>搜协作稿里的原话，能定位到具体哪一份</div>
         <div class="sp-tip"><b>找文件</b>搜资源标题和说明，直接跳到下载</div>
+        <div class="sp-tip"><b>拼音也能搜</b>如「一体机」可输入全拼 yitiji 或首字母 ytj</div>
         ${server ? `<div class="sp-tip"><b>更精准</b>用下方「排序 / 版块 / 标签 / 作者 / 时间」缩小范围，全文索引按相关度排</div>` : ''}
       </div>
       ${hist.length ? `<div class="sp-sec"><span class="sp-lab">最近搜过</span>
@@ -272,7 +273,7 @@ Views.search = () => {
     <div class="card sp-hero">
       <div class="sp-bar">
         <span class="sp-bar-ico">${icon('search')}</span>
-        <input id="sp-q" class="sp-input" placeholder="搜帖子、回复、协作稿、资源、会员…"
+        <input id="sp-q" class="sp-input" placeholder="搜帖子、回复、协作稿、资源、会员… 支持拼音：yitiji / ytj"
           value="${esc(q)}" autocomplete="off" spellcheck="false">
         <button class="btn primary" data-act="sp-do">搜索</button>
       </div>

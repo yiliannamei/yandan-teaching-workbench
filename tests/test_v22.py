@@ -123,13 +123,14 @@ def main():
     appjs = read("js/app.js")
     v22css = read("css/v22.css")
 
-    check("server.py 版本号为 22.0", 'VERSION = "22.0"' in srv)
+    check("server.py 版本号为 26.1", 'VERSION = "26.1"' in srv)
     check("server.py 注册 /v22 与 /v22/act", 'p == "/v22"' in srv and 'p == "/v22/act"' in srv)
     check("server.py 注册 /ai/summarize 与 /ai/classify",
           'p == "/ai/summarize"' in srv and 'p == "/ai/classify"' in srv)
     check("server.py KV 命名空间包含 v22", '"social", "office", "v22"' in srv)
-    check("index.html 加载 css/v22.css 且在 blush.css 之后",
-          idx.find("css/blush.css") < idx.find("css/v22.css") > 0)
+    check("index.html 加载 css/v15.css（内含 v22.css 合并层，原层叠顺序保留）",
+          idx.find("app.css") < idx.find("css/v15.css") > 0
+          and "[bundle] v22.css" in read("css/v15.css"))
     check("index.html 加载 js/qr.js / views-v22.js / v22-tools.js",
           all(x in idx for x in ("js/qr.js", "js/views-v22.js", "js/v22-tools.js")))
     check("index.html 在 views-toolbox.js 之前加载 qr.js",
@@ -257,7 +258,7 @@ def main():
     sw23 = read("sw.js") if os.path.exists(os.path.join(BASE_DIR, "sw.js")) else ""
     mf23 = read("manifest.webmanifest") if os.path.exists(os.path.join(BASE_DIR, "manifest.webmanifest")) else ""
     check("v23.css 最后加载并重定义配色令牌（含深色与 WCAG 注释）",
-          idx.find("css/v22.css") < idx.find("css/v23.css")
+          0 < idx.find("css/v15.css") < idx.find("css/v23.css")
           and "--primary:#A83B63" in css23.replace(" ", "")
           and 'html[data-theme="dark"]' in css23 and "WCAG" in css23 and "prefers-reduced-motion" in css23)
     check("v23.css 含弹力曲线 / 磁吸 / 涟漪 / 揭示动效与三新页样式",
@@ -290,7 +291,7 @@ def main():
           "window.FM23" in fm23 and "function extractSummary" in fm23 and "MutationObserver" in fm23
           and "fm-ai-btn" in fm23 and "fm-progress" in fm23 and "serviceWorker" in fm23 and "manifest.webmanifest" in fm23)
     check("PWA 文件齐全（sw.js / manifest / icon）且服务端白名单放行",
-          "yandan-v23.0" in sw23 and "req.mode === 'navigate'" in sw23 and "caches.match" in sw23 and "start_url" in mf23 and "#A83B63" in mf23
+          "yandan-v26.1" in sw23 and "req.mode === 'navigate'" in sw23 and "caches.match" in sw23 and "start_url" in mf23 and "#A83B63" in mf23
           and os.path.exists(os.path.join(BASE_DIR, "icon.svg"))
           and '"/sw.js"' in srv and '"/manifest.webmanifest"' in srv and '".webmanifest"' in srv)
     check("服务端 KV 新增 v23 / v23p 命名空间",
@@ -363,13 +364,13 @@ def main():
     check("v26 讨论区发帖带附件（dz scope）", "dz-f-slot" in dz26 and "FA.uploadAll('dz')" in dz26 and "registerScope('dz'" in dz26)
     check("v26 附件管理后台六标签页", all(t in va26 for t in ("附件台账", "审核队列", "分类管理", "清理中心", "策略配置", "统计报表")))
     check("v26 外链卡片渲染 + 100MB 前端预检", "externalBlock" in fa26 and "100 * 1048576" in fa26)
-    check("v26 样式与脚本已引入", "css/v26.css" in idx26 and "js/views-attach.js" in idx26 and "att-row" in css26)
+    check("v26 样式与脚本已引入", "[bundle] v26.css" in read("css/v23.css") and "js/views-attach.js" in idx26 and "att-row" in css26)
 
     print("== 2. 启动临时服务 ==")
     proc, base, tmp, data = start_server()
     try:
         st, ping = call(base, "GET", "/ping")
-        check("GET /api/ping 返回 22.0", st == 200 and ping.get("version") == "22.0", str(ping))
+        check("GET /api/ping 返回 26.1", st == 200 and ping.get("version") == "26.1", str(ping))
         st, _bk = call(base, "GET", "/backups")
         check("未登录读备份列表被拒 403", st == 403, st)
 
@@ -638,7 +639,7 @@ def main():
         for path, kw in (("/js/v23-spring.js", "Spring23"), ("/js/v23-ai.js", "Views.aiwork"),
                          ("/js/v23-collab.js", "Views.collabdocs"), ("/js/v23-datacenter.js", "Views.datacenter"),
                          ("/js/v23-forum.js", "FM23"), ("/css/v23.css", "--sp-bounce"),
-                         ("/sw.js", "yandan-v23.0"), ("/manifest.webmanifest", "start_url"), ("/icon.svg", "<svg")):
+                         ("/sw.js", "yandan-v26.1"), ("/manifest.webmanifest", "start_url"), ("/icon.svg", "<svg")):
             st, body = get_text(base, path)
             check("静态资源可访问 %s" % path, st == 200 and kw in body, "%s %s" % (st, body[:60]))
         st, r = call(base, "POST", "/kv", {

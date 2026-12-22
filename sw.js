@@ -1,15 +1,15 @@
 /* ==========================================================
-   sw.js · v23.0 Service Worker（PWA 离线外壳）
+   sw.js · v26.1 Service Worker（PWA 离线外壳）
    ----------------------------------------------------------
    策略：
      · /api/* 一律走网络，绝不缓存（数据必须实时）
      · 页面导航：网络优先，断网回落到缓存的 index.html
      · 静态资源（js/css/svg/png）：先给缓存，同时后台更新（stale-while-revalidate）
    ========================================================== */
-var CACHE = 'yandan-v23.0';
+var CACHE = 'yandan-v26.1';
 var CORE = [
   './', './index.html', './manifest.webmanifest', './icon.svg',
-  './css/v15.css', './css/wucai.css', './css/blush.css', './css/v22.css', './css/v23.css'
+  './app.css', './css/v15.css', './css/v23.css'
 ];
 
 self.addEventListener('install', function (e) {

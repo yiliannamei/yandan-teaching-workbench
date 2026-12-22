@@ -76,7 +76,7 @@
 > - GitHub 仓库：https://github.com/yiliannamei/yandan-teaching-workbench
 > - GitHub Pages（静态演示，自动降级本地演示模式）：https://yiliannamei.github.io/yandan-teaching-workbench/
 > - Render 一键部署：仓库根目录已有 `render.yaml`，New → Blueprint 选该仓库即可
-> - 本机公网隧道（动态论坛，含真实数据库）：https://你的动态地址.tunnelmole.net
+> - 本机公网隧道（动态论坛，含真实数据库）：https://cdc5hl-ip-111-202-248-77.tunnelmole.net
 
 **二、GitHub 上传（三步，仓库已备好 CI）**
 
@@ -400,7 +400,7 @@ git push -u origin master
 - `tests/test_v22.py`：**110 / 110 通过**（新增 6 项静态 + 4 项运行回归：34 个 ZONES、包装可重复、入口条文案、
   互动教研登录引导、覆盖率口径、讨论区 zone/回帖落库）
 - `公网访问.py`：识别 Tunnelmole 官方服务重启（日志出现「The Tunnelmole Service has restarted / need to reconnect /
-  No matching tunnelmole domain」）后立即结束当前隧道进程并自动重连，拿到新地址后打印「公网地址已更新」、写回 `data/公网地址.txt` 与剪贴板（当前公网地址：`https://你的动态地址.tunnelmole.net`）
+  No matching tunnelmole domain」）后立即结束当前隧道进程并自动重连，拿到新地址后打印「公网地址已更新」、写回 `data/公网地址.txt` 与剪贴板（当前公网地址：`https://dsbt2y-ip-111-202-248-77.tunnelmole.net`）
 
 ### v22.2 修复 · 公网地址打不开的根因修复 + 全站巡检（Tunnelmole 通道 · 旧帖写回 400 · 手机端溢出 · 数据体检）
 
@@ -412,7 +412,7 @@ git push -u origin master
 - `公网访问.py` 新增 `tmole` 通道（`npx -y tunnelmole <port>`，需 Node.js；Windows 上 npx 是脚本文件，已统一经系统命令解释器启动）；
   `auto` 顺序改为 **`tmole → lhr → pinggy → cloudflared`**，`--backend` 可选 `tmole / lhr / pinggy / cloudflared`
 - 实测：cloudflared quick tunnel 仍 429（IP 级限流），serveo / pyjam.as 不可用（前者超时、后者要公钥），
-  localhost.run 轮换太快（约 8 分钟换一次），**Tunnelmole 最稳**（当前公网地址：`https://你的动态地址.tunnelmole.net`）
+  localhost.run 轮换太快（约 8 分钟换一次），**Tunnelmole 最稳**（当前公网地址：`https://dsbt2y-ip-111-202-248-77.tunnelmole.net`）
 - 服务端新增 `GET /api/public-url`（读 `data/公网地址.txt`）；前端侧栏底部新增「公网地址：xxx」一行（可点击 / 自动更新），
   本机打开 `http://127.0.0.1:5173` 就能随时看到最新公网链接，不用翻文件
 
@@ -1004,7 +1004,7 @@ git push -u origin master
 ### 6. 资源共享（课件 / 教案 / 试卷）
 - 资源类型：课件、教案、**试卷**、学习单、习题、视频、图片、观察记录、模板
 - 三种通道：链接分享（离线可用）/ 共享包（.json 互传）/ 校内共享盘（服务端真文件）
-- 附件按岗位限额：管理员 2048MB / 领航教师 1024MB / 学科导师 512MB / 班级导师 512MB / 新芽教师 256MB / 访客 64MB
+- 附件按岗位限额，且统一受 **100MB 全局硬顶**约束（与 Cloudflare 免费隧道请求体上限一致）：管理员 / 领航教师 / 学科导师 / 班级导师 / 新芽教师 / 访客均 ≤100MB
 - 超限由服务端返回 413 并提示当前身份与上限，前端也会预检（详见「容量与上传」）
 
 ---
@@ -1013,12 +1013,12 @@ git push -u origin master
 
 | 岗位 | 发帖 | 回帖 | 检索 | 协作 | 单附件上限 | 治理能力 |
 |---|---|---|---|---|---|---|
-| 主理人 | ✓ | ✓ | ✓ | ✓ | 2048 MB · 总量不限 | 版块/用户/权限组/举报/整库备份 |
-| 领航教师 | ✓ | ✓ | ✓ | ✓ | 1024 MB · 总量 50 GB | 加精置顶、公示作息、发起投票 |
-| 学科导师 | ✓ | ✓ | ✓ | ✓ | 512 MB · 总量 20 GB | 日常教研 |
-| 班级导师 | ✓ | ✓ | ✓ | ✓ | 512 MB · 总量 15 GB | 班级日常记录 |
-| 新芽教师 | — | ✓ | — | ✓ | 256 MB · 总量 10 GB | 只看只回，暂不开新话题 |
-| 家长朋友 | — | ✓ | — | — | 64 MB · 总量 1 GB | 只看公开页 |
+| 主理人 | ✓ | ✓ | ✓ | ✓ | 100 MB · 总量不限 | 版块/用户/权限组/举报/整库备份 |
+| 领航教师 | ✓ | ✓ | ✓ | ✓ | 100 MB · 总量 50 GB | 加精置顶、公示作息、发起投票 |
+| 学科导师 | ✓ | ✓ | ✓ | ✓ | 100 MB · 总量 20 GB | 日常教研 |
+| 班级导师 | ✓ | ✓ | ✓ | ✓ | 100 MB · 总量 15 GB | 班级日常记录 |
+| 新芽教师 | — | ✓ | — | ✓ | 100 MB · 总量 10 GB | 只看只回，暂不开新话题 |
+| 家长朋友 | — | ✓ | — | — | 100 MB · 总量 1 GB | 只看公开页 |
 
 > 双重校验：角色布尔矩阵 × 岗位权限组上限，两者都放行才算有权限；改岗位后旧登录立刻失效。
 
@@ -1030,23 +1030,21 @@ git push -u origin master
 
 ## 四、快速开始
 
-### 公网访问（v22.0 · 外网也能打开、能发帖回帖）
+### 公网访问（v26.1 · Cloudflare 固定域名隧道正式方案）
 
-数据仍然存在你自己的电脑里（`data/workbench.db`），只是把本机 5173 端口临时映射到一个公网 https 地址：
+数据仍然存在你自己的电脑里（`data/workbench.db`），通过 Cloudflare 命名隧道把本机 5173 端口映射到**永久不变的 https 固定域名**（免费、用自己账号 token、不受公共 429 限流、请求体上限 100MB）。完整包已内置 `tools/cloudflared.exe`，无需再下载：
 
 ```text
-双击  公网访问.bat          （或命令行： python 公网访问.py）
-→ 窗口里出现  https://xxxx.tunnelmole.net（首选，本次会话内地址不换）或 https://xxxxxxxx.app.lhr.life
-→ 把这个地址发给老师 / 学生 / 家长，手机和电脑都能打开、注册、发帖、回帖、问 AI 助教
+双击  配置固定地址.bat  → 按提示粘贴 token 与 https:// 固定网址（自动写入并自检）
+再双击  公网访问.bat    → 看到「Cloudflare 固定地址已连通」即成功
 ```
+也可以手动把 token 一行写入 `data\cloudflare_token.txt`、把 `https://jiaoxue.你的域名` 一行写入 `data\固定地址.txt`。
 
-- 通道顺序 `tmole → localhost.run → pinggy → cloudflared`：装了 Node.js（有 `npx`）时优先走 **Tunnelmole**（打开即用无提示页、本次会话内地址不轮换）；
-  没有 Node 时走系统自带 OpenSSH 连 localhost.run（免注册，但约 10 分钟轮换一次地址、免费层会限速）→ pinggy（约 60 分钟，浏览器首次有安全提示页）→ 自动下载 `cloudflared`（约 56MB，一次）兜底。
-- **掉线自动重连、地址轮换自动更新**：脚本每 3 秒自动重连，新地址会打印「公网地址已更新」并同步写入 `data/公网地址.txt` 与剪贴板；所有通道两轮都失败才退出。
-- **随时看到最新公网地址**：本机打开后看左侧栏底部「公网地址：…」（数据来自 `GET /api/public-url`，读 `data/公网地址.txt`）。
-- **窗口不要关**，关掉公网地址立即失效；重新运行会得到一个新地址（免费临时地址就是这样）。
-- 想要**固定不变的公网地址**，看 `公网访问说明.html`：① Cloudflare 命名隧道 + 自己的域名；
-  ② 云服务器 `python server.py`（包内已带 Dockerfile）；③ 学校有公网 IP 时在路由器做端口映射。
+- 配置教程见 `data/固定地址配置模板.txt` 与 `公网访问说明.html`；不确定配置是否正确时先运行 `python 公网访问.py --check` 做离线自检（不联网、不消耗 token）。
+- **只有真实捕获 cloudflared 注册成功日志后才会宣布地址就绪**并复制到剪贴板、写入 `data/公网地址.txt`；token 无效或隧道未授权会给出精确排查指引，不会谎报成功，也不会静默降级为随机临时地址。
+- **掉线自动重连**，固定域名始终不变；**窗口不要关**，关掉隧道即失效。
+- **随时看到当前公网地址**：本机打开后看左侧栏底部「公网地址：…」（数据来自 `GET /api/public-url`，读 `data/公网地址.txt`）。
+- 应急临时通道需显式指定，如 `python 公网访问.py --backend tmole`；也可把整包放到云服务器 `python server.py`（包内已带 Dockerfile）或在学校路由器做端口映射。
 - 公网安全已处理：管理员口令不再写死在前端（登录框只帮填姓名，口令看 `data/admin_code.txt`）；
   `/data/*`、`/server.py`、`/backups/` 等敏感路径公网访问一律 404；备份列表仅管理员可读；
   登录连续错 5 次冷却 60 秒、同一 IP 10 分钟最多注册 5 个号（按 `CF-Connecting-IP` / `X-Forwarded-For` 识别真实来源）。
@@ -1074,10 +1072,11 @@ PORT=8080 python server.py
 首次启动会自动建库并生成管理口令，见 `data/admin_code.txt`。
 
 ### 公网访问（固定地址方案）
-见上文「公网访问（v22.0）」与 `公网访问说明.html`：
-1. **临时公网（一键）**：双击 `公网访问.bat`，得到 `https://xxxx.app.lhr.life`，窗口不关就一直有效；
-2. **固定域名（推荐长期用）**：Cloudflare 命名隧道 + 自己的域名，或把整包放到云服务器 / 学校小服务器
-   `PORT=<端口> python server.py`，前面加 Nginx/HTTPS。
+见上文「公网访问（v26.1 · Cloudflare 固定域名隧道正式方案）」与 `公网访问说明.html`：
+1. **固定域名（推荐，正式方案）**：填好 `data/cloudflare_token.txt` 与 `data/固定地址.txt` 后双击 `公网访问.bat`；
+   内置 `tools/cloudflared.exe`，地址永久不变、不受 429 影响、单附件/请求体上限 100MB；
+2. **云服务器**：把整包放到服务器 `PORT=<端口> python server.py`，前面加 Nginx/HTTPS（包内带 Dockerfile）；
+3. **临时应急**：`python 公网访问.py --backend tmole`（显式指定，不会自动替代固定隧道）。
 
 ### 账号
 - 管理员：姓名 `管理员`，密码见 `data/admin_code.txt`（首次启动自动生成，**别外传**）
@@ -1085,11 +1084,11 @@ PORT=8080 python server.py
 - 演示库账号（仅演示）：张丽娟 / 李伟 / 陈晓 / 王芳 / 赵磊 / 刘敏 / 周航（教师）、林小雨 / 陈一鸣（学生访客）；口令为演示库随机口令，正式使用前请在「校务管理 → 用户与权限」停用或重置
 - v19.0 三个新功能入口：`#/evidence`（使用证据四本账，公开只读）、`#/lessonai`（AI 备课与讲评，教师/管理员）、`#/toolbox?tool=comment`（五育评语，教师/管理员）
 
-### 容量与上传（v16.0 核对）
+### 容量与上传（v26.1 核对）
 
 | 项目 | 数值 | 说明 |
 |---|---|---|
-| 单个附件硬顶 | **2048 MB（2 GB）** | `server.py` 的 `MAX_UPLOAD`，超过返回 413 |
+| 单个附件硬顶 | **100 MB** | `server.py` 的 `MAX_UPLOAD`，与 Cloudflare 免费隧道请求体上限一致，超过返回 413 |
 | JSON 接口请求体 | 8 MB | 纯文字元数据（发帖、评论、协作文档） |
 | 磁盘安全线 | 剩余 < 2 GB 停止接收 | `DISK_RESERVE`，避免把磁盘写满 |
 | 数据库文件 | 约 0.5 MB（47 话题 / 131 评论 / 10 成员） | 文字只占极小空间，真正占地方的是视频 |
@@ -1099,12 +1098,12 @@ PORT=8080 python server.py
 
 | 岗位 | 单文件上限 | 总空间 |
 |---|---|---|
-| 主理人 | 2048 MB | 不限 |
-| 领航教师 | 1024 MB | 50 GB |
-| 学科导师 | 512 MB | 20 GB |
-| 班级导师 | 512 MB | 15 GB |
-| 新芽教师 | 256 MB | 10 GB |
-| 家长朋友 | 64 MB | 1 GB |
+| 主理人 | 100 MB | 不限 |
+| 领航教师 | 100 MB | 50 GB |
+| 学科导师 | 100 MB | 20 GB |
+| 班级导师 | 100 MB | 15 GB |
+| 新芽教师 | 100 MB | 10 GB |
+| 家长朋友 | 100 MB | 1 GB |
 
 **上传大视频的建议**
 - 1080P MP4（H.264 + AAC）最通用，1 分钟约 30–60 MB；单文件控制在 512 MB 以内，手机与老旧电脑都能流畅拖动进度条

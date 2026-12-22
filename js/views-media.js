@@ -532,10 +532,12 @@ Views.media = () => {
     <div><h1 class="page-title">微课视频</h1>
       <div class="page-sub">动画演示 · 课堂实录 · 本机视频，支持时间点笔记与教研切片</div></div>
     <div class="head-acts">
+      <button class="btn sm ghost" data-act="route" data-route="mediahub">光影社区 · 完整播放器</button>
       <button class="btn sm ghost" data-act="route" data-route="community">去论坛讨论</button>
       <button class="btn primary" data-act="media-add">＋ 添加视频</button>
     </div>
   </div>
+  <div class="v27-tip-line">v27 提示：需要倍速、字幕、真波形、断点续播与迷你播放器，请到「光影社区」播放；这里的动画微课可离线投屏，时间点笔记会按真实播放位置记录。</div>
   <div class="grid g4 keep" style="margin-bottom:14px">
     ${statCard('微课总数', all.length, '个')}
     ${statCard('动画演示', all.filter(v => v.type === 'anim').length, '个')}
@@ -612,7 +614,11 @@ Actions['media-jump'] = ds => {
 Actions['media-note-add'] = ds => {
   const v = Store.get('videos', ds.id);
   if(!v) return;
-  const at = v.type === 'anim' ? Player.t : 0;
+  /* v27：本地/外链视频取真实播放位置，内置动画取时间轴位置 */
+  const native = document.getElementById('localvid')
+    || document.querySelector('#stage video:not(.mh-native), #stage audio');
+  const at = v.type === 'anim' ? Player.t
+    : (native && isFinite(native.currentTime) ? Math.round(native.currentTime) : 0);
   openModal(`<div class="modal-head"><h3>记一条笔记</h3><button class="x" data-act="close-modal">×</button></div>
     <form id="noteform">
       <div class="form-grid">

@@ -103,7 +103,13 @@
     cmtReply: null,  /* 正在引用的评论 {id, author, text} */
     cmtDraft: '',    /* 评论输入框草稿（局部重绘时不丢字） */
     sheet: false,    /* 播放列表抽屉是否展开 */
-    deepDone: false  /* 直达链接是否已处理 */
+    deepDone: false, /* 直达链接是否已处理 */
+    subOn: true,     /* v27：字幕开关 */
+    waves: {},       /* v27：真实音频波形缓存 id -> [bar%] */
+    notes: {},       /* v27：课次时间点批注 id -> [{nid,t,text,by,at}] */
+    stats: {},       /* v27：播放统计 id -> {views,plays,completions,avg_pos} */
+    resumed: {},     /* v27：本次会话已执行过续播的条目 */
+    floatVideo: null /* v27：关弹窗后悬浮继续播放的 video 元素 */
   };
   window.MH = MH;
 
@@ -208,6 +214,20 @@
     }
     MH.loaded = true;
     if(usedSeed) persist();
+    /* v27：合并 /api/media/assets 课次影音（失败静默降级，不覆盖本地数据） */
+    if(window.Media27 && Media27.loadAssets){
+      Media27.loadAssets().then(function(list){
+        if(!list || !list.length) return;
+        var have = {};
+        MH.items.forEach(function(x){ have[x.id] = 1; if(x.media_id) have['a_' + x.media_id] = 1; });
+        var added = 0;
+        list.forEach(function(x){ if(!have[x.id]){ MH.items.push(x); added++; } });
+        if(added){
+          MH.items.sort(function(a,b){ return (b.at || b.created_at || '').localeCompare(a.at || a.created_at || ''); });
+          if(window.App && App.route === 'mediahub') try{ App.render(); }catch(e){}
+        }
+      }).catch(function(){});
+    }
     return MH.items;
   }
   /* 保存条目：传了单个就只写那一条（减少服务器写入），否则全部写 */
@@ -546,9 +566,19 @@
     v.addEventListener('error', function(){ if(window.toast) toast('视频加载失败，请检查链接或稍后再试'); });
   }
   function mediaActive(){
-    if(MODAL.type === 'video') return VIDEO.el;
+    if(MODAL.type === 'video' && VIDEO.el) return VIDEO.el;
+    if(MH.floatVideo && MH.floatVideo.src) return MH.floatVideo;
     if(MODAL.type === 'audio' || ENG.audioId) return ENG.audio;
     return null;
+  }
+  /* v27：迷你播放器当前承载的媒体（音频或悬浮视频） */
+  function dockMedia(){
+    if(MH.floatVideo && MH.floatVideo.src) return MH.floatVideo;
+    return ENG.audio;
+  }
+  function dockId(){
+    if(MH.floatVideo && MH.floatVideo.src) return MH.floatVideo.__mhId || VIDEO.id;
+    return ENG.audioId;
   }
   function setPP(el, playing){
     if(!el) return;
@@ -567,14 +597,18 @@
       r.classList.toggle('on', !!playingId && r.getAttribute('data-id') === playingId);
     });
   }
-  /* 迷你播放器 */
+  /* 迷你播放器（v27：音频与视频统一承载） */
   function syncDock(){
     var dock = document.getElementById('mh-dock');
     if(!dock) return;
-    var it = ENG.audioId ? find(ENG.audioId) : null;
-    var inModal = !!(MODAL.type === 'audio' && MH.playing === ENG.audioId && document.getElementById('mh-ctrl'));
+    var did = dockId();
+    var it = did ? find(did) : null;
+    var inModal = !!((MODAL.type === 'audio' || MODAL.type === 'video') && MH.playing === did && document.getElementById('mh-ctrl'));
     var show = !!(it && !inModal);
     dock.classList.toggle('on', show);
+    dock.classList.toggle('is-video', !!(MH.floatVideo && MH.floatVideo.src));
+    var holder = document.getElementById('mh-dock-vhold');
+    if(holder && MH.floatVideo && MH.floatVideo.src && !MH.floatVideo.parentNode) holder.appendChild(MH.floatVideo);
     if(!show) return;
     var t = document.getElementById('mh-dock-t');
     var au = document.getElementById('mh-dock-a');
@@ -583,7 +617,7 @@
     if(t) t.textContent = it.title;
     if(au) au.textContent = (it.author || '') + ' · ' + (KINDS[it.kind] || KINDS.music).name;
     if(ic) ic.innerHTML = window.icon((KINDS[it.kind] || KINDS.music).icon);
-    var a = ENG.audio;
+    var a = dockMedia();
     if(bar) bar.style.width = (a && a.duration ? Math.min(100, (a.currentTime / a.duration) * 100) : 0) + '%';
     setPP(document.getElementById('mh-dock-pp'), !!(a && !a.paused));
   }
@@ -592,7 +626,7 @@
     var m = mediaActive();
     var playing = !!(m && !m.paused);
     setPP(document.getElementById('mh-pp'), playing);
-    setPP(document.getElementById('mh-dock-pp'), !!(ENG.audio && !ENG.audio.paused));
+    setPP(document.getElementById('mh-dock-pp'), !!(dockMedia() && !dockMedia().paused));
     syncPlayClass();
 
     var ctrl = document.getElementById('mh-ctrl');
@@ -628,6 +662,25 @@
     if(lb){
       lb.classList.toggle('on', !!(m.loop));
       lb.setAttribute('aria-pressed', m.loop ? 'true' : 'false');
+    }
+    /* v27：元数据就绪后执行挂起的续播定位 */
+    if(MH._resume && MODAL.id === MH._resume.id && dur > 3){
+      var rp = MH._resume; MH._resume = null;
+      if(rp.pos >= 3 && rp.pos < dur - 3){
+        try{ m.currentTime = rp.pos; }catch(e){}
+        if(window.toast) toast('已从 ' + (window.Media27 ? Media27.fmtTime(rp.pos) : fmtTime(rp.pos)) + ' 继续播放');
+        cur = rp.pos; pct = dur ? (cur / dur) * 100 : 0;
+      }
+    }
+    /* v27：断点续播上报 + VTT 字幕逐句渲染 */
+    if(window.Media27 && MODAL.id){
+      var curIt = find(MODAL.id);
+      var mid = Media27.mediaId(curIt);
+      if(mid){
+        Media27.reportProgress(mid, cur, dur, dur > 0 && cur >= dur - 1.5);
+        var subEl = document.getElementById('mh-sub');
+        if(subEl) subEl.textContent = MH.subOn ? (Media27.activeCue(mid, cur) || '') : '';
+      }
     }
     syncDock();
   }
@@ -785,21 +838,34 @@
     + '<div id="mh-list-wrap">' + listHtml(arr) + '</div>'
 
     + '<div class="mh-foot-note">'
-    +   badge('shield') + ' 上传的文件保存在学校自己的服务器，按岗位分级授权；影音区支持断点续播，大文件也能流畅拖动进度。点卡片上的标签可按标签筛选，点右上角星标收藏。'
+    +   badge('shield') + ' 上传的文件保存在学校自己的服务器，按岗位分级授权；影音区支持云端观看进度续播、真实波形与 VTT 字幕，大文件也能流畅拖动进度。点卡片上的标签可按标签筛选，点右上角星标收藏。'
     + '</div>';
   };
 
   /* ---------- 播放器 ---------- */
   function waveHtml(id){
+    var real = MH.waves[id];
+    var out = '';
+    if(real && real.length === WAVE_BARS){
+      for(var j = 0; j < WAVE_BARS; j++) out += '<i style="height:' + real[j] + '%"></i>';
+      return out;
+    }
     var h = 2166136261;
     for(var i = 0; i < id.length; i++){ h ^= id.charCodeAt(i); h = (h * 16777619) >>> 0; }
-    var out = '';
-    for(var j = 0; j < WAVE_BARS; j++){
+    for(var k = 0; k < WAVE_BARS; k++){
       h = (h * 1664525 + 1013904223) >>> 0;
-      var v = 18 + (h >>> 24) % 76;      /* 18% ~ 93% 高度 */
+      var v = 18 + (h >>> 24) % 76;      /* 18% ~ 93% 高度（解码失败时的回退） */
       out += '<i style="height:' + v + '%"></i>';
     }
     return out;
+  }
+  /* v27：真波形解码成功后就地更新波形柱，不打断正在播放的音频 */
+  function paintWave(id, bars){
+    if(!bars || bars.length !== WAVE_BARS) return;
+    MH.waves[id] = bars;
+    var w = document.getElementById('mh-wave');
+    if(!w || !MH.playing || MH.playing !== id) return;
+    for(var i = 0; i < bars.length; i++) if(w.children[i]) w.children[i].style.height = bars[i] + '%';
   }
   function ctrlHtml(it, type){
     var isAudio = type === 'audio';
@@ -819,6 +885,7 @@
       +   '<option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="2">2.0×</option>'
       + '</select>'
       + '<button type="button" class="mh-cbtn" id="mh-loop-b" data-act="mh-loop" title="单曲循环（L）" aria-label="单曲循环" aria-pressed="false">' + ICO.loop + '</button>'
+      + (isAudio ? '' : '<button type="button" class="mh-cbtn mh-sub-btn' + (MH.subOn ? ' on' : '') + '" id="mh-sub-b" data-act="mh-sub-toggle" title="字幕开关" aria-label="字幕开关" aria-pressed="' + (MH.subOn ? 'true' : 'false') + '">CC</button>')
       + (isAudio ? '' : '<button type="button" class="mh-cbtn" id="mh-pip-b" data-act="mh-pip" title="画中画" aria-label="画中画">' + ICO.pip + '</button>')
       + (isAudio ? '' : '<button type="button" class="mh-cbtn" id="mh-fs-b" data-act="mh-fs" title="全屏（F）" aria-label="全屏">' + ICO.fs + '</button>')
       + '</div>';
@@ -843,6 +910,7 @@
     }
     return '<div class="mh-stage" id="mh-stage">'
       + '<video id="mh-video" class="mh-native" playsinline preload="metadata" src="' + esc(it.url) + '"></video>'
+      + '<div class="mh-sub' + (MH.subOn ? '' : ' off') + '" id="mh-sub" aria-live="polite"></div>'
       + ctrlHtml(it, 'video')
       + '</div>';
   }
@@ -860,6 +928,7 @@
       +   '<span class="mh-stat">' + badge('eye') + (it.plays || 0) + ' 次播放</span>'
       +   '<span class="mh-stat">' + badge('msg') + (MH.comments[it.id] || []).length + ' 条评论</span>'
       +   '<time>' + fmtDate(it.at) + '</time></div>'
+      + '<div class="mh-stats" id="mh-stats" aria-label="播放统计"></div>'
       + '<div class="mh-reacts" id="mh-reacts" role="group" aria-label="表情回应">' + reactBarHtml(it) + '</div>'
       + '</div>'
       + '<div class="mh-info-r">'
@@ -897,6 +966,34 @@
       + '<div class="mh-pl-head">' + badge('msg') + '当前列表 · 共 ' + list.length + ' 条<span>点任一条即可切换</span></div>'
       + '<div class="mh-pl-body">' + rows + '</div></div>';
   }
+  /* v27：课次归属 + 时间点批注 + 字幕上传（教师可写，学生只读） */
+  function mhLessonHtml(it){
+    var mid = window.Media27 ? Media27.mediaId(it) : '';
+    var notes = (window.Media27 ? Media27.getNotes(it.id) : (MH.notes[it.id] || []));
+    var canWrite = !isServer() || !!(Net.me && Net.can('post'));
+    var canSub = !!(mid && window.Media27 && Media27.canWriteSubtitle(it));
+    var lesson = (it.tags || []).filter(function(t){ return /课次|单元|年级|学科|科学|数学|语文/.test(t); })[0] || it.board || '校园影音';
+    var rows = notes.length ? notes.map(function(n){
+      return '<div class="mh-note-row">'
+        + '<button type="button" class="mh-note-t" data-act="mh-note-jump" data-t="' + (n.t || 0) + '" title="跳到这个时间点">' + esc(window.Media27 ? Media27.fmtTime(n.t) : fmtTime(n.t)) + '</button>'
+        + '<span class="mh-note-x">' + esc(n.text) + '</span>'
+        + '<small>' + esc(n.by || '') + '</small>'
+        + (canWrite ? '<button type="button" class="mh-note-del" data-act="mh-note-del" data-nid="' + esc(n.nid) + '" aria-label="删除批注">×</button>' : '')
+        + '</div>';
+    }).join('') : '<div class="mh-note-empty">还没有时间点批注。播放到关键处点「记批注」，下节课一键跳过来。</div>';
+    return '<section class="mh-lesson" aria-label="课次与时间点批注">'
+      + '<div class="mh-lesson-h"><b>' + badge('doc') + '课次：' + esc(lesson) + '</b>'
+      + '<span>' + (mid ? '媒体编号 ' + esc(mid) : '本地影音') + '</span>'
+      + (canSub ? '<button type="button" class="btn xs ghost" data-act="mh-sub-edit">上传 / 编辑字幕</button>'
+        : (mid ? '<span class="mh-sub-hint" title="仅管理员或该影音上传者可写">字幕仅管理员 / 上传者可编辑</span>' : ''))
+      + '</div>'
+      + '<div class="mh-lesson-b">'
+      + rows
+      + (canWrite ? '<div class="mh-note-form"><label for="mh-note-text">在 ' + esc(fmtTime(0)) + ' 记批注</label>'
+        + '<input id="mh-note-text" maxlength="160" placeholder="例如：停在这里让学生先预测" />'
+        + '<button type="button" class="btn sm primary" data-act="mh-note-add">记批注</button></div>' : '')
+      + '</div></section>';
+  }
   function playerHtml(it){
     var type = mediaType(it);
     var list = filtered(), idx = -1;
@@ -916,6 +1013,7 @@
       + stageHtml(it, type)
       + nav
       + '<div class="mh-pl-wrap' + (MH.sheet ? ' on' : '') + '" id="mh-pl-wrap">' + playlistInner(it) + '</div>'
+      + mhLessonHtml(it)
       + '<div class="mh-info" id="mh-info">' + infoHtml(it) + '</div>'
       + '<section class="mh-cmts" id="mh-cmts" aria-label="评论与回复">' + cmtsHtml(it) + '</section>'
       + '</div>';
@@ -967,13 +1065,15 @@
       + '<h4>专业播放器</h4>'
       + '<ul>'
       + '<li>本地/直链音视频用 <b>自绘控制条</b>：播放暂停、后退/前进 10 秒、拖动进度、音量、<b>0.75×～2× 倍速</b>、单曲循环、画中画、全屏。</li>'
-      + '<li>音频带 <b>波形进度条</b>，点波形任意位置直接跳转；关掉弹窗后 <b>迷你播放器</b> 继续播放，并可自动连播下一首音频。</li>'
+      + '<li>音频波形由 <b>Web Audio 解码真实振幅</b>生成（解码失败时回退示意波形）；点波形任意位置直接跳转。VTT 字幕可从「课次」区上传，点控制条 <b>CC</b> 开关。</li>'
+      + '<li>播放位置每 5 秒自动保存，下次打开<b>接着上次看</b>；关掉弹窗后<b>音频与视频都由迷你播放器继续播</b>，可自动连播。</li>'
+      + '<li>「课次与时间点批注」可记下关键秒数，全组教师共享；播放器下方展示浏览 / 播放 / 完播 / 平均观看时长。</li>'
       + '<li>快捷键：<b>空格</b> 播放/暂停 · <b>← →</b> 快退/快进 5 秒 · <b>↑ ↓</b> 音量 · <b>M</b> 静音 · <b>F</b> 全屏 · <b>L</b> 循环（输入框聚焦时不触发）。</li>'
       + '<li>B站等外链使用站方播放器；点「播放列表」可在当前筛选结果中连续切换。</li>'
       + '</ul>'
       + '<h4>容量与传输</h4>'
       + '<ul>'
-      + '<li>服务端单文件硬上限已提升到 <b>2GB</b>，岗位配额可在校务管理调整。</li>'
+      + '<li>服务端单文件硬上限为 <b>100MB</b>（与公网隧道一致），岗位配额可在校务管理调整。</li>'
       + '<li>音视频采用 <b>HTTP Range 断点播放</b>，拖动进度条无需下载完整文件。</li>'
       + '<li>服务器磁盘保留 2GB 安全线，低于安全线会暂停接收附件——这是为了防止把系统盘写满。</li>'
       + '</ul>'
@@ -1016,6 +1116,7 @@
     var type = mediaType(it);
     /* 切到非音频资源时，先把正在播的音频暂停（迷你播放器保留，可随时继续） */
     if(type !== 'audio' && ENG.audio && !ENG.audio.paused) ENG.audio.pause();
+    if(MH.floatVideo) stopDockVideo();
     cleanupVideo();
 
     MH.playing = it.id;
@@ -1054,6 +1155,58 @@
       }
     }
     syncNow();
+    /* v27：真波形 / 断点续播 / 字幕 / 播放统计（均静默降级） */
+    if(window.Media27){
+      var mid = Media27.mediaId(it);
+      if(type === 'audio' && it.url){
+        Media27.realWave(it.url, WAVE_BARS).then(function(bars){ paintWave(it.id, bars); });
+      }
+      if(mid){
+        Media27.subtitle(mid).then(function(sub){
+          if(!sub || MH.playing !== it.id) return;
+          var v = document.getElementById('mh-video');
+          if(!v) return;
+          if(sub.url){
+            var old = v.querySelector('track[data-mh27]');
+            if(old) old.remove();
+            var tr = document.createElement('track');
+            tr.setAttribute('kind', 'subtitles');
+            tr.setAttribute('srclang', 'zh');
+            tr.setAttribute('label', '中文字幕');
+            tr.setAttribute('data-mh27', '1');
+            tr.src = sub.url;
+            try{ v.track.mode = 'hidden'; }catch(e){}
+            v.appendChild(tr);
+          }
+          var btn = document.getElementById('mh-sub-b');
+          if(btn) btn.classList.toggle('on', MH.subOn && !!sub.cues.length);
+        });
+        Media27.stats(mid).then(function(s){
+          MH.stats[it.id] = s;
+          var box = document.getElementById('mh-stats');
+          if(!box) return;
+          if(!s){ box.innerHTML = '<span class="mh-stat muted">统计待同步</span>'; return; }
+          box.innerHTML = '<span class="mh-stat">浏览 ' + (s.views || 0) + '</span>'
+            + '<span class="mh-stat">播放 ' + (s.plays || 0) + '</span>'
+            + '<span class="mh-stat">完播 ' + (s.completions || 0) + '</span>'
+            + '<span class="mh-stat">平均 ' + Media27.fmtTime(s.avg_pos || 0) + '</span>';
+        });
+        if(!MH.resumed[it.id]){
+          MH.resumed[it.id] = true;
+          Media27.getProgress(mid).then(function(pos){
+            var m = mediaActive();
+            if(!m || MH.playing !== it.id || !pos || pos < 3) return;
+            if(isFinite(m.duration) && m.duration > 3 && pos < m.duration - 3){
+              try{ m.currentTime = pos; }catch(e){}
+              if(window.toast) toast('已从 ' + Media27.fmtTime(pos) + ' 继续播放');
+              syncNow();
+            }else{
+              MH._resume = { id: it.id, pos: pos };   /* 等 loadedmetadata 后由 syncNow 定位 */
+            }
+          });
+        }
+      }
+    }
   }
   function onEnded(){
     /* 音频播完：若列表下一条仍是音频则自动连播（弹窗开着就切换弹窗，关着就继续迷你播放） */
@@ -1137,7 +1290,8 @@
     d.className = 'mh-dock';
     d.setAttribute('role', 'region');
     d.setAttribute('aria-label', '正在播放（迷你播放器）');
-    d.innerHTML = '<span class="mh-dock-ico" id="mh-dock-ico"></span>'
+    d.innerHTML = '<div class="mh-dock-vhold" id="mh-dock-vhold" aria-hidden="true"></div>'
+      + '<span class="mh-dock-ico" id="mh-dock-ico"></span>'
       + '<div class="mh-dock-txt" data-act="mh-dock-open" role="button" tabindex="0" title="点开播放详情"><b id="mh-dock-t">—</b><span id="mh-dock-a"></span></div>'
       + '<div class="mh-dock-prog"><i id="mh-dock-bar"></i></div>'
       + '<button type="button" class="mh-dbtn" id="mh-dock-pp" data-act="mh-dock-toggle" aria-label="播放或暂停">' + ICO.play + '</button>'
@@ -1165,19 +1319,40 @@
       b.classList.toggle('on', y > 420);
     }, { passive: true });
   }
-  /* 关弹窗时：视频停掉并释放；音频留给迷你播放器继续播 */
+  /* v27：关弹窗时，正在播的视频移交迷你播放器继续播；未播则释放 */
   function hookCloseModal(){
     if(typeof window.closeModal !== 'function' || window.closeModal.__mh) return;
     var orig = window.closeModal;
     window.closeModal = function(){
-      try{ cleanupVideo(); }catch(e){}
+      try{
+        if(VIDEO.el && VIDEO.id && !VIDEO.el.paused){
+          stopDockVideo();
+          var v = VIDEO.el;
+          v.__mhId = VIDEO.id;
+          v.classList.add('mh-float-v');
+          MH.floatVideo = v;
+          var holder = document.getElementById('mh-dock-vhold');
+          if(holder) holder.appendChild(v);
+          VIDEO.el = null; VIDEO.id = null;
+          if(ENG.audio && !ENG.audio.paused) ENG.audio.pause();
+        }else{
+          cleanupVideo();
+        }
+      }catch(e){ try{ cleanupVideo(); }catch(e2){} }
       MODAL.id = null; MODAL.type = null;
-      MH.playing = null;
+      MH.playing = null; MH._resume = null;
       var r = orig.apply(this, arguments);
       setTimeout(function(){ syncNow(); }, 0);
       return r;
     };
     window.closeModal.__mh = true;
+  }
+  function stopDockVideo(){
+    if(MH.floatVideo){
+      try{ MH.floatVideo.pause(); MH.floatVideo.removeAttribute('src'); MH.floatVideo.load(); }catch(e){}
+      if(MH.floatVideo.parentNode) MH.floatVideo.parentNode.removeChild(MH.floatVideo);
+      MH.floatVideo = null;
+    }
   }
   function bootAll(){
     bootDock(); bootTop(); hookCloseModal();
@@ -1264,27 +1439,34 @@
     }catch(e){}
   };
   Actions['mh-dock-toggle'] = function(){
-    var a = ENG.audio; if(!a || !ENG.audioId) return;
+    var a = dockMedia(); if(!a || !dockId()) return;
     if(a.paused){ var p = a.play(); if(p && p.catch) p.catch(function(){}); }
     else a.pause();
   };
   Actions['mh-dock-next'] = function(){
-    var list = filtered(), idx = -1;
-    for(var i = 0; i < list.length; i++) if(list[i].id === ENG.audioId){ idx = i; break; }
+    var list = filtered(), idx = -1, did = dockId();
+    for(var i = 0; i < list.length; i++) if(list[i].id === did){ idx = i; break; }
     var next = null;
-    for(var j = idx + 1; j < list.length; j++) if(mediaType(list[j]) === 'audio'){ next = list[j]; break; }
-    if(!next){ if(window.toast) toast('后面没有音频了'); return; }
-    loadAudio(next, true); syncNow();
+    if(MH.floatVideo){
+      for(var k = idx + 1; k < list.length; k++) if(mediaType(list[k]) === 'video'){ next = list[k]; break; }
+    }else{
+      for(var j = idx + 1; j < list.length; j++) if(mediaType(list[j]) === 'audio'){ next = list[j]; break; }
+    }
+    if(!next){ if(window.toast) toast('后面没有同类影音了'); return; }
+    if(MH.floatVideo){ stopDockVideo(); openItem(next); }
+    else loadAudio(next, true);
+    syncNow();
   };
   Actions['mh-dock-close'] = function(){
     var a = ENG.audio;
     if(a){ try{ a.pause(); a.removeAttribute('src'); a.load(); }catch(e){} }
     ENG.audioId = null;
+    stopDockVideo();
     syncNow();
   };
   Actions['mh-dock-open'] = function(){
-    var it = ENG.audioId ? find(ENG.audioId) : null;
-    if(it) openItem(it);
+    var it = dockId() ? find(dockId()) : null;
+    if(it){ if(MH.floatVideo) stopDockVideo(); openItem(it); }
   };
   Actions['mh-sheet'] = function(){
     MH.sheet = !MH.sheet;
@@ -1292,6 +1474,78 @@
     if(w) w.classList.toggle('on', MH.sheet);
     var b = document.querySelector('.mh-pl-toggle');
     if(b) b.setAttribute('aria-expanded', MH.sheet ? 'true' : 'false');
+  };
+  /* v27：字幕开关 / 时间点批注 / 字幕上传 */
+  Actions['mh-sub-toggle'] = function(){
+    MH.subOn = !MH.subOn;
+    var b = document.getElementById('mh-sub-b');
+    if(b){ b.classList.toggle('on', MH.subOn); b.setAttribute('aria-pressed', MH.subOn ? 'true' : 'false'); }
+    var box = document.getElementById('mh-sub');
+    if(box) box.classList.toggle('off', !MH.subOn);
+    if(!MH.subOn && box) box.textContent = '';
+    else syncNow();
+  };
+  Actions['mh-note-add'] = function(){
+    var it = find(MH.playing); if(!it || !window.Media27) return;
+    var inp = document.getElementById('mh-note-text');
+    var text = inp ? inp.value.trim() : '';
+    if(!text){ if(window.toast) toast('先写一句批注内容'); return; }
+    var m = mediaActive();
+    var t = m && isFinite(m.currentTime) ? Math.round(m.currentTime) : 0;
+    var note = { nid: 'n' + Date.now(), t: t, text: text, by: meName(), at: new Date().toISOString() };
+    var arr = Media27.addNote(it.id, note);
+    MH.notes[it.id] = arr;
+    /* 同步写进条目 KV，全校教师共享批注 */
+    it.notes = arr.slice(-30);
+    persist(it);
+    var sec = document.querySelector('.mh-lesson');
+    if(sec){
+      var fresh = mhLessonHtml(it);
+      var wrap = document.createElement('div'); wrap.innerHTML = fresh;
+      sec.parentNode.replaceChild(wrap.firstChild, sec);
+    }
+    if(window.toast) toast('已记下 ' + Media27.fmtTime(t) + ' 的批注');
+  };
+  Actions['mh-note-jump'] = function(ds){
+    var m = mediaActive();
+    if(!m || !isFinite(m.duration)) return;
+    try{ m.currentTime = Math.max(0, Math.min(m.duration, Number(ds.t) || 0)); }catch(e){}
+    var p = m.play(); if(p && p.catch) p.catch(function(){});
+    syncNow();
+  };
+  Actions['mh-note-del'] = function(ds){
+    var it = find(MH.playing); if(!it || !window.Media27) return;
+    var arr = Media27.delNote(it.id, ds.nid);
+    MH.notes[it.id] = arr; it.notes = arr.slice(-30); persist(it);
+    var sec = document.querySelector('.mh-lesson');
+    if(sec){
+      var wrap = document.createElement('div'); wrap.innerHTML = mhLessonHtml(it);
+      sec.parentNode.replaceChild(wrap.firstChild, sec);
+    }
+  };
+  Actions['mh-sub-edit'] = function(){
+    var it = find(MH.playing); if(!it || !window.Media27) return;
+    var mid = Media27.mediaId(it);
+    if(!mid){ if(window.toast) toast('本地影音暂不支持云端字幕'); return; }
+    if(!Media27.canWriteSubtitle(it)){ if(window.toast) toast('仅管理员或该影音上传者可编辑字幕'); return; }
+    var cur = '';
+    Media27.subtitle(mid).then(function(s){ if(s) cur = s.vtt; });
+    openModal('<div class="modal-head"><h3>' + badge('doc') + '上传 / 编辑 VTT 字幕</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="mh-modal mh-form"><p class="mh-hint">标准 WebVTT 格式，首行 WEBVTT，时间轴形如 00:00:02.000 --> 00:00:05.000。保存后本条影音开启字幕开关。</p>'
+      + '<textarea id="mh-vtt-text" rows="10" style="width:100%" placeholder="WEBVTT&#10;&#10;00:00:01.000 --> 00:00:04.000&#10;这里写第一句字幕">' + esc(cur) + '</textarea>'
+      + '<div class="mh-form-foot"><button type="button" class="btn ghost" data-act="close-modal">取消</button>'
+      + '<button type="button" class="btn primary" data-act="mh-sub-save" data-id="' + esc(mid) + '">保存字幕</button></div></div>', true);
+  };
+  Actions['mh-sub-save'] = function(ds){
+    var ta = document.getElementById('mh-vtt-text');
+    if(!ta || !window.Media27) return;
+    var vtt = ta.value.trim();
+    if(!/^WEBVTT/i.test(vtt)){ if(window.toast) toast('请以 WEBVTT 开头'); return; }
+    Media27.saveSubtitle(ds.id, vtt).then(function(ok){
+      if(!ok){ if(window.toast) toast('字幕保存失败（后端暂不可用）'); return; }
+      if(window.toast) toast('字幕已保存，重开影音即可切换');
+      closeModal();
+    });
   };
   /* 表情回应：点一次加，再点取消 */
   Actions['mh-react'] = function(ds){

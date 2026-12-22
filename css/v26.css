@@ -164,3 +164,70 @@
   .moral-form .form-grid{grid-template-columns:1fr}
   .moral-filter input{min-width:140px}
 }
+
+/* ==========================================================
+   v26.2 令牌桥 / 无障碍收口（保留 v23「樱雾·青瓷」视觉基调）
+   仅合并取值本就相同的旧 NEW 双命名空间，不改任何类名与色值。
+   ========================================================== */
+:root{
+  --ink-2:var(--ink2);   /* 两处同为 #5B4A56（暗色 #CDB9C5） */
+  --muted:var(--mute);   /* 两处同为 #7C6A76（暗色 #B49DAC） */
+  --card:var(--paper);   /* 两处同为 #FFFFFF（暗色 #261E24） */
+}
+
+/* 跳读链接：键盘用户第一下 Tab 即可越过侧栏导航 */
+.skip-link{
+  position:absolute;top:-64px;left:10px;z-index:9999;
+  padding:10px 15px;border-radius:10px;background:var(--primary);color:#fff;
+  font-size:13px;font-weight:600;text-decoration:none;box-shadow:var(--shadow)
+}
+.skip-link:focus,.skip-link:focus-visible{top:10px;outline:3px solid var(--primary-l);outline-offset:2px}
+main:focus{outline:none}
+
+/* WCAG 2.2 目标尺寸：触屏上把常用交互控件抬到 44×44，桌面版外观不变 */
+@media (pointer:coarse){
+  .btn,.btn.sm,.btn.xs,.board,.bchip,.seg-b,.tab,.chip,.moral-chip,.fa-btn,
+  .ai-chip,.hw-pill,.tb15-search,.tb15-ico,.tb15-user,.tb15-ai,
+  .dz-bar button,.modal-foot button,.pager button,
+  input:not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{
+    min-height:44px
+  }
+  .att-chk{min-height:44px}
+  .btn.sm,.btn.xs{padding-top:9px;padding-bottom:9px}
+}
+
+/* ==========================================================
+   v26.3 帖子编辑历史 / 缩略图（沿用樱雾·青瓷语义令牌，对比度 ≥4.5:1）
+   ========================================================== */
+.post-revs{display:flex;flex-direction:column;gap:8px}
+.post-rev{display:flex;align-items:center;gap:10px;width:100%;min-height:44px;padding:9px 12px;
+  border:1px solid var(--line);border-radius:10px;background:var(--paper);color:var(--ink);
+  text-align:left;cursor:pointer;font:inherit;font-size:12.5px}
+.post-rev:hover,.post-rev:focus-visible{border-color:var(--primary);background:var(--primary-soft)}
+.post-rev .pr-v{flex:0 0 auto;color:var(--primary-d);font-weight:700}
+.post-rev .pr-m{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.post-rev .pr-m b{color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.post-rev .pr-m i{color:var(--ink2);font-style:normal}
+.post-rev .pr-d{flex:0 0 auto;color:var(--ink2);font-variant-numeric:tabular-nums}
+.post-diff{margin:12px 0;padding:12px 10px;max-height:420px;overflow:auto;
+  border:1px solid var(--line);border-radius:12px;background:var(--surface-2);color:var(--ink);
+  font:12.5px/1.7 ui-monospace,SFMono-Regular,Consolas,monospace;white-space:pre-wrap;word-break:break-word}
+.post-diff .dl{display:block;padding:0 8px}
+.post-diff .dl.add{background:var(--mint-soft);color:var(--mint)}
+.post-diff .dl.del{background:var(--danger-soft);color:var(--danger)}
+.post-diff .dl.hunk{background:var(--gold-soft);color:var(--gold);font-weight:650}
+.att-cover{position:relative;display:inline-flex;width:64px;height:64px;align-items:center;justify-content:center}
+.att-play,.att-chip-play{position:absolute;display:block;width:0;height:0;pointer-events:none;
+  border-style:solid;border-width:7px 0 7px 11px;border-color:transparent transparent transparent #fff;
+  filter:drop-shadow(0 1px 2px rgba(34,26,32,.55))}
+.att-play{top:50%;left:50%;transform:translate(-40%,-50%)}
+.att-chip-cover{position:relative;display:inline-flex;width:26px;height:26px;border-radius:6px;
+  overflow:hidden;flex:0 0 auto;vertical-align:middle}
+.att-chip-cover img{width:100%;height:100%;object-fit:cover}
+.att-chip-play{border-width:4px 0 4px 6px}
+.cm-img-link{display:inline-block;max-width:100%}
+.cm-img-link .cm-img{margin:.5em 0}
+@media (max-width:640px){
+  .att-chip-cover{width:30px;height:30px}
+  .post-diff{max-height:60vh}
+}

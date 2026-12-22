@@ -2,7 +2,7 @@
   "applicationId": "yandan-workbench-y70d",
   "name": "yandan-workbench",
   "containerPort": 5173,
-  "healthcheckPath": "/api/health",
+  "healthcheckPath": "/api/healthz",
   "healthTimeoutSeconds": 120,
   "dockerfile": "Dockerfile",
   "buildContext": ".",
@@ -10,7 +10,7 @@
     "memory": "128m",
     "cpus": 0.25
   },
-  "maxBodySize": "50m",
+  "maxBodySize": "105m",
   "database": {
     "type": "sqlite",
     "path": "/app/data/workbench.db",

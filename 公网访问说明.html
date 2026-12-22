@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>公网访问说明 · 燕丹学校教学工作台 v22.0</title>
+<title>公网访问说明 · 燕丹学校教学工作台 v26.1</title>
 <style>
   :root{
     --primary:#B84570; --primary-d:#9E3560; --primary-soft:#FFE3EE;
@@ -61,21 +61,21 @@
 
 <header class="hero">
   <h1>🌐 公网访问说明</h1>
-  <p><span class="badge">v22.0 融合版</span>让校外网络、手机流量也能打开燕丹学校教学工作台：能注册登录、能发帖回帖、数据仍在你自己的电脑里可管可备。</p>
+  <p><span class="badge">v26.1 · Cloudflare 固定域名优先</span>让校外网络、手机流量也能打开燕丹学校教学工作台：能注册登录、能发帖回帖、单附件 / 单请求上限 <b>100MB</b>，数据仍在你自己的电脑里可管可备。<b>用户只需填好 <code>data\cloudflare_token.txt</code> 与 <code>data\固定地址.txt</code> 两个文件，然后双击 <code>公网访问.bat</code></b>，地址永久不变。</p>
 </header>
 
 <h2>一、三种方案，先选一个</h2>
 <div class="card">
 <table>
   <tr><th>方案</th><th>公网地址</th><th>需要什么</th><th>适合</th></tr>
-  <tr><td><b>A. 一键临时公网</b><br>双击 <code>公网访问.bat</code></td>
+  <tr><td><b>A. Cloudflare 固定域名隧道</b><br><span class="tag ok">v26.1 默认优先 · 推荐</span></td>
+      <td><code>https://jiaoxue.你的域名</code><br>地址永久不变，不受 429 影响</td>
+      <td>一个自己的域名（接入 Cloudflare 免费账号）+ 自己账号的隧道 token；<code>tools\cloudflared.exe</code> 已内置；电脑常开</td>
+      <td>学校长期使用（推荐）。填两个文件后双击 <code>公网访问.bat</code></td></tr>
+  <tr><td><b>B. 一键临时公网</b><br>未配置固定地址时启用</td>
       <td><code>https://xxxx.tunnelmole.net</code>（首选，会话内不换）<br>或 <code>https://xxxxxxxx.app.lhr.life</code><br>掉线 / 轮换时自动更新</td>
       <td>电脑能上网；有 Node.js（npx）最稳，没有则用 Windows 自带 ssh，再没有会自动下载 cloudflared</td>
-      <td>马上给同事 / 家长看、临时演示、公开试运行</td></tr>
-  <tr><td><b>B. 固定域名</b><br>Cloudflare 命名隧道</td>
-      <td><code>https://教学.你的域名.com</code><br>地址固定不变</td>
-      <td>一个自己的域名（几十元/年）+ 免费 Cloudflare 账号；电脑常开</td>
-      <td>学校长期使用（推荐）</td></tr>
+      <td>临时演示、公开试运行（每次重启换地址）</td></tr>
   <tr><td><b>C. 云服务器</b><br>整包上传运行</td>
       <td>服务器 IP 或域名</td>
       <td>一台云主机（1 核 2G 够用）+ 包里的 <code>Dockerfile</code></td>
@@ -84,59 +84,66 @@
 <p class="muted">三种方案的数据都在同一个 SQLite 文件 <code>data/workbench.db</code> 里，换方案只要把 <code>data/</code> 和 <code>share_files/</code> 一起搬过去。</p>
 </div>
 
-<h2>二、方案 A：一键临时公网（最快，30 秒）</h2>
+<h2>二、方案 A：Cloudflare 固定域名隧道（推荐，填两个文件后双击即可）</h2>
 <div class="card">
+<p><b>只需用户提供自己 Cloudflare 账号的隧道 token：</b>免费、地址永久不变、不受公共临时隧道 429 影响。包内已内置 <code>tools\cloudflared.exe</code>（2026.12.2 版），无需下载。</p>
 <ol class="steps">
-  <li>解压完整包，确认能双击 <code>start.bat</code> 正常打开本地页面（先保证本机能用）。</li>
-  <li>双击 <code>公网访问.bat</code>。脚本会自动：检查本地服务（没开就开一个窗口）→ 建立 SSH 隧道 → 打印公网地址。</li>
-  <li>窗口里出现方框里的 <code>https://…</code> 公网地址即成功，地址已自动复制到剪贴板，也写入 <code>data/公网地址.txt</code>。</li>
-  <li>把这个地址发给老师 / 学生 / 家长：手机、平板、校外网络都能打开；<b>窗口不要关</b>，关掉公网地址立即失效。</li>
-  <li>自检一遍：<code>python tests\test_public.py https://你的公网地址</code>，20 项全过即「首页可开、AI 助教可问、能登录、能发帖、能回帖、管理接口可用、测试贴能清理」。</li>
+  <li>准备一个自己的域名（如 <code>example.com</code>），在 Cloudflare 注册免费账号并把域名接入（按提示改 DNS 服务器，等生效）。</li>
+  <li>Cloudflare 控制台 → <b>Zero Trust → Networks → Tunnels → Create a tunnel</b> → 选 <b>Cloudflared</b> → 起名 <code>yandan-school</code> → 进入 <b>Configure</b> 页，复制那一长串 <b>tunnel token</b>。</li>
+  <li>在该隧道的 <b>Public Hostname</b> 页添加：<b>Subdomain</b> 填 <code>jiaoxue</code>，<b>Domain</b> 选你的域名，<b>Service</b> 选 <code>HTTP</code> 填 <code>127.0.0.1:5173</code>（与本机端口一致，见 <code>data/port.txt</code>），保存。<br><span class="muted">★ 同一页显示的完整域名（如 <code>https://jiaoxue.你的域名</code>）就是下一步要填的固定地址。</span></li>
+  <li>在 <code>data\</code> 目录新建两个文件（用记事本，一行一个值，不带空格 / 引号 / 换行，保存为 UTF-8；UTF-8 BOM 与 GBK 也能自动识别）：
+    <ul>
+      <li><code>data\cloudflare_token.txt</code> ← 第 2 步复制的完整 token</li>
+      <li><code>data\固定地址.txt</code> ← 第 3 步的 <code>https://jiaoxue.你的域名</code></li>
+    </ul>
+    详细文本见 <code>data\固定地址配置模板.txt</code>。</li>
+  <li><b>双击 <code>公网访问.bat</code></b>：脚本自动优先走 Cloudflare 命名隧道，看到「<b>Cloudflare 固定地址已连通</b>」方框即成功，地址已复制到剪贴板并写入 <code>data/公网地址.txt</code>。窗口最小化即可，<b>不要关闭</b>。</li>
 </ol>
-<div class="tip"><b>通道顺序与自动重连</b>：脚本按 <code>Tunnelmole → localhost.run → Pinggy → Cloudflare</code> 依次尝试（都免注册）。<b>Tunnelmole</b> 需要 Node.js（有 npx），打开即用无提示页、本次会话内地址不轮换，<b>最推荐</b>；localhost.run 免注册但约 8–10 分钟轮换一次地址、免费层限速；pinggy 约 60 分钟，免费层浏览器首次打开有安全提示页（点 Continue 即可）；Cloudflare 偶发 429。<b>掉线后脚本每 3 秒自动重连，地址变化时自动打印并写入新地址</b>（<code>data/公网地址.txt</code> 和剪贴板同步更新）。本机页面左侧栏底部也会显示「公网地址：…」（<code>GET /api/public-url</code>），随时可复制转发。也可手动指定通道：<code>python 公网访问.py --backend tmole</code>（或 <code>lhr</code> / <code>pinggy</code> / <code>cloudflared</code>）。</div>
-<div class="warnbox"><b>临时地址的三个限制</b>：① 每次重启换地址，轮换时也会换；② 电脑关机 / 休眠 / 断网就打不开；③ 免费通道会限速，速度取决于你家 / 学校宽带的上行（通常 20–50 Mbps，几十人同时用没问题）。要固定、不限速请用方案 B / C。</div>
-</div>
-
-<h2>三、方案 B：固定地址（长期推荐，两种选一，配置一次永久不变）</h2>
-<div class="card">
-<p><b>方式一 · Cloudflare 命名隧道（有域名时最稳）</b>：只需在 Cloudflare 面板点几下，把 token 和域名存进 <code>data\</code>，以后双击 <code>公网访问.bat</code> 就是固定网址，脚本会自动优先使用它。</p>
-<ol class="steps">
-  <li>准备：一个自己的域名（如 <code>example.com</code>），在 Cloudflare 注册免费账号并把域名接入（按提示改 DNS 服务器，等生效）。</li>
-  <li>Cloudflare 控制台 → <b>Zero Trust → Networks → Tunnels → Create a tunnel</b> → 选 <b>Cloudflared</b> → 起名 <code>yandan-school</code> → 复制那一长串 <b>token</b>。</li>
-  <li>在该隧道的 <b>Public Hostname</b> 里添加：Subdomain 填 <code>jiaoxue</code>，Domain 选你的域名，Service 选 <code>HTTP</code> 填 <code>127.0.0.1:5173</code>，保存。</li>
-  <li>把 token 粘贴进 <code>data\cloudflare_token.txt</code>（一行）；把完整网址 <code>https://jiaoxue.你的域名</code> 写进 <code>data\固定地址.txt</code>（一行）。</li>
-  <li>双击 <code>公网访问.bat</code>：脚本检测到这两个文件会自动走命名隧道（包内已带 <code>tools\cloudflared.exe</code>），公网地址固定是 <code>https://jiaoxue.你的域名</code>，不再变化。</li>
-</ol>
-<p><b>方式二 · ngrok 免费固定域名（不想买域名时用）</b>：ngrok 免费账号送 1 个永久固定的域名。</p>
+<div class="tip"><b>v26.1 严格校验，绝不谎报地址</b>：脚本真实解析 cloudflared 日志，只有出现 <code>Connection ... registered</code>（隧道注册成功）且无致命错误时才宣布固定地址；token 无效、隧道未授权、进程立即退出等情况会给出精确中文排查指引，<b>不会按时间猜测「已就绪」、不会静默降级成随机临时地址</b>。只填 token 未填 <code>data\固定地址.txt</code> 时会明确提示去 Zero Trust → Public Hostname 查看网址。固定通道失败时也可显式运行 <code>python 公网访问.py --backend tmole</code> 应急，或加 <code>--allow-fallback</code> 允许自动降级。</div>
+<div class="tip"><b>离线自检</b>：填入两个文件后，可先运行 <code>python 公网访问.py --check</code>（不联网、不消耗 token），逐项检查 cloudflared 程序、token 形态、固定地址格式、本地服务端口，输出 PASS / FAIL 与修复建议。强制固定通道：<code>python 公网访问.py --backend cfnamed</code>。</div>
+<div class="tip"><b>上传上限</b>：Cloudflare 免费隧道单个请求体上限 <b>100 MB</b>，与论坛 <code>server.py</code> 的单附件硬顶 <b>100MB</b> 一致（分片上传每片 4MB）。超过 100MB 的音视频 / 课件请传网盘或对象存储，把分享链接贴进正文（外链需审核）。视频建议压到 720P 后再上传。</div>
+<details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">备用方案：ngrok 免费固定域名（不想用自己的域名时）</summary>
 <ol class="steps">
   <li>打开 <a href="https://dashboard.ngrok.com/signup" target="_blank" rel="noopener">dashboard.ngrok.com/signup</a> 注册免费账号（邮箱即可）。</li>
   <li>登录后在 <b>Your Authtoken</b> 复制 token，粘贴进 <code>data\ngrok_token.txt</code>（一行）。</li>
   <li>在 <b>Domains → Create domain / Claim one free static domain</b> 领一个固定域名（形如 <code>yandan-xxx.ngrok-free.app</code>），写进 <code>data\ngrok_domain.txt</code>（一行，可只写域名不带 https://）。</li>
-  <li>双击 <code>公网访问.bat</code>：脚本首次会自动下载 <code>tools\ngrok.exe</code>（约 30MB，只下一次），以后公网地址固定是 <code>https://yandan-xxx.ngrok-free.app</code>。</li>
+  <li>双击 <code>公网访问.bat</code>：脚本首次会自动下载 <code>tools\ngrok.exe</code>（约 30MB，只下一次），以后公网地址固定是 <code>https://yandan-xxx.ngrok-free.app</code>。ngrok 免费版首次打开会有一个提示页，点 <b>Visit Site</b> 即可。</li>
 </ol>
-<div class="tip">免费版 ngrok 首次打开会有一个 ngrok 提示页（点 <b>Visit Site</b> 即可），域名长期不变；正式对家长长期使用，优先方式一（自己的域名）或方案 C。没配这两个文件时，脚本仍按 Tunnelmole → localhost.run → Pinggy → Cloudflare 临时通道轮换。</div>
+</details>
 <details style="margin-top:10px"><summary style="cursor:pointer;font-weight:600">命令行方式（进阶：cloudflared tunnel login / create / route dns）</summary>
 <ol class="steps">
   <li>登录授权：<code>tools\cloudflared.exe tunnel login</code>，浏览器里选域名并授权。</li>
-  <li>创建隧道：<code>tools\cloudflared.exe tunnel create yandan-school</code>，记下 Tunnel ID。</li>
-  <li>配置路由：<code>tools\cloudflared.exe tunnel route dns yandan-school jiaoxue.example.com</code>。</li>
-  <li>启动：<code>tools\cloudflared.exe tunnel run --url http://127.0.0.1:5173 yandan-school</code>（或 <code>run --token 你的token</code>）。</li>
+  <li>创建隧道：<code>tools\cloudflared.exe tunnel create yandan-school</code>，记下 Tunnel ID 与 token。</li>
+  <li>配置路由：<code>tools\cloudflared.exe tunnel route dns yandan-school jiaoxue.example.com</code>（或在 Zero Trust 面板配 Public Hostname → Service HTTP 127.0.0.1:5173）。</li>
+  <li>启动：<code>tools\cloudflared.exe tunnel run --token 你的token</code>（脚本即用此方式，不传 <code>--url</code>，转发目标由面板 Service 决定）。</li>
 </ol>
 </details>
-<div class="tip">Cloudflare 免费版对单个上传请求上限 <b>100 MB</b>（视频建议压到 720P 或先传 B 站再贴链接）；附件上限仍受本机 <code>server.py</code> 的 2048 MB 限制约束。</div>
+</div>
+
+<h2>三、方案 B：一键临时公网（未配置固定地址时，最快 30 秒）</h2>
+<div class="card">
+<ol class="steps">
+  <li>解压完整包，确认能双击 <code>start.bat</code> 正常打开本地页面（先保证本机能用）。<b>不要填任何固定地址配置文件</b>，否则脚本会锁定固定通道。</li>
+  <li>双击 <code>公网访问.bat</code>。脚本会自动：检查本地服务（没开就开一个窗口）→ 建立隧道 → 打印公网地址。</li>
+  <li>窗口里出现方框里的 <code>https://…</code> 公网地址即成功，地址已自动复制到剪贴板，也写入 <code>data/公网地址.txt</code>。</li>
+  <li>把这个地址发给老师 / 学生 / 家长：手机、平板、校外网络都能打开；<b>窗口不要关</b>，关掉公网地址立即失效。</li>
+  <li>自检一遍：<code>python tests\test_public.py https://你的公网地址</code>，20 项全过即「首页可开、AI 助教可问、能登录、能发帖、能回帖、管理接口可用、测试贴能清理」。</li>
+</ol>
+<div class="tip"><b>通道顺序与自动重连</b>：只有在 <code>data\</code> 里没有固定地址凭据时，脚本才按 <code>Tunnelmole → localhost.run → Pinggy → Cloudflare 临时通道</code> 依次尝试（都免注册）。<b>Tunnelmole</b> 需要 Node.js（有 npx），打开即用无提示页、本次会话内地址不轮换，<b>最推荐</b>；localhost.run 免注册但约 8–10 分钟轮换一次地址、免费层限速；pinggy 约 60 分钟，免费层浏览器首次打开有安全提示页（点 Continue 即可）；免 token 的 Cloudflare quick tunnel 偶发 429。<b>掉线后脚本每 3 秒自动重连，地址变化时自动打印并写入新地址</b>（<code>data/公网地址.txt</code> 和剪贴板同步更新）。本机页面左侧栏底部也会显示「公网地址：…」（<code>GET /api/public-url</code>），随时可复制转发。也可手动指定通道：<code>python 公网访问.py --backend tmole</code>（或 <code>lhr</code> / <code>pinggy</code> / <code>cloudflared</code> / <code>cfnamed</code>）。</div>
+<div class="warnbox"><b>临时地址的三个限制</b>：① 每次重启换地址，轮换时也会换；② 电脑关机 / 休眠 / 断网就打不开；③ 免费通道会限速，速度取决于你家 / 学校宽带的上行（通常 20–50 Mbps，几十人同时用没问题），免 token 的 Cloudflare 临时隧道还可能撞上 429。要固定、不限速请用方案 A / C。</div>
 </div>
 
 <h2>四、方案 C：云服务器（7×24 在线）</h2>
 <div class="card">
 <pre><code># 1) 把整包上传到服务器，进入目录
-cd yandan-v22
+cd yandan-v26
 
 # 2) 直接跑（Python 3.9+，无需 pip install）
 PORT=8080 python3 server.py
 
 # 或 Docker（包内已带 Dockerfile）
-docker build -t yandan-v22 .
-docker run -d --name yandan -p 8080:5173 -e PORT=5173 -v $(pwd)/data:/app/data -v $(pwd)/share_files:/app/share_files yandan-v22
+docker build -t yandan-v26 .
+docker run -d --name yandan -p 8080:5173 -e PORT=5173 -v $(pwd)/data:/app/data -v $(pwd)/share_files:/app/share_files yandan-v26
 
 # 3) 前面建议加 Nginx + HTTPS（或 Cloudflare 代理），再把 8080 端口对外
 #    首次启动会自动建库并生成新的管理员口令：cat data/admin_code.txt</code></pre>
@@ -181,31 +188,42 @@ docker run -d --name yandan -p 8080:5173 -e PORT=5173 -v $(pwd)/data:/app/data -
   <li><span class="tag ok">已处理</span> 备份列表仅管理员可读；用户管理、数据表维护、维护操作都要管理员身份。</li>
   <li><span class="tag ok">已处理</span> 登录连续错 5 次冷却 60 秒；同一 IP 10 分钟最多注册 5 个号；真实来源 IP 取 <code>CF-Connecting-IP</code> / <code>X-Forwarded-For</code>，隧道后面不会所有人共用一个限流额度。</li>
   <li><span class="tag ok">已处理</span> 隧道自带 HTTPS（地址是 <code>https://</code>），账号密码与令牌不明文传输。</li>
-  <li><span class="tag warn">请配合</span> 管理员口令只发给管理员；正式使用前在后台重置演示账号口令或停用；不要把真实学生敏感信息发到公开帖。</li>
+  <li><span class="tag warn">请配合</span> 管理员口令只发给管理员；<code>data/cloudflare_token.txt</code> 是私有凭据，不要发给别人或提交到公开仓库；正式使用前在后台重置演示账号口令或停用；不要把真实学生敏感信息发到公开帖。</li>
 </ul>
 </div>
 
 <h2>八、常见问题</h2>
 <div class="card">
+<h3>双击 公网访问.bat 后没看到「Cloudflare 固定地址已连通」</h3>
+<p>先看窗口提示：① 若提示 <code>data/固定地址.txt 未填写</code>，到 Cloudflare Zero Trust → Networks → Tunnels → 你的隧道 → <b>Public Hostname</b> 查看完整域名，把 <code>https://</code> 开头的网址一行写入该文件；② 若提示 <code>token 无效或格式不对</code>，回到隧道的 <b>Configure</b> 页重新复制完整 token 覆盖 <code>data/cloudflare_token.txt</code>；③ 若提示进程立即退出或网络无法连接，运行 <code>python 公网访问.py --check</code> 逐项自检。v26.1 不会在注册成功前谎报地址，也不会静默降级到随机临时地址。</p>
+<h3>固定地址显示已连通，但浏览器打开 502 / Bad Gateway</h3>
+<p>说明 cloudflared 隧道注册成功，但 Cloudflare 面板的 <b>Public Hostname → Service</b> 没指对本地服务。请确认 Service 为 <code>HTTP</code> + <code>127.0.0.1:5173</code>（端口与 <code>data/port.txt</code> / 命令行 <code>--port</code> 一致），并确认本机能打开 <code>http://127.0.0.1:5173</code>；保存后等几十秒再试。</p>
 <h3>地址打开显示「隧道已失效 / 502 / No matching tunnelmole domain」</h3>
-<p>Tunnelmole 官方服务重启后会回收免费随机域名，脚本日志出现「The Tunnelmole Service has restarted / need to reconnect」时已会自动结束旧隧道、重连并打印新地址（写入 <code>data/公网地址.txt</code> 与剪贴板），把新地址转发即可。其他情况：窗口被关掉了、电脑休眠或断网了。重新双击 <code>公网访问.bat</code> 会得到新地址（临时方案）。要地址不变请用方案 B。若是免费通道到期轮换：脚本窗口会打印「公网地址已更新」并写入 <code>data/公网地址.txt</code>，用新地址即可；页面上的 AI 助教会自动重连，不会白屏。</p>
+<p>Tunnelmole 官方服务重启后会回收免费随机域名，脚本日志出现「The Tunnelmole Service has restarted / need to reconnect」时已会自动结束旧隧道、重连并打印新地址（写入 <code>data/公网地址.txt</code> 与剪贴板），把新地址转发即可。其他情况：窗口被关掉了、电脑休眠或断网了。重新双击 <code>公网访问.bat</code> 会得到新地址（临时方案）。要地址不变请用方案 A。若是免费通道到期轮换：脚本窗口会打印「公网地址已更新」并写入 <code>data/公网地址.txt</code>，用新地址即可；页面上的 AI 助教会自动重连，不会白屏。</p>
 <h3>公网访问脚本提示隧道没建立 / 429</h3>
-<p>脚本已自动按 Tunnelmole → localhost.run → pinggy → cloudflared 轮换重试，两轮都失败才会退出。也可手动指定：<code>python 公网访问.py --backend tmole</code>（或 <code>lhr</code> / <code>pinggy</code> / <code>cloudflared</code>）；校园网拦 SSH 时可换手机热点试一次。</p>
+<p>用自己账号 token 的 Cloudflare 命名隧道不受公共 quick tunnel 429 限制；若仍失败，按窗口里的中文指引排查，或运行 <code>python 公网访问.py --check</code>。固定通道失败时默认不降级；确实要临时应急，可显式运行 <code>python 公网访问.py --backend tmole</code>（或加 <code>--allow-fallback</code>）。未配置固定地址时，脚本按 Tunnelmole → localhost.run → pinggy → cloudflared 轮换重试，两轮都失败才会退出；校园网拦 SSH 时可换手机热点试一次。</p>
 <h3>链接发出去十几分钟就打不开了</h3>
-<p>那是免费 localhost.run 隧道在轮换地址（约 8–10 分钟换一次）。优先用 Tunnelmole 通道（装 Node.js 后自动启用，会话内地址不换）；本机左侧栏底部「公网地址」始终显示最新链接，<code>data/公网地址.txt</code> 同源。要长期固定请用方案 B / C。</p>
+<p>那是方案 B 免费 localhost.run 隧道在轮换地址（约 8–10 分钟换一次）。优先用 Tunnelmole 通道（装 Node.js 后自动启用，会话内地址不换）；本机左侧栏底部「公网地址」始终显示最新链接，<code>data/公网地址.txt</code> 同源。要长期固定请用方案 A / C。</p>
 <h3>AI 助教显示「连不上服务器」怎么办</h3>
-<p>先看本地 <code>http://127.0.0.1:5173</code> 能不能开：能开说明是公网隧道断了，看脚本窗口里的最新地址；页面本身会每 5 秒自动重连并显示「立即重试」按钮，期间仍可用本地离线知识问答。要彻底稳定请用方案 B 固定域名或方案 C 云服务器。</p>
+<p>先看本地 <code>http://127.0.0.1:5173</code> 能不能开：能开说明是公网隧道断了，看脚本窗口里的最新地址；页面本身会每 5 秒自动重连并显示「立即重试」按钮，期间仍可用本地离线知识问答。要彻底稳定请用方案 A 固定域名或方案 C 云服务器。</p>
 <h3>手机能打开但很慢</h3>
 <p>临时隧道走的是你家宽带上行，免费通道会中转。图片 / 视频类内容建议压小后再上传，或改用固定域名 / 云服务器。</p>
 <h3>传大文件失败</h3>
-<p>经 Cloudflare 通道单个请求上限 100 MB（免费版），这是 Cloudflare 的限制；超大视频建议传 B 站后贴链接，或走局域网 <code>start.bat</code> 上传。</p>
+<p>Cloudflare 免费隧道与论坛单附件硬顶均为 <b>100 MB</b>，经隧道的单个请求体不得超过 100MB；分片上传每片 4MB。超大视频建议传 B 站后贴链接，或走局域网 <code>start.bat</code> 上传。超过 100MB 的音视频 / 课件请传网盘或对象存储，把分享链接贴进正文（外链需审核）。</p>
 <h3>每个网页都能发帖回帖吗</h3>
 <p>能。全站 76 个可访问路由全部有入口：4 个原生论坛（nhj / WorkBuddy 社区 / 光影社区 / 互动教研）+ 34 个顶层页讨论区（页头「发起话题」+ 页尾话题列表，点开即可回帖、点赞、采纳最佳答案）+ 38 个工作区子页（挂在所属工作区讨论区）。未登录时每页都能看到入口与登录引导；登录后即可发帖回帖，话题带所属页面标记，同时出现在 nhj 主论坛，一处发布处处可见。帮助中心「数据服务自检」卡会显示实时覆盖率（76/76）。</p>
 <h3>公网地址会被搜索引擎收录吗</h3>
 <p>临时地址随时会换，风险低；正式域名可在 Cloudflare 或页面 meta 里加 <code>noindex</code>，并在「治理设置」里关闭访客发帖。</p>
 </div>
 
-<footer>燕丹学校 · 教学工作台 v22.0 融合版 · 公网访问说明 · 与 README「公网访问」一节内容一致</footer>
+<h2>九、GitHub 源码仓库与 Pages 静态展示（可选，v26.1 新增）</h2>
+<div class="card">
+<p>想把源码推送到自己的 GitHub 仓库，或用一个独立子域名做静态展示页：双击根目录 <code>发布到GitHub.bat</code> 启动向导，完整图文步骤见 <code>docs/GitHub与Pages绑定说明.md</code>。</p>
+<p><b>两个子域名分工：</b>论坛动态访问继续走隧道 <code>https://jiaoxue.你的域名</code>（→ 本机 <code>127.0.0.1:5173</code>，可跑 server.py）；GitHub Pages 只放静态页，绑定另一个子域名如 <code>code.你的域名</code>，不能运行后端。</p>
+<p><b>关键：</b>Pages 的 Cloudflare DNS 记录必须选「仅 DNS（灰云 DNS only）」，切勿开橙云代理，否则证书验证失败或重定向循环；绑定后到仓库 Settings → Pages 勾选 Enforce HTTPS。可先运行 <code>python github_publish.py --check</code> 离线自检。</p>
+</div>
+
+<footer>燕丹学校 · 教学工作台 v26.1 融合版 · 公网访问说明 · 与 README「公网访问」一节内容一致</footer>
 </div>
 </body>
 </html>

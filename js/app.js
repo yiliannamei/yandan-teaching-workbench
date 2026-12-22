@@ -15,6 +15,7 @@ const NAV = [
   { r: 'leaderdesk',   t: '管理驾驶舱',   i: 'shield', g: '身份专区' },
   { r: 'familyzone',   t: '家长通道',     i: 'heart',  g: '身份专区' },
   { r: 'visitorguide', t: '访客导览',     i: 'eye',    g: '身份专区' },
+  { r: 'studentzone',  t: '学生频道',     i: 'users',  g: '身份专区' },
   { r: 'ai',          t: 'AI 助教小丹', i: 'bulb', g: '交流分享' },
   { r: 'community',   t: 'nhj',   i: 'msg',    g: '交流分享' },
   { r: 'wbcommunity', t: 'WorkBuddy 社区', i: 'star', g: '交流分享' },
@@ -25,6 +26,7 @@ const NAV = [
   { r: 'teaching',    t: '教学工作',   i: 'doc',    g: '教学教研' },
   { r: 'toolbox',     t: '教学百宝箱', i: 'bulb',   g: '教学教研' },
   { r: 'lessonai',    t: 'AI 备课讲评', i: 'edit',   g: '教学教研' },
+  { r: 'tasks',       t: '教学任务',   i: 'task',   g: '教学教研' },
   { r: 'aiwork',      t: 'AI 工作台',   i: 'bulb',   g: '教学教研' },
   { r: 'poetry',      t: '古诗词 · 成语', i: 'star', g: '教学教研' },
   { r: 'subjecttools', t: '学科工具',  i: 'flask',  g: '教学教研' },
@@ -1136,16 +1138,26 @@ Actions['backup-server'] = async () => {
   try {
     const res = await fetch('/api/backup', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'X-Token': Net.token || '' },
       body: JSON.stringify({ at: new Date().toISOString(), data: Store.db })
     });
-    if(!res.ok) throw new Error('HTTP ' + res.status);
+    if(res.status === 403){
+      toast('仅管理员可写入服务器备份，请先用管理员账号登录');
+      return;
+    }
+    if(!res.ok){ toast('服务器备份失败：HTTP ' + res.status); return; }
     const j = await res.json().catch(() => ({}));
     Store.db.settings.lastBackup = D.ts(); Store.persist(); App.render();
     toast('已备份到 backups/ ' + (j.file || ''));
   } catch(e){
-    toast('未连接本地服务，改用下载备份');
-    Actions['export-json']();
+    /* 只有网络层异常（fetch 抛 TypeError）才认定「没连上本地服务」；
+       HTTP 403/500 是服务端明确拒绝，不能静默改走本地下载，否则用户会误以为已备份。 */
+    if(e instanceof TypeError){
+      toast('未连接本地服务，改用下载备份');
+      Actions['export-json']();
+    }else{
+      toast('备份失败：' + ((e && e.message) || '未知错误'));
+    }
   }
 };
 

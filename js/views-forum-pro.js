@@ -40,7 +40,7 @@
         <div class="demo-emblem">燕</div>
         <div class="demo-b-txt">
           <div class="demo-kicker">北京市 · 昌平区 · 燕丹学校（中小学一体化 / 九年一贯制）</div>
-          <h2>全学科教学与校务协同工作台 <span class="demo-ver">v7.0 · 示范工程</span></h2>
+          <h2>全学科教学与校务协同工作台 <span class="demo-ver">v26.1 · 示范工程</span></h2>
           <div class="demo-desc">以《义务教育科学课程标准（2022年版）》四维核心素养为纲，
             贯通小学 1–6 年级与初中 7–9 年级，构建「教研共同体 + 校务协同」一体化平台。</div>
         </div>
@@ -148,7 +148,7 @@
   const origView = Views.forumServer;
   Views.forumServer = function(){
     const base = origView.apply(this, arguments);
-    if(Net.mode !== 'server') return base;
+    if(Net.mode !== 'server' || typeof base !== 'string') return base;
     if(!FP._asked){ FP._asked = true; Net.loadStats().then(() => App.render()); }
     const inject = brandBanner() + statBar() + boardCards() + guideCard() + detailMeta();
     return base.replace('<div class="page">', '<div class="page">' + inject);

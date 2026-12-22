@@ -134,11 +134,30 @@
   /* 轻量 Markdown 渲染：先整体转义再解析，杜绝脚本注入。
      支持 **加粗**、`行内代码`、```代码块```、> 引用、- / 1. 列表、
      [文字](https://…) 链接、![说明](/share_files/… 或 https://…) 图片、@提及。 */
+  /* v26.1：正文里的图片先看缩略图，点开才是原图。
+     传入的 url 已被 textHtml() 整体 esc 过，这里先还原实体再编码，避免双重转义。 */
+  function mdRawUrl(u){
+    return String(u || '')
+      .replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+  }
+  function mdEsc(s){ return typeof esc === 'function' ? esc(String(s == null ? '' : s)) : String(s == null ? '' : s); }
+  function mdThumbUrl(u){
+    try { return '/api/thumb?url=' + encodeURIComponent(mdRawUrl(u)) + '&w=320&h=240'; }
+    catch(e){ return mdRawUrl(u); }
+  }
+  function mdThumbFallback(u){
+    var raw = mdRawUrl(u);
+    var inline = raw + (raw.indexOf('?') > -1 ? '&' : '?') + 'inline=1';
+    return ' onerror="this.onerror=null;this.src=' + mdEsc(JSON.stringify(inline)) + '"';
+  }
   function mdInline(s){
     s = s.replace(/`([^`\n]{1,240})`/g, '<code class="cm-code-in">$1</code>');
     s = s.replace(/\*\*([^*\n]{1,240})\*\*/g, '<strong>$1</strong>');
-    s = s.replace(/!\[([^\]\n]{0,60})\]\((https?:\/\/[^\s)]+|\/share_files\/[^\s)]+)\)/g,
-      '<img class="cm-img" src="$2" alt="$1" loading="lazy">');
+    s = s.replace(/!\[([^\]\n]{0,60})\]\((https?:\/\/[^\s)]+|\/share_files\/[^\s)]+)\)/g, function(m, alt, url){
+      return '<a class="cm-img-link" href="' + url + '" target="_blank" rel="noopener noreferrer">'
+        + '<img class="cm-img" src="' + mdThumbUrl(url) + '" alt="' + alt + '" loading="lazy"' + mdThumbFallback(url) + '></a>';
+    });
     s = s.replace(/\[([^\]\n]{1,80})\]\((https?:\/\/[^\s)]+)\)/g,
       '<a class="cm-link" href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     s = s.replace(/@([\u4e00-\u9fa5A-Za-z0-9_·]{1,12})/g, '<b class="cm-at">@$1</b>');

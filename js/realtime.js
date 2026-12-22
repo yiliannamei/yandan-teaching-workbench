@@ -5,7 +5,7 @@
       影音更新 / 私信 / 「对方正在输入」都能即时到达。
    2. 网关不支持 WebSocket 升级时，自动退回 /api/stream（SSE），
       断线由浏览器 EventSource 自动重连。
-   3. 两条长连接都不可用（例如离线单文件、内网限制）时，退到 8 秒轮询
+   3. 两条长连接都不可用（例如离线单文件、内网限制）时，退到 30 秒轮询（v27 流量治理）
       并派发 rt:poll 事件，页面仍然可用，只是"刷新"而不是"即时"。
    4. 右上角常驻一个状态胶囊：显示连接方式与在线人数，点开可看在线的同事。
 
@@ -243,7 +243,7 @@
     RT.emit('status', RT.status);
     RT._poll = setInterval(function(){
       RT.emit('poll', { ts: Date.now() });
-    }, 8000);
+    }, 30000);
   }
   function stopPoll(){
     if(RT._poll){ clearInterval(RT._poll); RT._poll = null; }
@@ -295,7 +295,7 @@
           }).join('')
         : '<div class="empty"><b>暂时只有你在线</b>同事打开页面后会出现在这里</div>';
       var mode = RT.status === 'ws' ? 'WebSocket 实时连接' : RT.status === 'sse' ? 'SSE 实时连接（降级通道）'
-        : RT.status === 'poll' ? '轮询刷新（每 8 秒）' : '未连接实时通道';
+        : RT.status === 'poll' ? '轮询刷新（每 30 秒）' : '未连接实时通道';
       openModal('<div class="modal-head"><h3>' + icon('users') + ' 在线同事</h3>'
         + '<button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
         + '<div class="rt-online-mode"><i class="rt-dot ' + (RT.isLive() ? 'on' : '') + '"></i>' + mode
