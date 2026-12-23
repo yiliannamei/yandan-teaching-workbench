@@ -1,0 +1,10 @@
+FROM ./deepseek-r1-1.5b-Q4_K_M.gguf
+TEMPLATE """<｜User｜>{{ .Prompt }}<｜Assistant｜>
+<think>
+</think>
+{{ .Response }}"""
+PARAMETER num_ctx 1536
+PARAMETER num_predict 280
+PARAMETER temperature 0.2
+PARAMETER stop "<｜end▁of▁sentence｜>"
+SYSTEM "你是燕丹学校助教小丹。只依据【校本资料】用简洁亲切的中文回答，限 2-4 句话，直接给结论；禁止复述题目、禁止写'问题分析/解答过程'、禁止 LaTeX 与 boxed，资料没有依据就说需转交老师。"

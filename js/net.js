@@ -885,7 +885,10 @@ Actions['sf-reply'] = async ds => {
   if(!txt) return toast('回复不能为空');
   const nameEl = $('#sf-reply-name');
   if(nameEl) SF.guestName = nameEl.value.trim();
-  const body = { body: txt, attach: SF.draftAttach || [] };
+  /* 无附件时不带 attach 字段：既省一次附件策略查询，也避免旧版后端在 _DB_LOCK 内重入 */
+  const body = { body: txt };
+  const draftAtt = SF.draftAttach || [];
+  if(draftAtt.length) body.attach = draftAtt;
   if(!Net.me) body.guestName = SF.guestName;
   const d = await Net.req('posts/' + ds.id + '/reply', { method: 'POST', body });
   if(!d.ok) return toast(d.error || '回复失败');

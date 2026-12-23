@@ -1,0 +1,205 @@
+/* ============================================================
+   ai-tech.css · AI 科技深色主题（参赛演示主题）
+   ------------------------------------------------------------
+   设计：插件式增量主题，不改动任何现有样式文件。
+   启用：body 加 class="ai-tech"（由 js/ai-tech.js 的切换按钮控制）。
+   原理：仅在 body.ai-tech 作用域内覆盖 :root 令牌，其余样式零改动，
+         因此 348 项既有测试与全部页面布局保持不变。
+   兼容：颜色用令牌覆盖，勿在业务样式里写死颜色。
+   ============================================================ */
+
+body.ai-tech{
+  /* 深色底 + 青蓝主色，科技观感 */
+  --bg:#0B1220;
+  --bg-soft:#111A2B;
+  --surface:#141F33;
+  --card:#152238;
+  --card-2:#1B2B45;
+  --line:#233653;
+  --line-soft:#1C2C46;
+
+  --ink:#EAF2FF;
+  --ink-2:#A9BDD8;
+  --ink-3:#6E86A6;
+  --muted:#6E86A6;
+  --fill:#3DD6C4;
+
+  --primary:#3DD6C4;
+  --primary-d:#28B9AA;
+  --primary-l:#5FE6D6;
+  --primary-soft:rgba(61,214,196,.14);
+
+  --accent:#6C8CFF;
+  --accent-soft:rgba(108,140,255,.16);
+  --accent-d:#8FA6FF;
+  --good:#3DD6A0;
+  --good-soft:rgba(61,214,160,.14);
+  --good-d:#28B98A;
+  --warn:#F5B942;
+  --warn-soft:rgba(245,185,66,.14);
+  --warn-d:#D69A2A;
+  --danger:#FF6B81;
+  --danger-soft:rgba(255,107,129,.14);
+  --danger-d:#E85A70;
+  --gold-d:#F5B942;
+  --success:#3DD6A0;
+
+  --shadow:0 8px 28px rgba(0,0,0,.35);
+  --shadow-l:0 16px 48px rgba(0,0,0,.45);
+  --radius:14px;
+  color-scheme:dark;
+}
+
+/* 全局底色与文字 */
+body.ai-tech,
+body.ai-tech .app,
+body.ai-tech #app{
+  background:var(--bg);
+  color:var(--ink);
+}
+
+/* 侧边栏 / 导航 */
+body.ai-tech .side,
+body.ai-tech .sidebar,
+body.ai-tech aside,
+body.ai-tech .nav{
+  background:var(--bg-soft);
+  border-color:var(--line);
+  color:var(--ink-2);
+}
+body.ai-tech .nav-item,
+body.ai-tech .side .nav-item{
+  color:var(--ink-2);
+  border-color:transparent;
+}
+body.ai-tech .nav-item:hover,
+body.ai-tech .nav-item.on{
+  background:var(--card-2);
+  color:var(--primary-l);
+  border-color:var(--line);
+  box-shadow:none;
+}
+
+/* 卡片 / 面板 */
+body.ai-tech .card,
+body.ai-tech .panel,
+body.ai-tech .box,
+body.ai-tech .focus-card,
+body.ai-tech .stat-card,
+body.ai-tech .surface{
+  background:var(--card);
+  border-color:var(--line);
+  color:var(--ink);
+  box-shadow:var(--shadow);
+}
+
+/* 标题与正文混合场景中，浅色主题写死的深色文字在此纠正 */
+body.ai-tech h1,body.ai-tech h2,body.ai-tech h3,body.ai-tech h4,
+body.ai-tech .card-t,body.ai-tech .page-title,body.ai-tech .page-sub{
+  color:var(--ink);
+}
+body.ai-tech p,body.ai-tech li,body.ai-tech td,body.ai-tech th,
+body.ai-tech .muted,body.ai-tech .sub,body.ai-tech .ink-2{
+  color:var(--ink-2);
+}
+body.ai-tech a{color:var(--primary-l)}
+
+/* 按钮 */
+body.ai-tech .btn{
+  background:var(--card-2);
+  border-color:var(--line);
+  color:var(--ink);
+}
+body.ai-tech .btn:hover{
+  border-color:var(--primary);
+  color:var(--primary-l);
+  background:var(--card-2);
+}
+body.ai-tech .btn.primary{
+  background:var(--primary);
+  border-color:var(--primary);
+  color:#06201E;
+}
+body.ai-tech .btn.primary:hover{background:var(--primary-l);color:#06201E}
+body.ai-tech .btn.soft{background:var(--primary-soft);color:var(--primary-l);border-color:transparent}
+
+/* 标签 / 徽章 */
+body.ai-tech .tag,
+body.ai-tech .chip{
+  background:var(--card-2);
+  color:var(--ink-2);
+  border-color:var(--line);
+}
+body.ai-tech .tag.p{background:var(--primary-soft);color:var(--primary-l)}
+
+/* 表单 */
+body.ai-tech input,
+body.ai-tech textarea,
+body.ai-tech select{
+  background:var(--bg-soft);
+  border-color:var(--line);
+  color:var(--ink);
+}
+body.ai-tech input::placeholder,body.ai-tech textarea::placeholder{color:var(--ink-3)}
+body.ai-tech input:focus,body.ai-tech textarea:focus,body.ai-tech select:focus{
+  border-color:var(--primary);
+  outline:none;
+  box-shadow:0 0 0 3px var(--primary-soft);
+}
+
+/* 表格 */
+body.ai-tech table{color:var(--ink-2)}
+body.ai-tech th{background:var(--bg-soft);color:var(--ink)}
+body.ai-tech tbody tr:hover{background:var(--card-2)}
+body.ai-tech .timetable td:hover{background:var(--card-2)}
+body.ai-tech .cell.now{background:var(--primary-soft);box-shadow:inset 3px 0 0 var(--primary)}
+
+/* 帖子卡片高亮 */
+body.ai-tech .post-rev:hover,body.ai-tech .post-rev:focus-visible{
+  border-color:var(--primary);background:var(--card-2)
+}
+body.ai-tech .post-rev .pr-v{color:var(--primary-l)}
+
+/* 顶部栏 */
+body.ai-tech .topbar,
+body.ai-tech header,
+body.ai-tech .hd{
+  background:var(--bg-soft);
+  border-color:var(--line);
+}
+
+/* 主题切换悬浮按钮 */
+.ai-tech-toggle{
+  position:fixed;
+  right:18px;
+  bottom:124px;
+  z-index:9999;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  padding:9px 14px;
+  border-radius:999px;
+  border:1px solid #F7C3D6;
+  background:#FFE4EE;
+  color:#9E3560;
+  font-size:12px;
+  font-weight:600;
+  font-family:inherit;
+  cursor:pointer;
+  box-shadow:0 4px 16px rgba(184,69,112,.16);
+  transition:transform .15s,border-color .15s;
+}
+.ai-tech-toggle:hover{transform:translateY(-2px);border-color:#B84570}
+.ai-tech-toggle .dot{
+  width:9px;height:9px;border-radius:50%;
+  background:#B84570;
+  box-shadow:0 0 0 3px rgba(184,69,112,.16);
+}
+body.ai-tech .ai-tech-toggle{background:#152238;border-color:#233653;color:#EAF2FF}
+body.ai-tech .ai-tech-toggle .dot{background:#3DD6C4;box-shadow:0 0 0 3px rgba(61,214,196,.14)}
+
+/* 科技感标题点缀（仅大屏内使用） */
+.ai-tech .glow-txt{
+  color:var(--primary-l);
+  letter-spacing:.5px;
+}

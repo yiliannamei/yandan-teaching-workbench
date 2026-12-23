@@ -1,0 +1,53 @@
+/* ============================================================
+   ai-compose.css · AI 发帖助手（樱雾花漾浅粉风格）
+   仅作用于 .ac-* 类，注入到发帖弹窗内，零污染业务样式。
+   ============================================================ */
+
+.ac-bar{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  margin:8px 0 4px;padding:9px 12px;border-radius:12px;
+  background:linear-gradient(90deg,#FFF4F8 0%,#FFF9FC 100%);
+  border:1px solid #F4DFE8;
+}
+.ac-label{
+  display:inline-flex;align-items:center;gap:5px;
+  font-size:12px;font-weight:700;color:#B84570;margin-right:2px;
+}
+.ac-label::before{content:"";width:7px;height:7px;border-radius:50%;background:#B84570}
+.ac-btn{
+  display:inline-flex;align-items:center;gap:5px;
+  padding:5px 11px;border-radius:999px;
+  background:#FFE4EE;border:1px solid #F7C3D6;color:#9E3560;
+  font-size:12px;font-weight:600;font-family:inherit;cursor:pointer;
+  transition:background .15s,border-color .15s,transform .15s;
+}
+.ac-btn:hover{background:#FBD3E2;border-color:#B84570;transform:translateY(-1px)}
+.ac-btn:active{transform:none}
+.ac-mode{font-size:11px;color:#A08C98;margin-left:auto}
+
+.ac-panel{
+  margin:6px 0 12px;padding:11px 14px;border-radius:12px;
+  background:#FFF9FC;border:1px solid #F4DFE8;
+  font-size:12.5px;line-height:1.65;color:#7A6272;
+}
+.ac-panel[hidden]{display:none}
+.ac-panel-t{font-weight:700;color:#9E3560;margin-bottom:6px;font-size:12px}
+.ac-list{list-style:none;margin:6px 0 0;padding:0;display:flex;flex-direction:column;gap:6px}
+.ac-item{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:7px 10px;border-radius:9px;background:#FFFFFF;border:1px solid #F4DFE8;
+}
+.ac-item b{color:#4A3340;font-weight:600;flex:1;min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ac-score{font-size:11px;color:#B84570;background:#FFE4EE;padding:2px 7px;border-radius:999px;white-space:nowrap}
+.ac-jump{
+  border:1px solid #F7C3D6;background:#FFE4EE;color:#9E3560;
+  font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;cursor:pointer;white-space:nowrap;
+}
+.ac-jump:hover{background:#FBD3E2;border-color:#B84570}
+.ac-tagpick{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.ac-tag{display:inline-flex;align-items:center;padding:4px 10px;border-radius:999px;
+  background:#FFE4EE;border:1px solid #F7C3D6;color:#9E3560;font-size:12px;font-weight:600;cursor:pointer}
+.ac-tag:hover{background:#FBD3E2;border-color:#B84570}
+.ac-warn{color:#9E3560}
+.ac-ok{color:#3F7566}

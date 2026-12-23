@@ -49,6 +49,8 @@
     moral:       { t: '德育与校园活动', board: 'edu' },
     attachments: { t: '附件管理',   board: 'tech' },
     ai:          { t: 'AI 助教小丹', board: 'edu' },
+    aidash:      { t: 'AI 能力大屏', board: 'edu' },
+    agreement:   { t: '服务与安全协议', board: 'edu' },
     notices:     { t: '通知中心',   board: 'edu'  },
     lessonai:    { t: 'AI 备课讲评', board: 'edu' },
     poetry:      { t: '古诗词 · 成语', board: 'edu' },
@@ -68,7 +70,8 @@
     search:      { t: '站内搜索',   board: 'edu'  },
     me:          { t: '我的主页',   board: 'edu'  },
     todos:       { t: '全部待办',   board: 'edu'  },
-    multimedia:  { t: '多媒体技术专区', board: 'tech' }
+    multimedia:  { t: '多媒体技术专区', board: 'tech' },
+    edustudio:   { t: '教学工坊',   board: 'edu'  }
   };
   var BOARD_NAME = { edu: '教育教学', media: '影音分享', tech: '电脑技术', study: '教育教学', wb: 'WorkBuddy' };
   var D = { active: '', _loading: false };

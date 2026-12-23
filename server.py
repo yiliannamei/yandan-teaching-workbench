@@ -774,6 +774,14 @@ def _migrate(c):
                   "AND (perm_group IS NULL OR perm_group='')")
         c.execute("UPDATE users SET perm_group='new_teacher' WHERE name='陈晓' "
                   "AND (perm_group IS NULL OR perm_group='')")
+        # v27.4：历史账号按角色补齐空岗位组，避免后台看到「未分组」、权限边界模糊
+        for _r, _g in (("admin", "forum_admin"), ("schooladmin", "school_admin"),
+                       ("leader", "grade_leader"), ("bureau", "bureau_view"),
+                       ("teacher", "subject_teacher"), ("tech", "subject_teacher"),
+                       ("family", "family_member"), ("student", "student"),
+                       ("guest", "guest")):
+            c.execute("UPDATE users SET perm_group=? WHERE role=? "
+                      "AND (perm_group IS NULL OR perm_group='')", (_g, _r))
     except Exception:
         pass
     # v3.0 版块体系升级：把新增版块并入已有配置，保留管理员自建版块不丢
@@ -1606,8 +1614,8 @@ def h_register(body, me):
         if c.execute("SELECT 1 FROM users WHERE name=?", (name,)).fetchone():
             return {"ok": False, "error": "这个名字已被注册"}, 409
         cur = c.execute(
-            "INSERT INTO users(name,pwd,role,subject,created_at,last_login) VALUES(?,?,?,?,?,?)",
-            (name, hash_pwd(pwd), role, subject, now_iso(), now_iso()),
+            "INSERT INTO users(name,pwd,role,subject,created_at,last_login,perm_group) VALUES(?,?,?,?,?,?,?)",
+            (name, hash_pwd(pwd), role, subject, now_iso(), now_iso(), ROLE_GROUP.get(role, "guest")),
         )
         token = new_session(c, cur.lastrowid)
         audit(c, name, role, "注册", "users", "角色 " + role)
@@ -1916,13 +1924,15 @@ def h_post_new(body, me):
         tags = ",".join(str(t)[:12] for t in tags)
     pid = uid("p")
     pend = 0 if _mod_exempt(me, "posts") else 1
+    # 锁外计算附件元信息：_attach_list 内部调用 attach_cfg() 会再抢不可重入的 _DB_LOCK
+    att_str = _attach_list(body)
     with _DB_LOCK, conn() as c:
         c.execute(
             "INSERT INTO posts(id,title,body,board,tags,author,uid,created_at,updated_at,attach,mod_status) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (pid, title, text, str(body.get("board") or "教学研讨")[:20],
              (tags or "")[:80], me["name"], me["id"], now_iso(), now_iso(),
-             _attach_list(body), "pending" if pend else "approved"),
+             att_str, "pending" if pend else "approved"),
         )
         audit(c, me["name"], me["role"], "发帖", "posts#" + pid, title)
         notify_mentions(c, "%s %s" % (title, text), me, "posts#" + pid)
@@ -2012,6 +2022,8 @@ def h_post_reply(pid, body, me):
                     "error": "访客 1 分钟最多回 10 条，请 %d 秒后再试（登录后不限）" % wait}, 429
         _GUEST_REPLY[ip] = hist + [nowt]
     rpend = 0 if (me and _mod_exempt(me, "comments")) else 1
+    # 锁外计算附件元信息：_attach_list 内部调用 attach_cfg() 会再抢不可重入的 _DB_LOCK
+    att_str = _attach_list(body)
     with _DB_LOCK, conn() as c:
         p = c.execute("SELECT locked,title FROM posts WHERE id=? AND deleted=0", (pid,)).fetchone()
         if not p:
@@ -2022,7 +2034,7 @@ def h_post_reply(pid, body, me):
         c.execute(
             "INSERT INTO replies(id,post_id,body,author,uid,created_at,attach,guest,mod_status) "
             "VALUES(?,?,?,?,?,?,?,?,?)",
-            (rid, pid, text[:4000], who, wuid, now_iso(), _attach_list(body), guest,
+            (rid, pid, text[:4000], who, wuid, now_iso(), att_str, guest,
              "pending" if rpend else "approved"),
         )
         c.execute("UPDATE posts SET updated_at=? WHERE id=?", (now_iso(), pid))
@@ -2046,7 +2058,7 @@ def h_post_reply(pid, body, me):
     realtime_notice("forum", act="reply", pid=pid, by=who)
     out = {"ok": True, "reply": {"id": rid, "body": text, "author": who,
                                  "guest": guest, "createdAt": now_iso(),
-                                 "attach": _attach_list(body), "status": "pending" if rpend else "approved"},
+                                 "attach": att_str, "status": "pending" if rpend else "approved"},
            "pending": bool(rpend)}
     if rpend:
         out["msg"] = "回帖已提交，等待审核通过后公开"
@@ -9088,31 +9100,45 @@ def _ai_cites(docs):
 
 
 def _ai_llm_call(base, key, model, question, docs):
-    """调用 OpenAI 兼容的 /chat/completions；仅在管理员开启且环境变量齐全时才会走到。"""
+    """调用 OpenAI 兼容的 /chat/completions；支持云端 DeepSeek 与本机 Ollama 开源模型。"""
     url = base.rstrip("/") + "/chat/completions"
+    is_local = (":11434" in url) or ("ollama" in url.lower()) or ("127.0.0.1" in url) or ("localhost" in url)
     ctx = "\n".join("[%d]《%s》%s" % (i + 1, d.get("title") or "", str(d.get("text") or "")[:500])
                     for i, d in enumerate(docs[:4]))
     sys_p = AI_PROMPT["role"] + "\n必须遵守：\n" + "\n".join("- " + x for x in AI_PROMPT["constraints"])
-    sys_p += "\n示例：\n" + "\n".join("问：%s\n答：%s" % (f["q"], f["a"]) for f in AI_PROMPT["fewShot"])
+    if not is_local:
+        sys_p += "\n示例：\n" + "\n".join("问：%s\n答：%s" % (f["q"], f["a"]) for f in AI_PROMPT["fewShot"])
     payload = {
-        "model": model, "temperature": AI_PROMPT["temperature"], "max_tokens": 600,
+        "model": model, "temperature": AI_PROMPT["temperature"],
+        "max_tokens": 280 if is_local else 600,
         "messages": [
             {"role": "system", "content": sys_p},
             {"role": "user", "content": "【校本资料】\n%s\n\n【问题】%s" % (ctx, question)},
         ],
     }
+    if is_local:
+        # 本机 CPU 推理：缩短上下文与输出上限、常驻内存，避免每题重新加载模型
+        payload["options"] = {"num_ctx": 1536, "num_predict": 280}
+        payload["keep_alive"] = "30m"
     req = urllib.request.Request(
         url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key}, method="POST")
-    with urllib.request.urlopen(req, timeout=18) as r:
+    with urllib.request.urlopen(req, timeout=120 if is_local else 30) as r:
         data = json.loads(r.read().decode("utf-8"))
     ans = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    # DeepSeek-R1 可能输出 <think> 思考链或孤立 </think> 标记，绝不展示给家长/学生
+    if "think>" in ans.lower():
+        if "</think>" in ans.lower():
+            after = ans.lower().split("</think>", 1)[1].strip()
+            before = re.sub(r"<think>.*", "", ans, flags=re.S | re.I).strip()
+            ans = after or before or ans
+        ans = re.sub(r"</?think>", "", ans, flags=re.I).strip()
     usage = data.get("usage") or {}
     return ans, usage
 
 
-def _ai_generate(question):
-    """生成一条回答（不落库）。返回 answer / cites / confidence / escalated / mode / ms 等。"""
+def _ai_generate(question, force_offline=False):
+    """生成一条回答（不落库）。force_offline=True 时只走本地规则，供示例数据/后台预热使用。"""
     t0 = time.time()
     q = str(question or "").strip()
     tokens = _ai_tokens(q)
@@ -9153,7 +9179,7 @@ def _ai_generate(question):
     cites = _ai_cites(chosen)
 
     # 仅当管理员显式开启且环境变量齐全时，才把校本资料片段发给外部模型
-    if cfg.get("externalReady"):
+    if cfg.get("externalReady") and not force_offline:
         try:
             ans, usage = _ai_llm_call(cfg["env"]["base"], cfg["env"]["key"], cfg["env"]["model"], q, chosen)
             if ans and len(ans) >= 12:
@@ -9281,7 +9307,7 @@ def _ai_demo_qas():
     out = []
     for i, (q, as_, who, days_ago, good, bad) in enumerate(specs, 1):
         try:
-            res = _ai_generate(q)
+            res = _ai_generate(q, force_offline=True)
         except Exception:
             continue
         at = (datetime.date.today() - datetime.timedelta(days=days_ago)).isoformat() + "T10:%02d:00" % (10 + i * 7)

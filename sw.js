@@ -6,10 +6,12 @@
      · 页面导航：网络优先，断网回落到缓存的 index.html
      · 静态资源（js/css/svg/png）：先给缓存，同时后台更新（stale-while-revalidate）
    ========================================================== */
-var CACHE = 'yandan-v26.1';
+var CACHE = 'yandan-v26.1-ai7';
 var CORE = [
   './', './index.html', './manifest.webmanifest', './icon.svg',
-  './app.css', './css/v15.css', './css/v23.css'
+  './app.css', './css/v15.css', './css/v23.css',
+  './css/ai-tech.css', './css/ai-dashboard.css', './css/ai-compose.css', './css/edu-studio.css',
+  './js/ai-dashboard.js', './js/ai-tech.js', './js/ai-compose.js', './js/edu-studio.js'
 ];
 
 self.addEventListener('install', function (e) {

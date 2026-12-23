@@ -83,7 +83,10 @@ def get_text(base, path):
 def start_server():
     tmp = tempfile.mkdtemp(prefix="v22test_")
     data = os.path.join(tmp, "data")
-    shutil.copytree(os.path.join(BASE_DIR, "data"), data)
+    # 隔离运行态密钥与本地大模型配置，避免测试误触发慢速本地/云端推理
+    shutil.copytree(os.path.join(BASE_DIR, "data"), data, ignore=shutil.ignore_patterns(
+        "ai_key.txt", "cloudflare_token.txt", "ngrok_token.txt", "admin_code.txt",
+        "workbench.db", "workbench.db-wal", "workbench.db-shm", "port.txt", "*.db*"))
     port = free_port()
     env = dict(os.environ)
     env.update({
@@ -149,7 +152,7 @@ def main():
           'html[data-theme="dark"]' in v22css and "@media (max-width:600px)" in v22css)
     # v22.0 公网访问加固
     netjs = read("js/net.js")
-    check("前端不再硬编码管理员口令", "YD-LCGZ-5DI2" not in netjs and "p.value = 'YD-" not in netjs)
+    check("前端不再硬编码管理员口令", "YD-LCGZ-" not in netjs and "p.value = 'YD-" not in netjs)
     check("公网访问文件齐全（脚本 / 说明 / 公网冒烟）",
           all(os.path.exists(os.path.join(BASE_DIR, x)) for x in
               ("公网访问.py", "公网访问.bat", "公网访问说明.html", "tests/test_public.py")))

@@ -1,0 +1,114 @@
+/* ============================================================
+   ai-dashboard.css · AI 能力大屏样式（樱雾花漾 · 浅粉主题）
+   ------------------------------------------------------------
+   贴合系统 v20 演示版配色：浅粉白画布 / 玫红主色 / 白卡片 / 浅粉胶囊。
+   固定浅粉配色，不受「AI 科技」深色主题影响，保证参赛演示风格统一。
+   仅作用于 .ad-* 类，零污染业务样式。
+   ============================================================ */
+
+/* 大屏局部调色板（樱雾花漾，取自 blush.css / v15.css 令牌） */
+.ad-wrap{
+  --ad-bg:#FFF7FA;
+  --ad-card:#FFFFFF;
+  --ad-card-2:#FFF9FC;
+  --ad-line:#F4DFE8;
+  --ad-line-2:#F7C3D6;
+  --ad-rose:#B84570;
+  --ad-rose-d:#9E3560;
+  --ad-rose-l:#F3A6C2;
+  --ad-rose-soft:#FFE4EE;
+  --ad-ink:#4A3340;
+  --ad-ink-2:#7A6272;
+  --ad-ink-3:#A08C98;
+  --ad-shadow:0 2px 10px rgba(184,69,112,.06),0 14px 30px -18px rgba(184,69,112,.30);
+  max-width:1120px;margin:0 auto;padding:8px 4px 32px;
+  font-family:var(--font-sans,inherit);
+  color:var(--ad-ink);
+}
+
+/* 标题区：白卡片 + 玫红顶边，呼应截图的玫红粗框 */
+.ad-head{
+  display:flex;align-items:flex-start;justify-content:space-between;gap:16px;
+  padding:20px 24px;margin-bottom:16px;border-radius:16px;
+  background:linear-gradient(180deg,#FFF4F8 0%,#FFFFFF 100%);
+  border:1px solid var(--ad-line);
+  border-top:3px solid var(--ad-rose);
+  box-shadow:var(--ad-shadow);
+}
+.ad-kicker{font-size:12px;letter-spacing:1.5px;color:var(--ad-rose);font-weight:700 !important}
+.ad-title{font-size:22px;font-weight:700;margin:6px 0 4px;color:var(--ad-ink) !important}
+.ad-sub{font-size:13px;color:var(--ad-ink-2) !important}
+.ad-live{
+  display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--ad-rose-d) !important;
+  padding:6px 12px;border-radius:999px;background:var(--ad-rose-soft);
+  border:1px solid var(--ad-line-2);white-space:nowrap;font-weight:600;
+}
+.ad-live-d{width:8px;height:8px;border-radius:50%;background:var(--ad-rose);animation:adPulse 1.6s infinite}
+@keyframes adPulse{0%,100%{opacity:1}50%{opacity:.35}}
+
+/* 四个圆环卡：白底 + 浅粉边 + 柔和阴影 */
+.ad-rings{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px;
+}
+.ad-ring-card{
+  background:var(--ad-card);border:1px solid var(--ad-line);
+  border-radius:16px;padding:18px 16px;text-align:center;box-shadow:var(--ad-shadow);
+}
+.ad-ring-card h3{font-size:13px;font-weight:600;color:var(--ad-ink-2) !important;margin:0 0 12px}
+.ad-ring{position:relative;width:84px;height:84px;margin:0 auto}
+.ad-ring-n{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:var(--ad-rose) !important}
+.ad-ring-l{margin-top:8px;font-size:12px;color:var(--ad-ink-3) !important}
+
+/* 统计卡：白底 + 浅粉边 + 玫红数字 */
+.ad-stats{
+  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-bottom:16px;
+}
+.ad-stat{
+  background:var(--ad-card);border:1px solid var(--ad-line);
+  border-radius:16px;padding:16px;box-shadow:var(--ad-shadow);
+}
+.ad-stat-l{font-size:12px;color:var(--ad-ink-2) !important;margin-bottom:6px}
+.ad-stat-v{font-size:26px;font-weight:700;color:var(--ad-rose) !important;line-height:1.2}
+.ad-stat-s{font-size:12px;color:var(--ad-ink-3) !important;margin-top:4px}
+
+/* 能力标签两栏：白底 + 浅粉边；胶囊为浅粉底玫红字 */
+.ad-cols{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:16px}
+.ad-col{
+  background:var(--ad-card);border:1px solid var(--ad-line);
+  border-radius:16px;padding:18px;box-shadow:var(--ad-shadow);
+}
+.ad-col h3{font-size:14px;font-weight:700;color:var(--ad-ink) !important;margin:0 0 14px;
+  padding-left:10px;border-left:3px solid var(--ad-rose)}
+.ad-tags{display:flex;flex-wrap:wrap;gap:9px}
+.ad-tag{
+  display:inline-flex;align-items:center;gap:6px;font-size:12px;
+  padding:7px 13px;border-radius:999px;
+  background:#FFF9FC;border:1px solid var(--ad-line);color:var(--ad-ink-2) !important;
+  font-weight:500;
+}
+.ad-tag::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--ad-rose-l)}
+/* 启用态：浅粉底 + 玫红字 + 玫红细框，贴合截图「班级空间」胶囊 */
+.ad-tag.on{background:var(--ad-rose-soft);color:var(--ad-rose-d) !important;border-color:var(--ad-line-2)}
+.ad-tag.on::before{background:var(--ad-rose)}
+
+/* 承诺说明：浅粉底 + 玫红左边框 */
+.ad-note{
+  display:flex;align-items:flex-start;gap:10px;font-size:12.5px;line-height:1.7;
+  color:var(--ad-ink-2) !important;background:var(--ad-card-2);
+  border:1px solid var(--ad-line);border-left:3px solid var(--ad-rose);
+  border-radius:16px;padding:14px 18px;
+}
+.ad-note-dot{width:8px;height:8px;border-radius:50%;background:var(--ad-rose);margin-top:7px;flex:0 0 auto}
+.ad-loading{padding:48px;text-align:center;color:var(--ad-ink-3) !important}
+
+@media (max-width:900px){
+  .ad-rings,.ad-stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ad-cols{grid-template-columns:1fr}
+}
+@media (max-width:560px){
+  .ad-rings,.ad-stats{grid-template-columns:1fr}
+  .ad-head{flex-direction:column}
+}
+@media (prefers-reduced-motion:reduce){
+  .ad-live-d{animation:none}
+}
