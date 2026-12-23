@@ -250,19 +250,34 @@
       + ocrHtml + '</figure>';
   }
 
+  /* 附件播放 / 下载地址：播放器必须带 inline=1 + 令牌，服务端才返回
+     audio/* 或 video/* 与 inline 处置；下载 / 不支持回退只带令牌，不触发内联播放。
+     不直接复用 net.js 的 pvUrl：pvUrl 对 t 与 inline 分别基于原始 url 判断分隔符，
+     同时追加时会拼出 "?t=xxx?inline=1"，导致 inline=1 被吞进 t 参数而不生效。
+     这里按累计参数正确用 "&" 连接，语义与 pvUrl 一致且兼容其后续修复。 */
+  function pvSafe(url, inline){
+    var u = String(url || '');
+    var q = [];
+    if (window.Net && Net.token) q.push('t=' + encodeURIComponent(Net.token));
+    if (inline) q.push('inline=1');
+    return q.length ? u + (u.indexOf('?') > -1 ? '&' : '?') + q.join('&') : u;
+  }
+
   function audioBlock(a){
+    var play = esc(pvSafe(a.url, true)), dl = esc(pvSafe(a.url, false));
     return '<div class="fa-media fa-audio">'
       + '<div class="fa-media-h">' + ico('volume') + '<b>' + esc(a.name) + '</b><span>' + fmtSize(a.size) + '</span>'
-      + '<a class="fa-dl" href="' + esc(a.url) + '" download="' + esc(a.name) + '">' + ico('upload') + '下载</a></div>'
-      + '<audio controls preload="metadata" src="' + esc(a.url) + '">你的浏览器不支持音频播放，<a href="' + esc(a.url) + '" target="_blank">点此下载</a></audio>'
+      + '<a class="fa-dl" href="' + dl + '" download="' + esc(a.name) + '">' + ico('upload') + '下载</a></div>'
+      + '<audio controls preload="metadata" src="' + play + '">你的浏览器不支持音频播放，<a href="' + dl + '" target="_blank">点此下载</a></audio>'
       + '</div>';
   }
 
   function videoBlock(a){
+    var play = esc(pvSafe(a.url, true)), dl = esc(pvSafe(a.url, false));
     return '<div class="fa-media fa-video">'
       + '<div class="fa-media-h">' + ico('video') + '<b>' + esc(a.name) + '</b><span>' + fmtSize(a.size) + '</span>'
-      + '<a class="fa-dl" href="' + esc(a.url) + '" download="' + esc(a.name) + '">' + ico('upload') + '下载</a></div>'
-      + '<video controls preload="metadata" playsinline src="' + esc(a.url) + '">你的浏览器不支持视频播放，<a href="' + esc(a.url) + '" target="_blank">点此下载</a></video>'
+      + '<a class="fa-dl" href="' + dl + '" download="' + esc(a.name) + '">' + ico('upload') + '下载</a></div>'
+      + '<video controls preload="metadata" playsinline src="' + play + '">你的浏览器不支持视频播放，<a href="' + dl + '" target="_blank">点此下载</a></video>'
       + '</div>';
   }
 

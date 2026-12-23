@@ -658,9 +658,12 @@ function pvKind(name){
 }
 /* 附件地址带上令牌：下载走的是「下载资源」权限，没登录的访客在权限收紧后会 403 */
 function pvUrl(url, inline){
-  const t = Net.token ? (url.indexOf('?') > -1 ? '&' : '?') + 't=' + encodeURIComponent(Net.token) : '';
-  const i = inline ? (url.indexOf('?') > -1 ? '&' : '?') + 'inline=1' : '';
-  return url + t + i;
+  let u = String(url || '');
+  /* 追加参数必须基于已拼接的 u 判断分隔符，否则 t 与 inline 同时追加时
+     会拼出 "?t=xxx?inline=1"，inline=1 被吞进 t 的参数值而不生效。 */
+  if (Net.token) u += (u.indexOf('?') > -1 ? '&' : '?') + 't=' + encodeURIComponent(Net.token);
+  if (inline) u += (u.indexOf('?') > -1 ? '&' : '?') + 'inline=1';
+  return u;
 }
 
 /* v26.1 附件缩略图：图片 / 视频封面走 /api/thumb，失败 onerror 回退原图。 */
