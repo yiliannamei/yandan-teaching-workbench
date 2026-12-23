@@ -141,11 +141,13 @@
 
     var root = document.getElementById('ai-dash-root');
     if (root) root.innerHTML = html;
+    return html;
   }
 
   function load() {
+    if (S.loading) return S.loading;
     S.loaded = false;
-    return Promise.all([
+    S.loading = Promise.all([
       api('ai/eval').catch(function () { return null; }),
       api('ai/capabilities').catch(function () { return null; }),
       api('ai/provider').catch(function () { return null; }),
@@ -156,16 +158,21 @@
       S.provider = (rs[2] && rs[2].provider) || {};
       S.ping = rs[3] || {};
       S.loaded = true;
+      S.loading = null;
       render();
+      /* 若同一次路由切换的后续补包覆盖了 #ai-dash-root，下一帧再补一次 */
+      setTimeout(render, 0);
     });
+    return S.loading;
   }
 
   function view() {
+    var body = S.loaded ? render() : '<div class="ad-loading">正在载入实时能力数据…</div>';
     if (!S.loaded) load();
     return ''
       + '<div class="page-head"><div class="page-title">AI 能力大屏</div>'
       + '<div class="page-sub">平台智能水平的实时证据 · 参赛演示专用</div></div>'
-      + '<div id="ai-dash-root"><div class="ad-loading">正在载入实时能力数据…</div></div>';
+      + '<div id="ai-dash-root">' + body + '</div>';
   }
 
   // 挂载到路由

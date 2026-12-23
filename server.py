@@ -15309,11 +15309,12 @@ def h_ai_eval(me):
     """GET /api/ai/eval：基于现有规则引擎离线跑评测集；同一进程 30 分钟缓存。"""
     if not me:
         return {"ok": False, "error": "请先登录"}, 403
-    if not _rate_ok(me["name"], "ai_eval", 3):
-        return {"ok": False, "error": "评测较耗时，请稍后再试（每分钟最多 3 次）"}, 429
     nowt = time.time()
+    # 命中 30 分钟缓存时不消耗限流配额，避免多页并发刷新误触发 429
     if _V27_EVAL_CACHE["result"] and nowt - _V27_EVAL_CACHE["at"] < 1800:
         return dict(_V27_EVAL_CACHE["result"], cached=True), 200
+    if not _rate_ok(me["name"], "ai_eval", 3):
+        return {"ok": False, "error": "评测较耗时，请稍后再试（每分钟最多 3 次）"}, 429
     cases, rows = _v27_eval_cases(), []
     for c in cases:
         r = _ai_generate(c["q"])

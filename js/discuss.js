@@ -447,7 +447,9 @@
         if(out.indexOf('class="hub-tabs"') > -1){
           out = out.replace('<div class="hub-tabs"', parts.bar + '<div class="hub-tabs"');
         }else{
-          out = parts.bar + out;
+          /* 业务正文优先：讨论区操作条放在正文之后、话题列表之前，
+             避免「0 个话题 / 游客只读」盖住今日校园、访客导览、AI 备课讲评等页面首屏数据。 */
+          out = out + parts.bar;
         }
         return out + parts.box;
       };

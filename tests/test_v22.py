@@ -84,7 +84,11 @@ def start_server():
     tmp = tempfile.mkdtemp(prefix="v22test_")
     data = os.path.join(tmp, "data")
     # 隔离运行态密钥与本地大模型配置，避免测试误触发慢速本地/云端推理
-    shutil.copytree(os.path.join(BASE_DIR, "data"), data, ignore=shutil.ignore_patterns(
+    src_data = os.path.join(BASE_DIR, "data")
+    if not os.path.isdir(src_data):
+        # 公开源码仓库不含运行态 data/（.gitignore 忽略），CI 下直接建空目录
+        os.makedirs(src_data, exist_ok=True)
+    shutil.copytree(src_data, data, ignore=shutil.ignore_patterns(
         "ai_key.txt", "cloudflare_token.txt", "ngrok_token.txt", "admin_code.txt",
         "workbench.db", "workbench.db-wal", "workbench.db-shm", "port.txt", "*.db*"))
     port = free_port()
