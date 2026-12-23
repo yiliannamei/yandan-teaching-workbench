@@ -6,7 +6,7 @@
      · 页面导航：网络优先，断网回落到缓存的 index.html
      · 静态资源（js/css/svg/png）：先给缓存，同时后台更新（stale-while-revalidate）
    ========================================================== */
-var CACHE = 'yandan-v26.1-ai7';
+var CACHE = 'yandan-v26.1-ai8';
 var CORE = [
   './', './index.html', './manifest.webmanifest', './icon.svg',
   './app.css', './css/v15.css', './css/v23.css',

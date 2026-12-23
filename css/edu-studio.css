@@ -1,5 +1,5 @@
 /* =============================================================
-   教学工坊 · 樱雾工坊 / 纸上 pedagogue   (v27.8)
+   教学工坊 · 樱雾工坊 / 纸上 pedagogue   (v28.0)
    美学方向：把教学工具做成教师案头可翻阅、可落笔的活页手册。
    纸底 #FFF7FA 承载墨色数据，玫红 #B84570 只用于「可动手」的关键动作。
    色板已通过 aesthete-agent 机械验证：score 16/20、WCAG AA 全过、slop CLEAN。
@@ -23,6 +23,8 @@
   --es-d4:#C6CC63; --es-d5:#74D1FF; --es-d6:#FFA4CC;
   --es-radius:6px;
   --es-ease:cubic-bezier(.2,.7,.3,1);
+  --es-demo:#087971;
+  --es-demo-deep:#04635C;
 }
 .es-wrap{
   background:var(--es-paper);
@@ -70,7 +72,7 @@
 .es-nav button{
   display:grid;grid-template-columns:28px minmax(0,1fr);gap:8px;align-items:center;
   width:100%;min-height:44px;padding:8px 20px;border:0;border-left:3px solid transparent;
-  background:transparent;text-align:left;cursor:pointer;font-size:14px;
+  background:transparent;text-align:left;cursor:pointer;font-size:13px;color:var(--es-muted);
   transition:background 0.16s var(--es-ease),border-color 0.16s var(--es-ease),color 0.16s var(--es-ease);
 }
 .es-nav button:hover{background:var(--es-tint)}
@@ -110,6 +112,8 @@
 .es-btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
 .es-btn-p{background:var(--es-primary);border-color:var(--es-primary);color:#fff}
 .es-btn-p:hover{background:var(--es-primary-deep);border-color:var(--es-primary-deep);color:#fff}
+.es-btn-demo{background:var(--es-demo);border-color:var(--es-demo);color:#fff}
+.es-btn-demo:hover{background:var(--es-demo-deep);border-color:var(--es-demo-deep);color:#fff}
 .es-btn-sm{min-height:36px;padding:5px 12px;font-size:13px}
 
 /* 表单：纸面标签 + 细线输入 */
@@ -126,16 +130,28 @@
 .es-input:hover,.es-select:hover,.es-textarea:hover{border-color:var(--es-primary)}
 .es-textarea{min-height:96px;resize:vertical;line-height:1.6}
 
-/* 结果区：纸面 + 细线，不用卡片三件套 */
+/* 结果区：独立纸页 + 左侧墨绿书脊，让「实际内容」比目录更醒目 */
 .es-out{
-  border-top:1px solid var(--es-line);padding-top:20px;
+  border:1px solid var(--es-line);border-left:3px solid var(--es-demo);
+  background:var(--es-surface);padding:20px 22px 22px;margin-top:16px;
+  border-radius:var(--es-radius);
 }
 .es-out-h{
-  display:flex;justify-content:space-between;align-items:baseline;gap:12px;
-  margin:0 0 14px;
+  display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;
+  margin:0 0 16px;padding-bottom:10px;border-bottom:1px solid var(--es-line-soft);
 }
-.es-out-h h3{font-size:16px;margin:0;font-weight:700}
+.es-out-h h3{font-size:18px;line-height:1.35;margin:0;font-weight:700;color:var(--es-ink)}
 .es-out-h span{font-size:12px;color:var(--es-muted)}
+.es-out .es-feedback{margin-top:14px}
+.es-course-outline{
+  border-left:3px solid var(--es-line);background:#FCF8FA;padding:10px 14px;
+  font-size:13px;line-height:1.75;margin-bottom:14px;color:var(--es-ink);
+}
+.es-course-outline span{color:var(--es-muted)}
+.es-asset-pack{margin-top:22px}
+.es-asset-pack h4{font-size:15px;margin:0 0 12px;font-weight:700}
+.es-matrix th,.es-matrix td{font-size:13px}
+.es-gallery-wrap{margin-top:32px}
 .es-empty{
   border:1px dashed var(--es-line);border-radius:var(--es-radius);
   padding:28px;text-align:center;color:var(--es-muted);font-size:14px;
@@ -218,10 +234,15 @@
   padding:10px 14px;font-size:13px;color:var(--es-ink);margin:0 0 18px;
 }
 .es-gallery{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-.es-item{border:1px solid var(--es-line);border-radius:var(--es-radius);padding:14px;background:var(--es-surface)}
-.es-item h4{font-size:15px;margin:0 0 4px}
+.es-item{border:1px solid var(--es-line);border-radius:var(--es-radius);padding:16px;background:#FFFDFE}
+.es-item h4{font-size:15px;line-height:1.4;margin:0 0 6px;color:var(--es-ink)}
 .es-item p{font-size:13px;color:var(--es-muted);margin:0 0 10px}
-.es-item-foot{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.es-item .es-preview{
+  color:#443D49;line-height:1.65;margin:10px 0 12px;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;
+}
+.es-item-foot{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.es-item-foot .es-time{font-size:12px;color:var(--es-muted);font-variant-numeric:tabular-nums}
 .es-tag{
   display:inline-block;font-size:12px;padding:2px 8px;border:1px solid var(--es-line);
   border-radius:3px;color:var(--es-primary-deep);background:var(--es-tint);

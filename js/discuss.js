@@ -129,29 +129,79 @@
 
   /* 加载时序很关键：Net.probe() 完成前 Net.mode 还是 'local'，
      此时调用 Social.load() 会误走 localStorage 分支，只加载 4 个
-     种子帖，反而把服务器上的 29 个话题「藏」起来。
-     因此统一等 Net.afterBoot() 探测结束后再加载社区数据。 */
+     种子帖，反而把服务器上的话题「藏」起来。
+     因此统一等 Net.afterBoot() 探测结束后再加载社区数据。
+     v28.1：Social.load() 内部吞掉 /api/kv 失败并落到本地种子，
+     故在这里包裹 _parse 确认服务器数据确已到手，并做有限重试
+     （最多 3 次、间隔 650ms），避免首屏偶发「还没有话题」空态。 */
+  D._serverLoaded = false;
+  D._loadTries = 0;
+  D._retryTimer = null;
+  var origParse = window.Social && Social._parse;
+  if(typeof origParse === 'function' && !window.Social.__dzParseWrapped){
+    window.Social.__dzParseWrapped = true;
+    window.Social._parse = function(){
+      var r = origParse.apply(this, arguments);
+      /* /api/kv 成功解析即确认服务器数据，不等 Social.load() 后续 membersLoad，
+         让登录态首屏与游客态同样快（避免首屏 2.5s 内仍停在加载态） */
+      if(isServer()){
+        D._serverLoaded = true;
+        if(D._retryTimer){ clearTimeout(D._retryTimer); D._retryTimer = null; }
+        setTimeout(function(){ if(window.App) try{ App.render(); }catch(e){} }, 0);
+      }
+      return r;
+    };
+  }
+  function scheduleRetry(){
+    if(D._retryTimer) return;
+    D._retryTimer = setTimeout(function(){
+      D._retryTimer = null;
+      D._loading = false;
+      kickLoad();
+    }, 650);
+  }
   function kickLoad(){
     var S = window.Social;
     if(!S || !S.load || D._loading) return;
-    /* 首页 views-home.js 会在 Net.probe() 之前先调一次 Social.load()，
-       那时 Net.mode 还是 local，只从 localStorage 读出 4 条本地种子并置
-       loaded=true / _seeded=true。probe 结束后必须强制重载服务器数据，
-       否则游客永远看不到服务器上的话题（登录后 net.js 会重置，游客不会）。*/
-    var needReload = window.Net && Net.mode === 'server' && S._seeded && !D._reloaded;
-    if(S.loaded && !needReload) return;
-    if(needReload){
-      D._reloaded = true;    // 只强制重载一次，避免兜底定时器反复触发
-      S.loaded = false;      // 强制从 /api/kv 重新拉服务器数据
-      S._loading = null;
+    if(!isServer()){
+      /* 离线 / 本机模式：本地种子即最终数据，确认后不再重拉 */
+      if(S.loaded){ D._serverLoaded = true; return; }
+      D._loading = true;
+      S.load().then(function(){
+        D._loading = false; D._serverLoaded = true;
+        if(window.App) try{ App.render(); }catch(e){}
+      }, function(){ D._loading = false; });
+      return;
     }
+    /* 外部（如 net.js 登录）将 Social.loaded 置回 false：作废上一轮确认，允许重新拉取 */
+    if(!S.loaded){ D._serverLoaded = false; D._loadTries = 0; }
+    if(D._serverLoaded || D._loadTries >= 3) return;
+    D._loadTries++;
+    /* 本地种子态（S._seeded && !D._serverLoaded）或首次加载失败：重置后强制重拉 */
+    S.loaded = false;
+    S._loading = null;
     D._loading = true;
-    S.load().then(function(){
+    S.load(true).then(function(){
       D._loading = false;
+      if(!D._serverLoaded) scheduleRetry();   // 失败被 Social.load 吞掉时补一次重拉
       if(window.App) try{ App.render(); }catch(e){}
-    }, function(){ D._loading = false; });
+    }, function(){
+      D._loading = false;
+      scheduleRetry();
+    });
   }
-  function ensureLoad(){ if(D._bootReady) kickLoad(); }
+  function ensureLoad(){ if(D._bootReady || isServer()) kickLoad(); }
+  /* 公网首屏抢跑：Net.probe() 一确认 server 模式就并行拉社区数据，
+     不等 afterBoot 里 loadPerms / fetchMe 的串行栈，避免 2.5s 内仍停在加载态。 */
+  var earlyPoll = setInterval(function(){
+    if(isServer() && !D._serverLoaded){
+      kickLoad();
+      if(D._serverLoaded || D._loadTries >= 3) clearInterval(earlyPoll);
+    }else if(D._bootReady){
+      clearInterval(earlyPoll);
+    }
+  }, 120);
+  setTimeout(function(){ clearInterval(earlyPoll); }, 4000);
   if(window.Net && typeof Net.afterBoot === 'function'){
     var origBoot = Net.afterBoot.bind(Net);
     Net.afterBoot = function(){
@@ -221,8 +271,9 @@
     var cfg = ZONES[zone];
     if(!cfg) return '';
     var S = window.Social;
+    var pending = isServer() && !D._serverLoaded;   // 服务器数据尚未确认，不渲染假空态
     var list, foot;
-    if(!S || !S.loaded){
+    if(!S || !S.loaded || (pending && !postsOf(zone).length)){
       ensureLoad();
       list = '<div class="dz-empty">正在加载讨论内容…</div>';
       foot = '';
@@ -483,4 +534,68 @@
 
   /* app.js 的 boot 已同步跑过一次，这里补渲染，让讨论区立刻出现 */
   setTimeout(function(){ if(window.App) try{ App.render(); }catch(e){} }, 0);
+
+  /* ---------- v28 公共发帖 API ----------
+     供 AI 工作台、古诗词·成语等页面把「生成结果 / 实战成果」一键发到本页讨论区。
+     帖子结构与 community.js / dz-submit 完全一致，带 zone 与合法 board，
+     因此会同时出现在当前页 .dz-box 与 nhj 主论坛。 */
+  function publishToZone(zone, title, body, opts){
+    opts = opts || {};
+    return new Promise(function(resolve){
+      var cfg = ZONES[zone];
+      if(!cfg){ resolve({ ok:false, error:'未知讨论区：' + zone }); return; }
+      if(!loggedIn()){
+        toast('登录后可发帖，登录完成请再点一次');
+        if(window.Actions && Actions['net-login']) Actions['net-login']();
+        resolve({ ok:false, needLogin:true });
+        return;
+      }
+      if(isServer() && Net.can && !Net.can('post')){
+        toast('当前账号暂时没有发帖权限，请联系管理员');
+        resolve({ ok:false, error:'no_permission' });
+        return;
+      }
+      var tt = String(title || '').trim();
+      var bb = String(body || '').trim();
+      if(tt.length < 4 || bb.length < 4){
+        resolve({ ok:false, error:'标题或正文过短' });
+        return;
+      }
+      if(!window.Social || !Social.putPost){
+        resolve({ ok:false, error:'社区数据尚未就绪' });
+        return;
+      }
+      var now = nowIso();
+      var pid = 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
+      var atts = Array.isArray(opts.attach) ? opts.attach.slice() : [];
+      var p = {
+        id: pid, board: cfg.board, zone: zone, title: tt, body: bb,
+        tags: Array.isArray(opts.tags) ? opts.tags.slice() : [],
+        author: meName(), at: now, updatedAt: now, likes: [], reacts: {}, views: 0,
+        attach: atts[0] || null, attaches: atts, pollId: ''
+      };
+      Social.putPost(p).then(function(){
+        toast('已发到「' + cfg.t + '」讨论区，欢迎回帖交流');
+        if(D.refresh) D.refresh(zone);
+        resolve({ ok:true, id: pid, post: p });
+      }, function(e){
+        toast((e && e.message) || '发布失败，请稍后再试');
+        resolve({ ok:false, error:(e && e.message) || 'publish_failed' });
+      });
+    });
+  }
+  D.publishToZone = publishToZone;
+  D.zones = ZONES;
+  D.refresh = function(zone){
+    if(zone && ZONES[zone]) D.active = zone;
+    if(window.App) try{ App.render(); }catch(e){}
+  };
+  /* 若后续脚本已替换 window.Discuss，采用合并方式，不覆盖其他成员 */
+  if(window.Discuss && window.Discuss !== D){
+    window.Discuss.publishToZone = publishToZone;
+    window.Discuss.zones = ZONES;
+    window.Discuss.refresh = D.refresh;
+  }else{
+    window.Discuss = D;
+  }
 })();

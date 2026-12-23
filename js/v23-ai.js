@@ -244,7 +244,10 @@
       try {
         if (window.PT && PT.recommend) {
           var rec = PT.recommend('孩子' + p1 + ' 进步 成长 ' + nm, '评语');
-          if (rec && rec.poems && rec.poems.length) poem = rec.poems[0].line || '';
+          /* v28：PT.recommend 返回的是诗库下标（数字），修正原先误读 .line 导致配诗恒为空 */
+          var pi = rec && rec.poems && rec.poems[0];
+          var po = (typeof pi === 'number' && PT.POEMS) ? PT.POEMS[pi] : (pi && pi.line ? pi : null);
+          if (po) poem = po.q || po.line || '';
         }
       } catch (e) {}
       return h4('五育评语 · ' + esc2(nm) + '（' + esc2(v.stage) + ' · ' + esc2(v.style) + '）')
@@ -729,6 +732,7 @@
       + '<div class="aw-out-body">' + AW.out.html + '</div>'
       + '<div class="aw-actions" style="margin-top:12px">'
       + '<button class="btn primary sm" data-act="aw-copy">复制全文</button>'
+      + '<button class="btn sm" data-act="aw-post">发到本页讨论区</button>'
       + '<button class="btn sm" data-act="aw-print">打印 / 存 PDF</button>'
       + '<button class="btn ghost sm" data-act="aw-rerun">换一版</button>'
       + '</div></div>' : '';
@@ -806,6 +810,45 @@
     toast('已换一版');
   };
   Actions['aw-reset'] = function () { AW.vals = {}; AW.out = null; App.render(); };
+  /* v28：把生成结果 HTML 还原成人类可读纯文本（去标签、去实体、列表换行），禁止把 JSON/HTML 塞进帖子 */
+  function outToPlain(html) {
+    var s = String(html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(h4|p|li|div|tr)>/gi, '\n')
+      .replace(/<li[^>]*>/gi, '• ')
+      .replace(/<[^>]+>/g, '');
+    var ta = document.createElement('textarea');
+    ta.innerHTML = s;
+    s = ta.value;
+    return s.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function outTitle() {
+    var v = AW.vals || {};
+    var keys = ['topic', 'name', 'theme', 'goal', 'raw', 'what', 'task', 'use', 'scene', 'issue', 'subject', 'grade'];
+    var s = '';
+    for (var i = 0; i < keys.length; i++) {
+      if (v[keys[i]] !== undefined && String(v[keys[i]]).trim()) { s = String(v[keys[i]]).trim(); break; }
+    }
+    if (!s) {
+      for (var k in v) if (v[k] !== undefined && String(v[k]).trim()) { s = String(v[k]).trim(); break; }
+    }
+    if (!s) {
+      var m = /<h4[^>]*>([\s\S]*?)<\/h4>/.exec(AW.out ? AW.out.html : '');
+      s = m ? outToPlain(m[1]) : '生成结果';
+    }
+    return s.replace(/\s+/g, ' ').slice(0, 42);
+  }
+  Actions['aw-post'] = function () {
+    if (!AW.out) { toast('还没有生成结果，请先点「生成结果」'); return; }
+    if (!window.Discuss || !Discuss.publishToZone) { toast('讨论区发帖接口尚未就绪，请稍后再试'); return; }
+    var plain = outToPlain(AW.out.html);
+    if (!plain) { toast('生成结果为空，暂不能发布'); return; }
+    var title = '【AI 工作台】' + AW.out.name + ' · ' + outTitle();
+    var body = plain + '\n\n—— 由 AI 工作台本地规则引擎生成，欢迎回帖补充教学应用场景。';
+    Discuss.publishToZone('aiwork', title, body, { tags: ['AI 工作台', AW.out.name] }).then(function (r) {
+      if (r && r.ok) toast('已发到「AI 工作台」讨论区，可到页面下方回帖');
+    });
+  };
   Actions['aw-copy'] = function () {
     if (!AW.out) return toast('还没有结果');
     var box = document.querySelector('.aw-out-body');
