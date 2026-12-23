@@ -109,7 +109,8 @@
     notes: {},       /* v27：课次时间点批注 id -> [{nid,t,text,by,at}] */
     stats: {},       /* v27：播放统计 id -> {views,plays,completions,avg_pos} */
     resumed: {},     /* v27：本次会话已执行过续播的条目 */
-    floatVideo: null /* v27：关弹窗后悬浮继续播放的 video 元素 */
+    floatVideo: null,/* v27：关弹窗后悬浮继续播放的 video 元素 */
+    pending: { count: 0, admin: false, ready: false, at: 0, who: '' } /* 待审核音视频提示条 */
   };
   window.MH = MH;
 
@@ -206,6 +207,8 @@
     }
     var usedSeed = false;
     if(!MH.items.length){ MH.items = seed(); usedSeed = true; }
+    /* 同名 _1 副本去重：只针对 /share_files/ 本机文件，外链与种子条目不受影响 */
+    if(window.Media27 && Media27.mergeItems) MH.items = Media27.mergeItems(MH.items, []);
     MH.items.sort(function(a,b){ return (b.at || '').localeCompare(a.at || ''); });
     /* 首次示例库：补一点表情回应，让页面一打开就有「人味儿」 */
     if(usedSeed && !Object.keys(MH.reactions).length){
@@ -214,15 +217,14 @@
     }
     MH.loaded = true;
     if(usedSeed) persist();
-    /* v27：合并 /api/media/assets 课次影音（失败静默降级，不覆盖本地数据） */
+    /* v27：合并 /api/media/assets 课次影音（失败静默降级，不覆盖本地数据）
+       按 id + 文件名去重，确保审核通过后 KV 与影音资产两来源不重复、不遗漏 */
     if(window.Media27 && Media27.loadAssets){
       Media27.loadAssets().then(function(list){
         if(!list || !list.length) return;
-        var have = {};
-        MH.items.forEach(function(x){ have[x.id] = 1; if(x.media_id) have['a_' + x.media_id] = 1; });
-        var added = 0;
-        list.forEach(function(x){ if(!have[x.id]){ MH.items.push(x); added++; } });
-        if(added){
+        var merged = (window.Media27.mergeItems ? Media27.mergeItems(MH.items, list) : MH.items.concat(list));
+        if(merged.length !== MH.items.length){
+          MH.items = merged;
           MH.items.sort(function(a,b){ return (b.at || b.created_at || '').localeCompare(a.at || a.created_at || ''); });
           if(window.App && App.route === 'mediahub') try{ App.render(); }catch(e){}
         }
@@ -773,6 +775,36 @@
     Array.prototype.forEach.call(els, function(e){ var b = e.querySelector('b'); if(b) b.textContent = n; });
   }
 
+  /* ---------- 待审核音视频提示条 ---------- */
+  var PENDING_BUSY = false;
+  function pendingWho(){ return (window.Net && Net.me) ? String(Net.me.id || Net.me.name) : 'guest'; }
+  function loadPending(){
+    if(!isServer() || PENDING_BUSY || !window.Media27 || !Media27.pendingMedia) return Promise.resolve();
+    PENDING_BUSY = true;
+    var who = pendingWho();
+    return Media27.pendingMedia().then(function(p){
+      MH.pending = { count: p.count || 0, admin: !!p.admin, ready: true, at: Date.now(), who: who };
+      PENDING_BUSY = false;
+      if(window.App && App.route === 'mediahub') try{ App.render(); }catch(e){}
+    }).catch(function(){ PENDING_BUSY = false; });
+  }
+  function pendingBannerHtml(){
+    var p = MH.pending || {};
+    if(!p.ready || !p.count) return '';
+    var isAdm = !!(p.admin || (window.Net && Net.isAdmin && Net.isAdmin())
+      || (window.Net && Net.me && /^(admin|schooladmin)$/.test(Net.me.role || '')));
+    return '<div class="mh-pending-tip" role="status" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;'
+      + 'margin:0 0 14px;padding:10px 16px;border:1px solid #E8D9B0;border-radius:12px;background:#FFF8E6;color:#6A5420;font-size:13px">'
+      + (window.icon ? window.icon('shield') : '')
+      + '<span><b>待审核 ' + p.count + ' 首</b> · '
+      + (isAdm
+          ? '教师上传的音视频需审核通过后才会同步到影音资产与音乐列表。'
+          : '你的音视频已提交审核，等待管理员审核；通过后将在音乐中心与影音资产同步展示。')
+      + '</span>'
+      + (isAdm ? '<button type="button" class="btn sm primary" data-act="mh-goto-audit" style="margin-left:auto">前往审核队列</button>' : '')
+      + '</div>';
+  }
+
   /* ---------- 主页面 ---------- */
   Views.mediahub = function(){
     var arr = filtered();
@@ -795,6 +827,7 @@
     +     (canPost() ? '<button class="btn sm primary" data-act="mh-new">' + (window.icon ? window.icon('plus') : '') + '分享影音</button>' : '<button class="btn sm primary" data-act="net-login">登录后分享</button>')
     +   '</div>'
     + '</div>'
+    + pendingBannerHtml()
 
     + '<div class="mh-hero">'
     +   '<span class="mh-orb mh-orb1" aria-hidden="true"></span><span class="mh-orb mh-orb2" aria-hidden="true"></span>'
@@ -1361,6 +1394,15 @@
   }
 
   /* ---------- 动作 ---------- */
+  Actions['mh-goto-audit'] = function(){
+    if(window.ATT16 && ATT16.state){
+      ATT16.state.tab = 'audit'; ATT16.state.page = 1; ATT16.state.loaded = false;
+    }
+    if(window.App){
+      App.go('attachments');
+      if(location.hash === '#/attachments') try{ App.render(); }catch(e){}
+    }
+  };
   Actions['mh-kind'] = function(ds){
     MH.kind = ds.k; MH.page = 1; App.render();
   };
@@ -1772,6 +1814,10 @@
       if(window.toast) toast('没有文件上传成功：' + (failRows[0] ? failRows[0].err : '请重试'));
       return;
     }
+    var isAdminUp = !!(window.Net && Net.me && /^(admin|schooladmin)$/.test(Net.me.role || ''));
+    var upTip = isAdminUp
+      ? '已发布 ' + doneRows.length + ' 条影音，感谢分享'
+      : '上传成功，已提交审核；管理员通过后将在音乐中心与影音资产同步展示';
     doneRows.forEach(function(r, idx){
       var f = r.file;
       var autoTitle = (f.name || '').replace(/\.[^.]+$/, '').slice(0, 60) || MH._upTitle || '未命名影音';
@@ -1787,18 +1833,21 @@
       };
       MH.items.unshift(it); persist(it);
     });
+    if(window.Media27 && Media27.mergeItems) MH.items = Media27.mergeItems(MH.items, []);
     if(failRows.length){
-      if(window.toast) toast('已发布 ' + doneRows.length + ' 条，另有 ' + failRows.length + ' 条失败，可点「重试失败项」');
+      if(window.toast) toast(upTip + '；另有 ' + failRows.length + ' 条失败，可点「重试失败项」');
       MH._upQueue = failRows;
       paintUpbox();
       MH.page = 1; MH.tags = [];
+      loadPending();
       return;
     }
     MH._upQueue = []; MH._upTitle = ''; MH._upDesc = ''; MH._upTags = [];
     closeModal();
     MH.page = 1; MH.tags = [];
     App.render();
-    if(window.toast) toast('已发布 ' + doneRows.length + ' 条影音，感谢分享');
+    if(window.toast) toast(upTip);
+    loadPending();
   }
 
   Actions['mh-retry'] = function(){
@@ -2012,6 +2061,9 @@
     }else{
       setTimeout(checkDeepLink, 0);
     }
+    /* 待审核提示条：首次进入、登录身份变化或超过 15 秒未刷新时拉取，避免每次渲染都发请求 */
+    if(isServer() && (!MH.pending.ready || MH.pending.who !== pendingWho()
+      || Date.now() - MH.pending.at > 15000)) loadPending();
     return html;
   };
 

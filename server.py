@@ -5362,6 +5362,65 @@ def h_attach_delete(aid, body, me):
     return {"ok": True, "deleted": True}, 200
 
 
+def _v27_media_kv_sync(r, status, me=None):
+    """审核音视频附件时同步光影社区 kv('multimedia') 条目：
+       · approved → 按 /share_files/<name> 精确匹配并 upsert 一条 approved 的 item_*；
+       · rejected / taken_down → 删除对应 item_*，保证列表与附件审核态一致。
+    只处理影音类附件，写失败不影响审核主流程（与 attach_ledger_write 同策略）。"""
+    try:
+        if not r or str(r["kind"] or "") not in ("video", "audio", "media"):
+            return
+        name = str(r["name"] or "")
+        if not name:
+            return
+        url = "/share_files/" + name
+        urls = {url, "/share_files/" + quote(name)}
+        with _DB_LOCK, conn() as c:
+            key, prev = None, None
+            for row in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'item_%'").fetchall():
+                try:
+                    d = json.loads(row["v"] or "null")
+                except Exception:
+                    continue
+                if isinstance(d, dict) and str(d.get("url") or "") in urls:
+                    key, prev = row["k"], d
+                    break
+            if status != "approved":
+                if key:
+                    c.execute("DELETE FROM kv WHERE ns='multimedia' AND k=?", (key,))
+                    c.commit()
+                return
+            stem, ext = os.path.splitext(name)
+            is_audio = ext.lower() in (".mp3", ".m4a", ".wav", ".flac", ".aac",
+                                       ".ogg", ".oga", ".opus", ".wma")
+            d = dict(prev or {})
+            d.update({
+                "id": str(d.get("id") or uid("m")),
+                "title": str(d.get("title") or stem[:120]),
+                "desc": str(d.get("desc") or ""),
+                "tags": d.get("tags") if isinstance(d.get("tags"), list) else [],
+                "kind": str(d.get("kind") or ("music" if is_audio else "short")),
+                "hue": d.get("hue") if isinstance(d.get("hue"), int) else 0,
+                "author": str(d.get("author") or r["owner"] or ""),
+                "plays": d.get("plays") if isinstance(d.get("plays"), int) else 0,
+                "likes": d.get("likes") if isinstance(d.get("likes"), int) else 0,
+                "at": str(d.get("at") or r["created_at"] or now_iso()),
+                "src": "upload",
+                "url": url,
+                "duration": str(d.get("duration") or ""),
+                "status": "approved",
+            })
+            key = key or ("item_" + str(d["id"]))
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+                      "updated_at=excluded.updated_at, by_name=excluded.by_name",
+                      ("multimedia", key, json.dumps(d, ensure_ascii=False),
+                       now_iso(), me["name"] if me else "系统审核"))
+            c.commit()
+    except Exception:
+        pass
+
+
 def h_attach_audit(body, me):
     """附件审核：通过 / 退回（必填原因）/ 下架 / 恢复。"""
     if not is_forum_admin(me):
@@ -5390,6 +5449,7 @@ def h_attach_audit(body, me):
                    "attachments")
         c.commit()
     attach_op(aid, "审核:" + label, me["name"], me["role"], reason)
+    _v27_media_kv_sync(r, status, me)
     realtime_notice("attach", act="audit", aid=aid, status=status)
     return {"ok": True, "status": status}, 200
 
@@ -11734,9 +11794,14 @@ def _mod_stamp_media(v, me):
             prev_st = (json.loads(row["v"] or "null") or {}).get("status")
     except Exception:
         pass
-    if prev_st is None:
-        v["status"] = "approved" if _mod_exempt(me, "posts") else "pending"
-    elif prev_st == "approved" and not _mod_exempt(me, "posts"):
+    if _mod_exempt(me, "posts"):
+        # 免审用户回写播放量等字段时不得抹掉 status，否则审核态会抖动
+        v.setdefault("status", "approved")
+        return v
+    # 非免审用户：新发或改标题回到待审；已退回/下架条目回写不得自抬为 approved
+    if prev_st in ("pending", "rejected", "taken_down"):
+        v["status"] = prev_st
+    else:
         v["status"] = "pending"
     return v
 

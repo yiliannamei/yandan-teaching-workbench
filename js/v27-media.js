@@ -60,8 +60,46 @@
   M.loadAssets = function(){
     return safeAPI('media/assets').then(function(d){
       if(!d || !Array.isArray(d.list)) return [];
-      return d.list.map(M.toItem);
+      return M.mergeItems([], d.list.map(M.toItem));
     });
+  };
+
+  /* ---------- 文件名去重键：仅对 /share_files/ 本机文件生效 ----------
+     同名副本（如「Let them talk_1.mp3」）归一到同一键，避免 KV 与
+     /api/media/assets 两个来源重复展示；外链条目不参与文件名去重。 */
+  M.fileKey = function(v){
+    var s = String(v || '');
+    if(!/^(?:\/share_files\/|share_files\/)/i.test(s)) return '';
+    try{ s = decodeURIComponent(s); }catch(e){}
+    s = s.split('?')[0].split('#')[0].replace(/\\/g, '/');
+    s = s.slice(s.lastIndexOf('/') + 1);
+    s = s.replace(/\.[^.]+$/, '').replace(/_\d+$/, '').trim().toLowerCase();
+    return s;
+  };
+  /* 合并两个列表：先按 id，再按文件名去重（base 优先保留） */
+  M.mergeItems = function(base, extra){
+    var out = [], ids = {}, keys = {};
+    function add(x){
+      if(!x || typeof x !== 'object') return;
+      var id = String(x.id || x.media_id || '');
+      var key = M.fileKey(x.url || x.name || '');
+      if(id && ids[id]) return;
+      if(key && keys[key]) return;
+      out.push(x);
+      if(id) ids[id] = 1;
+      if(key) keys[key] = 1;
+    }
+    (base || []).forEach(add);
+    (extra || []).forEach(add);
+    return out;
+  };
+  /* 待审核音视频附件统计（用于音乐/影音列表的审核提示条） */
+  M.pendingMedia = function(){
+    if(!online()) return Promise.resolve({ count: 0, admin: false, items: [] });
+    return Net.req('attachments?status=pending&kind=media').then(function(d){
+      if(!d || !d.ok || !Array.isArray(d.items)) return { count: 0, admin: false, items: [] };
+      return { count: d.items.length, admin: !!d.admin, items: d.items };
+    }).catch(function(){ return { count: 0, admin: false, items: [] }; });
   };
 
   /* ---------- 真实音频波形（Web Audio decode，失败回退伪随机） ---------- */

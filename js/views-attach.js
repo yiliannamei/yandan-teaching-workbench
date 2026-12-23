@@ -100,7 +100,7 @@
 
   function serverMode(){ return !!(window.Net && Net.mode === 'server'); }
   function isAdm(){
-    var me = S.me;
+    var me = S.me || (window.Net && Net.me);
     return !!(me && (me.role === 'admin' || me.role === 'schooladmin'));
   }
   function isSuper(){ return !!(S.me && S.me.role === 'admin'); }
@@ -375,10 +375,32 @@
       S.upload.busy = false;
       if(btn) btn.disabled = false;
       if(r && r.ok){
-        if(msg) msg.textContent = '上传成功，已登记到附件台账';
-        if(window.closeModal) closeModal();
-        T('附件「'+(r.name||f.name)+'」上传成功'+(r.url?'':''));
-        S.tab = 'ledger'; S.page = 1; reload();
+        var nm = r.name || f.name;
+        var isMedia = /\.(mp3|wav|m4a|aac|ogg|oga|opus|flac|mp4|m4v|mov|webm|mkv)$/i.test(nm);
+        var manual = !S.cfg || S.cfg.office_media_manual !== false;
+        var fallbackPending = !isAdm() && isMedia && manual;
+        var finish = function(pending){
+          var tip;
+          if(isMedia && pending){
+            tip = '上传成功，已提交审核；管理员通过后将在音乐中心与影音资产同步展示';
+            if(isAdm()) tip += ' · 可在「审核队列」通过';
+          }else{
+            tip = isAdm() ? '已发布：附件「'+nm+'」上传成功' : '附件「'+nm+'」上传成功';
+          }
+          if(msg) msg.textContent = tip;
+          if(window.closeModal) closeModal();
+          T(tip);
+          S.tab = (isMedia && pending && isAdm()) ? 'audit' : 'ledger';
+          S.page = 1; reload();
+        };
+        if(isMedia){
+          /* 上传接口不返回审核状态，回查台账确认实际状态后再提示 */
+          api('attachments?q=' + encodeURIComponent(nm)).then(function(d){
+            var hit = (d && d.ok && Array.isArray(d.items))
+              ? d.items.filter(function(x){ return x.name === nm; })[0] : null;
+            finish(hit ? (hit.status === 'pending') : fallbackPending);
+          }, function(){ finish(fallbackPending); });
+        }else finish(false);
       }else{
         var err = (r && r.error) || '上传失败，请重试';
         if(msg) msg.textContent = err;
