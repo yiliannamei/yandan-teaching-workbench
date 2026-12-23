@@ -7645,6 +7645,10 @@ def _self_heal_db():
 def main():
     _self_heal_db()
     init_db()
+    class _Server(ThreadingHTTPServer):
+        # 首屏一次并发请求 90+ 静态资源；默认 listen backlog=5 会在公网隧道下溢出并表现为 502。
+        request_queue_size = 128
+        daemon_threads = True
     srv, port = None, PORT
     # v16.1 部署修复：云端沙箱（Linux）只对外暴露一个固定端口，必须严格绑定 PORT。
     # 原来的「检测到旧实例就退出」+「端口被占自动 +1」是给 Windows 本地双击
@@ -7655,7 +7659,7 @@ def main():
         import time as _boot_time
         for _try in range(30):
             try:
-                srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+                srv = _Server(("0.0.0.0", PORT), Handler)
                 port = PORT
                 break
             except OSError:
@@ -7678,7 +7682,7 @@ def main():
             if not _port_free(PORT + off):
                 continue
             try:
-                srv = ThreadingHTTPServer(("0.0.0.0", PORT + off), Handler)
+                srv = _Server(("0.0.0.0", PORT + off), Handler)
                 port = PORT + off
                 break
             except OSError as exc:
