@@ -4397,3 +4397,59 @@ html[data-theme="dark"] .sj-ex-b,html[data-theme="dark"] .sj-stage{background:#2
   .ail-guest-acts{margin-left:0;width:100%}
 }
 @media (prefers-reduced-motion:reduce){ .dz-bar{transition:none} }
+
+/* ==========================================================
+   v29.0 评审就绪版：WCAG AA 对比度收口 + AI 使用与成效卡 + 手机悬浮避让
+   ========================================================== */
+html:not([data-theme="dark"]){
+  --mute:#635160;
+  --muted:#635160;
+  --ink2:#5B4A56;
+  --ink-2:#5B4A56;
+}
+html:not([data-theme="dark"]) .b-sub,
+html:not([data-theme="dark"]) .bs,
+html:not([data-theme="dark"]) .page-sub,
+html:not([data-theme="dark"]) .aw-hint,
+html:not([data-theme="dark"]) .nav-g,
+html:not([data-theme="dark"]) .dz-bar-s{color:#5B4A56}
+html:not([data-theme="dark"]) .nav-item.on{color:#7A2F52}
+html:not([data-theme="dark"]) .nav-item.on::before{background:linear-gradient(180deg,#C46D92,#8C2E50)}
+/* AI 使用与成效（真实统计 / 离线自测 / 任务闭环 三块分离） */
+.aiu-card{padding:18px 20px}
+.aiu-block{padding:14px 16px;border-radius:12px;border:1px solid #EEDBE5;background:#FFFDFE;margin-top:12px}
+.aiu-real{border-color:#C9E3E4;background:#F7FCFC}
+.aiu-selftest{border-color:#F0C9DA;background:#FFF8FB}
+.aiu-tasks{border-color:#D8E6DC;background:#FAFCFA}
+.aiu-legend{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.aiu-legend small{font-size:12px;color:#5B4A56}
+.aiu-pill{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:11.5px;font-weight:700;white-space:nowrap}
+.aiu-pill.real{background:#0E5E6E;color:#fff}
+.aiu-pill.selftest{background:#8C2E50;color:#fff}
+.aiu-pill.tasks{background:#235246;color:#fff}
+.aiu-sub{font-size:12.5px;font-weight:700;color:#5B4A56;margin-bottom:6px}
+.aiu-note{font-size:12px;line-height:1.7;color:#5B4A56;margin-top:8px}
+.aiu-task-bar{display:flex;height:10px;border-radius:999px;overflow:hidden;background:#EEDBE5}
+.aiu-task-bar i{display:block;height:100%}
+.aiu-task-bar i.ok{background:#1B7A5A}
+.aiu-task-bar i.warn{background:#D9822B}
+.aiu-demo-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px;padding:10px 14px;border:1px solid #E4B9C9;border-radius:12px;background:#FFF6FA}
+.aiu-demo-bar small{font-size:12px;color:#5B4A56}
+/* 领导演示路线 6 站导览条 */
+.demo-route{margin-bottom:14px;padding:12px 16px;border:1px solid #E9C6D6;border-radius:14px;background:linear-gradient(100deg,#FFF7FB,#F7FCFC)}
+.demo-route-h{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.demo-route-h b{font-size:13.5px;color:#7A2F52}
+.demo-route-h span{font-size:12px;color:#5B4A56}
+.demo-route-acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+.demo-route-tip{font-size:11.5px;color:#5B4A56;margin-left:auto}
+@media (max-width:640px){
+  body .xd-fab{
+    right:8px;bottom:66px;min-height:44px;height:44px;width:44px;min-width:44px;
+    padding:0;justify-content:center;font-size:0;border-radius:50%;
+  }
+  body .xd-fab svg{width:20px;height:20px}
+  body .ai-tech-toggle{right:8px;bottom:118px;padding:8px 10px;min-height:38px}
+  body .ai-tech-toggle .lbl{display:none}
+  .aiu-demo-bar>div{margin-left:0;width:100%}
+}
+

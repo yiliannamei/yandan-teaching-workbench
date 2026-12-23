@@ -31,6 +31,163 @@
   var TOOLS = [];
   function T(o) { TOOLS.push(o); }
 
+  /* v29：按学科与课型切换教案模板，杜绝跨学科套话与占位残留 */
+  var SUBJECT_SPEC = {
+    '语文': { dim: ['语言建构', '思维发展', '审美创造'], concept: function (t) { return '「' + t + '」的关键词句、篇章结构与表达顺序'; },
+      g1: function (t) { return '能正确认读、书写「' + t + '」中的重点字词，用完整的话概括主要内容。'; },
+      g2: function (t, a) { return '通过' + a + '与圈点批注，体会「' + t + '」的语言特点和表达效果。'; },
+      g3: function (t) { return '在朗读与交流中感受「' + t + '」的情感，养成静心阅读、认真书写的习惯。'; },
+      m1: '圈点批注抓关键词', m2: '联系上下文体会表达', prep: '课文插图、生字词卡片、朗读音频',
+      mistake: '把「概括」写成整段抄原文，忽略关键词句的作用', focus: function (t) { return '抓住关键词句理解「' + t + '」的表达与情感'; } },
+    '数学': { dim: ['概念理解', '推理应用', '学习态度'], concept: function (t) { return '「' + t + '」的定义、适用条件与数量关系'; },
+      g1: function (t) { return '能说清「' + t + '」的含义、成立条件，并正确识别正反例。'; },
+      g2: function (t, a) { return '通过' + a + '，经历「观察—猜想—验证」过程，能规范写出推理或计算步骤。'; },
+      g3: function (t) { return '愿意用「' + t + '」解释生活中的问题，遇到难题能先画图或列举再尝试。'; },
+      m1: '数形结合画图分析', m2: '举例验证并规范书写', prep: '教具模型、方格纸、学习单、错题卡',
+      mistake: '只套公式不问条件，单位与步骤书写缺漏', focus: function (t) { return '理解「' + t + '」的算理 / 定理依据并迁移应用'; } },
+    '英语': { dim: ['语言能力', '思维品质', '文化意识'], concept: function (t) { return '「' + t + '」的核心词汇、句型与语用情境'; },
+      g1: function (t) { return '能听懂、认读并正确运用「' + t + '」的重点词汇与句型。'; },
+      g2: function (t, a) { return '通过' + a + '，能在真实情境中完成 1 组问答或简短表达。'; },
+      g3: function (t) { return '乐于开口交流，了解「' + t + '」背后的语言习惯与文化差异。'; },
+      m1: '听读模仿与情景替换', m2: '同伴对话与同伴纠错', prep: '单词卡、情境图、音频 / 动画',
+      mistake: '逐字直译、忽视时态与句型结构', focus: function (t) { return '在情境中准确得体地运用「' + t + '」'; } },
+    '科学': { dim: ['科学观念', '探究实践', '态度责任'], concept: function (t) { return '「' + t + '」的现象特征、因果关系与证据支撑'; },
+      g1: function (t) { return '能描述「' + t + '」的主要现象与规律，用证据说明自己的判断。'; },
+      g2: function (t, a) { return '通过' + a + '，经历提出问题、设计观察 / 实验、记录数据的完整过程。'; },
+      g3: function (t) { return '尊重实验事实，养成安全操作、如实记录与合作分工的习惯。'; },
+      m1: '控制变量设计对照', m2: '观察记录并依据证据解释', prep: '实验器材、观察记录表、安全提示卡',
+      mistake: '只凭一次现象下结论，混淆「观察」与「推论」', focus: function (t) { return '用可重复的实验证据解释「' + t + '」'; } },
+    '道德与法治': { dim: ['道德修养', '法治观念', '责任意识'], concept: function (t) { return '「' + t + '」的行为要求、规则依据与现实情境'; },
+      g1: function (t) { return '能说出「' + t + '」对应的规则、权利与义务，辨别常见行为是否恰当。'; },
+      g2: function (t, a) { return '通过' + a + '，能用「事实—理由—做法」表达自己的观点并倾听他人。'; },
+      g3: function (t) { return '认同「' + t + '」的价值要求，愿意在班级与家庭生活中践行。'; },
+      m1: '情境辨析与角色换位', m2: '列举事实支撑观点', prep: '情境案例卡、守则摘录、讨论记录单',
+      mistake: '只喊口号不联系具体行为，把「观点」当成「事实」', focus: function (t) { return '在真实情境中辨析「' + t + '」并给出可执行做法'; } },
+    '音乐': { dim: ['审美感知', '艺术表现', '创意实践'], concept: function (t) { return '「' + t + '」的节奏、旋律与情绪表达'; },
+      g1: function (t) { return '能听辨「' + t + '」的节奏、力度与情绪变化，用简单音乐术语描述感受。'; },
+      g2: function (t, a) { return '通过' + a + '，能用歌声或打击乐器较准确地表现「' + t + '」。'; },
+      g3: function (t) { return '在合奏与聆听中尊重同伴，愿意参与简单的即兴创编。'; },
+      m1: '模唱与节奏拍读', m2: '分声部合作与即兴创编', prep: '音频 / 范唱、节奏卡、打击乐器',
+      mistake: '只追求唱响，忽视音准、节奏与聆听配合', focus: function (t) { return '把握「' + t + '」的节奏与情绪并准确表现'; } },
+    '美术': { dim: ['图像识读', '美术表现', '创意实践'], concept: function (t) { return '「' + t + '」的造型要素、构图方式与色彩搭配'; },
+      g1: function (t) { return '能观察并说出「' + t + '」的形状、色彩、构图与材料特点。'; },
+      g2: function (t, a) { return '通过' + a + '，能完成 1 件围绕「' + t + '」的草图或作品并说明构思。'; },
+      g3: function (t) { return '在创作与互评中大胆表达想法，爱护工具与作品，保持桌面整洁。'; },
+      m1: '观察写生与构图起稿', m2: '色彩搭配与分层添画', prep: '范画、画纸、彩笔 / 颜料、展示夹',
+      mistake: '照搬范画缺少自主构思，画面主次不分', focus: function (t) { return '围绕「' + t + '」完成有主题的造型与色彩表达'; } },
+    '体育与健康': { dim: ['运动能力', '健康行为', '体育品德'], concept: function (t) { return '「' + t + '」的动作要领、练习方法与安全要点'; },
+      g1: function (t) { return '能说出「' + t + '」的动作结构与保护方法，完成基础练习。'; },
+      g2: function (t, a) { return '通过' + a + '，逐步提高动作协调性与耐力，学会自我监测运动强度。'; },
+      g3: function (t) { return '遵守规则、尊重对手，主动参与热身与放松，养成锻炼习惯。'; },
+      m1: '分解练习与口令强化', m2: '同伴观察与互相保护', prep: '运动场地、标志桶、垫子、心率提示卡',
+      mistake: '跳过热身直接练习，动作变形仍反复加量', focus: function (t) { return '掌握「' + t + '」的动作要领并安全练习'; } },
+    '劳动': { dim: ['劳动观念', '劳动能力', '劳动习惯'], concept: function (t) { return '「' + t + '」的工具使用、操作步骤与质量标准'; },
+      g1: function (t) { return '能说出「' + t + '」所需工具、材料与安全注意事项。'; },
+      g2: function (t, a) { return '通过' + a + '，按步骤独立完成「' + t + '」并检查成品质量。'; },
+      g3: function (t) { return '体会劳动价值，主动整理工具与场地，不推诿、不浪费。'; },
+      m1: '工具规范使用与分步操作', m2: '成品自检与同伴互评', prep: '劳动工具、材料包、操作步骤图、手套',
+      mistake: '工具握持或用电用刀不规范，只求快不做质量检查', focus: function (t) { return '规范、安全地完成「' + t + '」并达到质量要求'; } },
+    '信息技术': { dim: ['信息意识', '计算思维', '数字化学习与创新'], concept: function (t) { return '「' + t + '」的操作逻辑、数据结构与规范'; },
+      g1: function (t) { return '能说明「' + t + '」的基本流程、界面要素与常见应用场景。'; },
+      g2: function (t, a) { return '通过' + a + '，能独立完成 1 个「' + t + '」小任务并排查常见错误。'; },
+      g3: function (t) { return '注意账号与隐私保护，规范引用数字资源，遇到故障先查步骤再求助。'; },
+      m1: '任务拆解与分步操作', m2: '测试排错与结果核验', prep: '机房环境、操作任务单、示例文件',
+      mistake: '只点按钮不理解流程，忽视保存与数据安全', focus: function (t) { return '掌握「' + t + '」的操作逻辑并独立排错'; } },
+    '物理': { dim: ['物理观念', '科学思维', '科学探究'], concept: function (t) { return '「' + t + '」的概念定义、公式条件与单位'; },
+      g1: function (t) { return '能准确表述「' + t + '」的物理意义、公式适用条件与单位换算。'; },
+      g2: function (t, a) { return '通过' + a + '，能根据已知量规范作图、列式并求解。'; },
+      g3: function (t) { return '重视实验测量误差，能依据数据而非直觉判断结论。'; },
+      m1: '受力 / 过程示意图分析', m2: '控制变量实验与数据验证', prep: '实验仪器、示意图板、单位换算表',
+      mistake: '忽略公式适用条件与单位统一，把相关当成因果', focus: function (t) { return '在条件下运用「' + t + '」完成分析与计算'; } },
+    '化学': { dim: ['化学观念', '科学思维', '科学探究'], concept: function (t) { return '「' + t + '」的物质性质、变化规律与实验现象'; },
+      g1: function (t) { return '能说出「' + t + '」涉及的物质、反应条件与典型现象。'; },
+      g2: function (t, a) { return '通过' + a + '，能规范操作实验、记录现象并用文字或符号表征变化。'; },
+      g3: function (t) { return '遵守实验安全与废液处理规范，养成严谨求实的记录习惯。'; },
+      m1: '实验现象与结论对应', m2: '守恒思想与符号表征', prep: '试剂与器皿、护目镜、实验记录单',
+      mistake: '把实验现象直接当成结论，忽视安全与用量规定', focus: function (t) { return '用实验现象与化学用语解释「' + t + '」'; } },
+    '生物学': { dim: ['生命观念', '科学思维', '探究实践'], concept: function (t) { return '「' + t + '」的结构层次、功能联系与适应特征'; },
+      g1: function (t) { return '能识别「' + t + '」的主要结构并说出结构与功能相适应的关系。'; },
+      g2: function (t, a) { return '通过' + a + '，能用图表或模型解释「' + t + '」的过程与规律。'; },
+      g3: function (t) { return '珍爱生命、爱护实验材料，形成健康生活的责任意识。'; },
+      m1: '显微 / 实物观察与绘图', m2: '比较归纳与模型建构', prep: '标本或模型、显微镜、观察记录表',
+      mistake: '只背概念不作观察，混淆结构与功能', focus: function (t) { return '结合结构图解释「' + t + '」的功能与过程'; } },
+    '历史': { dim: ['唯物史观', '史料实证', '家国情怀'], concept: function (t) { return '「' + t + '」的时间线索、背景原因与历史影响'; },
+      g1: function (t) { return '能按时间顺序梳理「' + t + '」的基本史实与关键人物、事件。'; },
+      g2: function (t, a) { return '通过' + a + '，能依据史料说明「' + t + '」的因果联系，区分史实与评价。'; },
+      g3: function (t) { return '从「' + t + '」中体会历史经验与现实责任，形成尊重史实的态度。'; },
+      m1: '时间轴梳理', m2: '史料互证与因果分析', prep: '历史地图、史料卡片、时间轴模板',
+      mistake: '脱离时代背景评价古人，把传说当史料', focus: function (t) { return '据史料分析「' + t + '」的背景与影响'; } },
+    '地理': { dim: ['区域认知', '综合思维', '人地协调观'], concept: function (t) { return '「' + t + '」的位置分布、成因及人地关系'; },
+      g1: function (t) { return '能在地图上定位「' + t + '」，说出其分布特点与主要影响因素。'; },
+      g2: function (t, a) { return '通过' + a + '，能读图分析「' + t + '」各要素之间的相互联系。'; },
+      g3: function (t) { return '形成因地制宜、人地协调的观念，关注身边的环境与资源问题。'; },
+      m1: '读图定位与图层叠加', m2: '要素关联与区域比较', prep: '地图册、地形 / 气候图、填图任务单',
+      mistake: '只记地名不看图，忽略自然条件与人类活动的联系', focus: function (t) { return '借助地图综合分析「' + t + '」'; } }
+  };
+  function subSpec(s) {
+    return SUBJECT_SPEC[s] || { dim: ['知识与技能', '过程与方法', '情感态度与价值观'],
+      concept: function (t) { return '「' + t + '」的核心概念与关键方法'; },
+      g1: function (t) { return '能说出「' + t + '」的核心概念与关键要点。'; },
+      g2: function (t, a) { return '通过' + a + '，能在本学科情境中运用「' + t + '」的方法解决问题并说明理由。'; },
+      g3: function (t) { return '在合作交流中形成严谨求实的学科态度与学习兴趣。'; },
+      m1: '概念梳理与举例辨析', m2: '情境应用与迁移练习', prep: '课件、任务单、评价贴纸',
+      mistake: '只记结论不究过程，迁移到新情境时条件不清', focus: function (t) { return '理解并迁移运用「' + t + '」的关键方法'; } };
+  }
+  var STAGE_BY_TYPE = {
+    '新授课': [
+      ['情境导入', 5, function (t, s) { return '用 1 个' + s + '生活情境或问题引出「' + t + '」，板书课题，明确本课目标。'; }],
+      ['新知探究', 12, function (t, s) { return '结合' + s + '特点精讲核心概念，边讲边问；关键处停 3 秒等待思考，再请 2 位学生复述。'; }],
+      ['合作活动', 10, function (t, a) { return a + '，发放任务单，明确分工与时间；教师巡视，收集典型做法与典型错误。'; }],
+      ['展示交流', 7, function (t) { return '请 2 组展示作品或思路，其他组补充 / 质疑；用「你是怎么想的」追问，提炼方法。'; }],
+      ['当堂检测', 4, function (t) { return '3 道题（基础 2 + 提升 1）围绕「' + t + '」限时完成，当堂反馈，错的题当场讲清。'; }],
+      ['小结与作业', 2, function (t) { return '学生用一句话说出「' + t + '」的收获；布置 A/B/C 分层作业。'; }]
+    ],
+    '复习课': [
+      ['知识梳理', 6, function (t, s) { return '用思维导图梳理' + s + '「' + t + '」单元的核心概念、公式与方法，学生补全网络图。'; }],
+      ['典型例题', 10, function (t) { return '精选 2 道涵盖「' + t + '」主干知识的例题，师生共同板演规范步骤。'; }],
+      ['错因归类', 8, function (t) { return '汇总前测错题，按概念 / 方法 / 审题 / 表达分类，定位「' + t + '」薄弱环节。'; }],
+      ['变式训练', 8, function (t) { return '换情境、换问法做 3 道变式题，要求先判断考点再动笔。'; }],
+      ['当堂检测', 6, function (t) { return '5 分钟小测检验「' + t + '」掌握情况，当场核对并订正。'; }],
+      ['小结与作业', 2, function (t) { return '每人写 1 条「' + t + '」易错提醒，布置针对性分层作业。'; }]
+    ],
+    '讲评课': [
+      ['错情通报', 5, function (t) { return '出示「' + t + '」各题错误率与高频错因，让学生先自查错在第几步。'; }],
+      ['典型错例剖析', 11, function (t) { return '投影 2 份典型错解，匿名对比正确思路，请学生说出分歧点。'; }],
+      ['错因归类', 7, function (t, s) { return '按' + s + '常见错因分类，强调「先辨错因、再动笔订正」。'; }],
+      ['变式矫正', 9, function (t) { return '针对高频错题做 2 道同考点变式题，当堂检验是否真会。'; }],
+      ['巩固检测', 6, function (t) { return '3 道同类题限时完成，当场核对答案并说清理由。'; }],
+      ['小结与作业', 2, function (t) { return '整理「' + t + '」错题卡，布置订正与同类题巩固。'; }]
+    ],
+    '实验/实践课': [
+      ['提出问题', 5, function (t) { return '观察「' + t + '」相关现象，提出 1–2 个可探究的问题。'; }],
+      ['猜想与方案', 9, function (t) { return '引导学生作出猜想，明确变量、器材与步骤，强调安全规范。'; }],
+      ['动手实验', 12, function (t) { return '小组分工实施「' + t + '」实验或实践，教师巡视指导操作与记录。'; }],
+      ['记录与求证', 7, function (t) { return '整理实测数据，用表格或图示对比猜想，判断是否得到支持。'; }],
+      ['结论与反思', 5, function (t) { return '各组汇报「' + t + '」结论与证据，讨论误差来源与改进办法。'; }],
+      ['安全整理与作业', 2, function () { return '清点器材、清洁桌面，完成实验记录单与 1 道延伸思考题。'; }]
+    ],
+    '阅读课': [
+      ['初读感知', 6, function (t) { return '通读「' + t + '」，圈出生字词，用一两句话说出整体感受。'; }],
+      ['圈点精读', 11, function (t) { return '围绕 1 个主问题细读重点段落，批注关键句与表达方法。'; }],
+      ['朗读品析', 8, function (t) { return '分角色或配乐朗读「' + t + '」，通过语气停连体会人物情感。'; }],
+      ['交流评述', 7, function (t) { return '同伴交流对「' + t + '」的理解，鼓励用文本证据支持观点。'; }],
+      ['迁移小练', 6, function (t) { return '仿写 1 句话或 1 个片段，把「' + t + '」的表达方法用到自己的文字里。'; }],
+      ['小结与作业', 2, function (t) { return '摘抄「' + t + '」最喜欢的 1 句并写理由，完成分层阅读任务。'; }]
+    ],
+    '习作课': [
+      ['审题立意', 6, function (t) { return '读清「' + t + '」习作要求，明确写什么、给谁看、表达什么中心。'; }],
+      ['素材唤醒', 8, function (t) { return '联系生活列举 2–3 个与「' + t + '」相关的真实片段，筛选最打动人的一件。'; }],
+      ['构思列纲', 8, function (t) { return '列出「' + t + '」的开头、重点段落与结尾，标出详略安排。'; }],
+      ['起草修改', 10, function (t) { return '安静起草，随后对照清单自查错别字、标点与重点是否写具体。'; }],
+      ['互评分享', 6, function (t) { return '同桌按「1 个亮点 + 1 条建议」互评，朗读 2 段优秀片段。'; }],
+      ['小结与作业', 2, function (t) { return '根据互评意见修改「' + t + '」并誊清，完成分层作业。'; }]
+    ]
+  };
+  function minutesFor(L, weight, idx, total) {
+    if (idx === total - 1) return null;
+    return Math.max(1, Math.round(weight * parseInt(L, 10) / 40));
+  }
+
   /* 1. 教案生成 */
   T({
     k: 'lesson', g: '教学', ico: 'doc', name: '教案生成', desc: '一节课的完整教案：目标·重难点·过程·板书·作业',
@@ -43,32 +200,38 @@
       { k: 'level', l: '学情', t: 'select', o: ['基础较好', '基础一般', '基础薄弱'], d: '基础一般' }
     ],
     run: function (v) {
-      var s = v.subject, g = v.grade, t = v.topic || '本课课题', ty = v.type, L = v.len, lv = v.level;
+      var s = v.subject || '语文', g = v.grade || '三年级', t = v.topic || '本课课题', ty = v.type || '新授课', L = v.len || '40 分钟', lv = v.level || '基础一般';
+      var sp = subSpec(s);
       var seed = s + g + t + ty;
-      var lead = pick(['情境导入', '问题导入', '旧知导入', '故事导入', '游戏导入'], seed);
       var act = pick(['小组合作探究', '同桌互学 + 全班交流', '任务单驱动', '动手操作 + 展示'], seed + 'a');
-      var weak = lv === '基础薄弱' ? '（学情偏弱：环节要小步走，每个知识点配 1 个即时检测）' : (lv === '基础较好' ? '（学情较好：可增加开放性问题与拓展任务）' : '');
+      var weak = lv === '基础薄弱' ? '（学情偏弱：环节小步走，每个知识点配 1 个即时检测）' : (lv === '基础较好' ? '（学情较好：可增加开放性问题与拓展任务）' : '（按中等水平设计，可按班级实际增删）');
+      var stages = STAGE_BY_TYPE[ty] || STAGE_BY_TYPE['新授课'];
+      var used = 0, lines = [];
+      for (var i = 0; i < stages.length; i++) {
+        var m = minutesFor(L, stages[i][1], i, stages.length);
+        if (m === null) m = Math.max(1, (parseInt(L, 10) || 40) - used);
+        used += m;
+        lines.push((i + 1) + '. ' + stages[i][0] + '（约 ' + m + ' 分钟）：' + stages[i][2](t, s, act));
+      }
+      var board = esc2(t) + '<br>├ 核心概念：' + esc2(sp.concept(t))
+        + '<br>├ 关键方法：① ' + esc2(sp.m1) + ' ② ' + esc2(sp.m2)
+        + '<br>└ 易错提醒：' + esc2(sp.mistake);
       return h4('一、基本信息')
-        + ul(['学科 / 年级：' + s + ' · ' + g, '课题：' + t, '课型：' + ty + ' · 时长：' + L, '学情：' + lv + weak])
-        + h4('二、教学目标（核心素养导向）')
-        + ul(['【语言/知识】能说出 / 写出「' + t + '」的核心概念与关键要点。', '【能力/思维】能在具体情境中运用本课方法解决 1–2 个问题，并说明理由。', '【情感/态度】在' + act + '中愿意表达、倾听与修正，形成学科学习信心。'])
+        + ul(['学科 / 年级：' + esc2(s) + ' · ' + esc2(g), '课题：' + esc2(t), '课型：' + esc2(ty) + ' · 时长：' + esc2(L), '学情：' + esc2(lv) + weak])
+        + h4('二、教学目标（' + esc2(s) + '核心素养导向）')
+        + ul(['【' + esc2(sp.dim[0]) + '】' + esc2(sp.g1(t)), '【' + esc2(sp.dim[1]) + '】' + esc2(sp.g2(t, act)), '【' + esc2(sp.dim[2]) + '】' + esc2(sp.g3(t))])
         + h4('三、教学重难点')
-        + ul(['重点：理解并掌握「' + t + '」的关键内容；', '难点：把知识迁移到新情境（用「为什么 / 还能怎样」追问突破）。'])
+        + ul(['重点：' + esc2(sp.focus(t)) + '；', '难点：' + esc2(sp.m1) + '，并能把「' + esc2(t) + '」迁移到新情境（用「为什么 / 还能怎样」追问突破）。'])
         + h4('四、教学准备')
-        + ul(['教师：课件、板书卡片、' + act + '任务单、评价贴纸；', '学生：课本、练习本、学习单（如需）。'])
-        + h4('五、教学过程（' + L + '）')
-        + ul([
-          '1. ' + lead + '（约 5 分钟）：用 1 个生活情境或问题引出「' + t + '」，板书课题，明确本课目标。',
-          '2. 新知探究（约 12 分钟）：教师精讲核心知识，边讲边问；关键处停 3 秒等待学生思考，再请 2 位学生复述。',
-          '3. ' + act + '（约 10 分钟）：发放任务单，明确分工与时间；教师巡视，收集典型做法与典型错误。',
-          '4. 展示交流（约 7 分钟）：请 2 组展示，其他组补充 / 质疑；教师用「你是怎么想的」追问，提炼方法。',
-          '5. 当堂检测（约 4 分钟）：3 道题（基础 2 + 提升 1），当堂反馈，错的题当场讲清。',
-          '6. 小结与作业（约 2 分钟）：学生用一句话说收获；布置分层作业。'
-        ])
+        + ul(['教师：课件、板书卡片、' + esc2(act) + '任务单、' + esc2(sp.prep) + '；', '学生：课本、练习本、学习单与评价贴纸。'])
+        + h4('五、教学过程（' + esc2(ty) + ' · ' + esc2(L) + '）')
+        + ul(lines)
         + h4('六、板书设计')
-        + quote(esc2(t) + '<br>├ 核心概念：……<br>├ 关键方法：① …… ② ……<br>└ 易错提醒：……')
+        + quote(board)
         + h4('七、分层作业')
-        + ul(['A 基础（全体）：教材练习第 1–3 题，巩固核心知识；', 'B 提升（选做）：把本课方法用到一个新情境中，写出过程；', 'C 拓展（挑战）：给同学或家长讲清楚本课内容，并记录对方的 1 个问题。'])
+        + ul(['A 基础（全体）：完成教材对应练习与「' + esc2(t) + '」基础巩固题，巩固核心概念；',
+              'B 提升（选做）：用' + esc2(sp.m1) + '解决 1 个新情境问题，写出完整过程与依据；',
+              'C 拓展（挑战）：给同学或家长讲清「' + esc2(t) + '」的关键方法，并记录对方提出的 1 个问题。'])
         + h4('八、评价量表（课堂即时）')
         + ul(['参与：能主动发言 / 操作（★–★★★）', '思维：能说清理由、能举一反三（★–★★★）', '合作：能倾听、能分工、能补位（★–★★★）'])
         + h4('九、教学反思提示（课后 3 分钟写）')
@@ -731,13 +894,21 @@
       + '<span class="aw-badge-ai">本地规则引擎 · 请教师复核</span></div>'
       + '<div class="aw-out-body">' + AW.out.html + '</div>'
       + '<div class="aw-actions" style="margin-top:12px">'
-      + '<button class="btn primary sm" data-act="aw-copy">复制全文</button>'
-      + '<button class="btn sm" data-act="aw-post">发到本页讨论区</button>'
+      + '<button class="btn sm" data-act="aw-copy">复制全文</button>'
       + '<button class="btn sm" data-act="aw-print">打印 / 存 PDF</button>'
       + '<button class="btn ghost sm" data-act="aw-rerun">换一版</button>'
-      + '</div></div>' : '';
+      + '</div>'
+      + '<div class="aw-revise">'
+      + '<div class="aw-revise-h"><b>✎ 教师修订栏</b><small>AI 生成仅为草稿；修订内容随「发到本页讨论区」一起提交</small></div>'
+      + '<textarea id="aw-revise-text" class="aw-revise-ta" rows="5" maxlength="6000" placeholder="填写教师修订意见或改用本校真实学情、器材与例题；留空则按原生成结果发布">'
+      + esc2(AW.out.rev || '') + '</textarea>'
+      + '<div class="aw-actions" style="margin-top:8px">'
+      + '<button class="btn sm" data-act="aw-save-rev">保存修订</button>'
+      + '<button class="btn primary sm" data-act="aw-post">发到本页讨论区</button>'
+      + '<span class="aw-hint">' + (AW.out.revSaved ? '已保存教师修订 · 发帖将包含修订内容' : '未修订 · 可直接发布或先保存修订') + '</span>'
+      + '</div></div></div>' : '';
     return '<div class="aw-page">'
-      + '<section class="aw-hero"><h1>AI 工作台 <span class="aw-badge-ai">v23.0</span></h1>'
+      + '<section class="aw-hero"><h1>AI 工作台 <span class="aw-badge-ai">v29.0 评审就绪版</span></h1>'
       + '<p>22 个教师 / 家长真正用得上的 AI 工具：备课、出题、评语、家长沟通、班会、听课、教研、成长报告、配色、Photoshop、音视频合规……'
       + '全部本地规则运算，<b>断网可用、数据不出校</b>；结果只作草稿，请教师把关后使用。</p>'
       + '<div class="aw-hero-stats">'
@@ -785,12 +956,27 @@
     AW.vals = collect();
     var html = '';
     try { html = t.run(AW.vals); } catch (e) { html = '<p>生成出错：' + esc2(e.message) + '</p>'; }
-    AW.out = { k: t.k, name: t.name, html: html, q: Object.keys(AW.vals).map(function (k) { return AW.vals[k]; }).join(' '), at: nowStr() };
-    AW.hist.unshift({ k: t.k, name: t.name, q: AW.out.q, html: html, at: AW.out.at, vals: AW.vals });
+    AW.out = { k: t.k, name: t.name, html: html, q: Object.keys(AW.vals).map(function (k) { return AW.vals[k]; }).join(' '), at: nowStr(), rev: '', revSaved: false };
+    AW.hist.unshift({ k: t.k, name: t.name, q: AW.out.q, html: html, at: AW.out.at, vals: AW.vals, rev: '', revSaved: false });
     AW.hist = AW.hist.slice(0, 20);
     AW.save();
     App.render();
   }
+  function readRev() {
+    var el = document.getElementById('aw-revise-text');
+    return el ? el.value : (AW.out && AW.out.rev) || '';
+  }
+  Actions['aw-save-rev'] = function () {
+    if (!AW.out) { toast('还没有生成结果，请先点「生成结果」'); return; }
+    var rev = readRev().trim();
+    AW.out.rev = rev;
+    AW.out.revSaved = !!rev;
+    if (AW.hist.length && AW.hist[0].k === AW.out.k && AW.hist[0].at === AW.out.at) {
+      AW.hist[0].rev = rev; AW.hist[0].revSaved = !!rev; AW.save();
+    }
+    App.render();
+    toast(rev ? '已保存教师修订，发到讨论区时将一并提交' : '修订栏已清空，发帖将使用原生成结果');
+  };
 
   Actions['aw-tool'] = function (ds) { AW.tool = ds.k; AW.out = null; App.render(); };
   Actions['aw-group'] = function (ds) {
@@ -805,7 +991,7 @@
     AW.vals = AW.vals || {};
     var seed = JSON.stringify(AW.vals) + Math.random();
     try { AW.out.html = t.run(Object.assign({}, AW.vals, { _seed: seed })); } catch (e) {}
-    if (AW.out) AW.out.at = nowStr();
+    if (AW.out) { AW.out.at = nowStr(); AW.out.rev = ''; AW.out.revSaved = false; }
     App.render();
     toast('已换一版');
   };
@@ -843,11 +1029,12 @@
     if (!window.Discuss || !Discuss.publishToZone) { toast('讨论区发帖接口尚未就绪，请稍后再试'); return; }
     var plain = outToPlain(AW.out.html);
     if (!plain) { toast('生成结果为空，暂不能发布'); return; }
+    var rev = readRev().trim();
+    if (rev) { AW.out.rev = rev; AW.out.revSaved = true; }
     var title = '【AI 工作台】' + AW.out.name + ' · ' + outTitle();
-    var body = plain + '\n\n—— 由 AI 工作台本地规则引擎生成，欢迎回帖补充教学应用场景。';
-    Discuss.publishToZone('aiwork', title, body, { tags: ['AI 工作台', AW.out.name] }).then(function (r) {
-      if (r && r.ok) toast('已发到「AI 工作台」讨论区，可到页面下方回帖');
-    });
+    var body = plain + (rev ? '\n\n【教师修订】\n' + rev : '')
+      + '\n\n—— 由 AI 工作台本地规则引擎生成' + (rev ? '，教师已修订' : '') + '，欢迎回帖补充教学应用场景。';
+    Discuss.publishToZone('aiwork', title, body, { tags: ['AI 工作台', AW.out.name].concat(rev ? ['教师修订'] : []) });
   };
   Actions['aw-copy'] = function () {
     if (!AW.out) return toast('还没有结果');
@@ -870,14 +1057,14 @@
     w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>' + esc2(AW.out.name) + ' · 燕丹学校 AI 工作台</title>'
       + '<style>body{font:15px/1.9 "Microsoft YaHei",sans-serif;color:#221A20;max-width:760px;margin:32px auto;padding:0 20px}h4{margin:16px 0 4px;color:#8C2E50}ul{padding-left:20px}.aw-quote{border-left:3px solid #93CBD5;background:#E0F3F6;padding:8px 12px;border-radius:0 8px 8px 0}footer{margin-top:28px;color:#7C6A76;font-size:12px;border-top:1px solid #eee;padding-top:10px}</style></head><body>'
       + '<h3>' + esc2(AW.out.name) + '</h3>' + AW.out.html
-      + '<footer>燕丹学校 · 教学工作台 v23.0 AI 工作台 · 生成时间 ' + esc2(AW.out.at) + ' · 本地规则引擎，请教师复核后使用</footer></body></html>');
+      + '<footer>燕丹学校 · 教学工作台 v29.0 评审就绪版 · AI 工作台 · 生成时间 ' + esc2(AW.out.at) + ' · 本地规则引擎，请教师复核后使用</footer></body></html>');
     w.document.close();
     setTimeout(function () { w.print(); }, 350);
   };
   Actions['aw-hist'] = function (ds) {
     var h = AW.hist[Number(ds.i)];
     if (!h) return;
-    AW.tool = h.k || AW.tool; AW.vals = h.vals || {}; AW.out = { k: h.k, name: h.name, html: h.html, q: h.q, at: h.at };
+    AW.tool = h.k || AW.tool; AW.vals = h.vals || {}; AW.out = { k: h.k, name: h.name, html: h.html, q: h.q, at: h.at, rev: h.rev || '', revSaved: !!h.revSaved };
     App.render();
   };
   Actions['aw-hist-clear'] = function () {

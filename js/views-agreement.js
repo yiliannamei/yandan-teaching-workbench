@@ -59,7 +59,7 @@
       ]},
     { id: 'update', ico: 'cal', t: '七、协议更新与生效日期',
       items: [
-        '本协议自 2026 年 12 月 22 日起生效，适用于燕丹学校教学工作台 v26.1 及后续兼容版本。',
+        '本协议自 2026 年 12 月 22 日起生效，适用于燕丹学校教学工作台 v29.0 评审就绪版及后续兼容版本。',
         '学校可根据法律法规与教学管理需要修订本协议；修订后会在本页更新版本号与生效日期，重要变更将通过站内通知告知师生与家长。',
         '继续使用本平台即视为知悉并同意当前版本；如不同意，请停止使用并联系管理员导出个人可公开数据。'
       ]}
@@ -86,7 +86,7 @@
       +     '<button type="button" class="btn" data-act="route" data-route="modqueue">审核与申诉</button>'
       +   '</div></div>'
       +   '<div class="idn-hero-side gov-side">'
-      +     '<div class="gov-side-n"><b>v26.1</b><span>当前版本</span></div>'
+      +     '<div class="gov-side-n"><b>v29.0</b><span>评审就绪版</span></div>'
       +     '<div class="gov-side-n"><b>2026-12-22</b><span>生效日期</span></div>'
       +     '<div class="gov-side-n"><b>校内</b><span>数据留存</span></div>'
       +   '</div>'

@@ -307,7 +307,7 @@
   }
 
   function docListPage() {
-    return '<div class="cd-hero"><div><h1>协作文档 <span class="aw-badge-ai">v23.0</span></h1>'
+    return '<div class="cd-hero"><div><h1>协作文档 <span class="aw-badge-ai">v29.0 评审就绪版</span></h1>'
       + '<p>一起写一份教案 / 听课记录 / 家长会方案：在线编辑、自动保存、版本对比、评论批注、任务分配、按教研组共享。<br>'
       + (serverMode() ? '当前：服务器共享模式 · 同事打开同一地址就能一起编辑。' : '当前：单机演示模式（只存本机）· 启动 server.py 后自动变成多人协作。') + '</p></div>'
       + '<div class="aw-actions"><button class="btn primary" data-act="cd-new" data-tpl="blank">+ 新建文档</button>'

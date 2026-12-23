@@ -383,7 +383,7 @@
   var LA = window.LESSONAI || (window.LESSONAI = {
     tab: 'new', cfgLoaded: false,
     photo: { dataUrl: '', url: '', note: '', mode: '', busy: false, name: '', visionUsed: false },
-    form: { title: '', subject: '', grade: '', topic: '', classSize: 40, beforeMin: 40 },
+    form: { title: '', subject: '数学', grade: '五年级', topic: '', ctype: '试卷讲评', classSize: 40, beforeMin: 40 },
     items: [{ no: '7', topic: '', err: '概念不清', wrong: '', total: '', note: '' }],
     cur: null, edit: null, note: '', afterMin: 15,
     busy: false, list: null, listLoaded: false, listLoading: false, localList: [], err: ''
@@ -436,6 +436,31 @@
     }
     if(srv() && curMe() && LA.tab === 'lib') laLoadList();
   }
+  /* v29：讲评提纲按学科与课型切换措辞，避免跨学科套话 */
+  function laSubjectTip(subject, topic){
+    var s = String(subject || '本学科').trim(), t = String(topic || '本单元').trim();
+    var map = {
+      '语文': { read: '朗读关键句并圈点批注', practice: '仿写一句并说明表达效果', trap: '把概括写成抄原文' },
+      '数学': { read: '画图或列表梳理数量关系', practice: '完成 1 道同考点变式并写清算理', trap: '只套公式不问适用条件' },
+      '英语': { read: '跟读画线句并替换关键词造句', practice: '同伴情景问答 1 组', trap: '逐字直译忽略句型与时态' },
+      '科学': { read: '对照实验记录找证据', practice: '设计 1 组对照验证猜想', trap: '凭一次现象直接下结论' },
+      '道德与法治': { read: '用「事实—规则—做法」辨析案例', practice: '写出 1 条可执行的改进做法', trap: '只表态不联系具体行为' },
+      '物理': { read: '画受力 / 过程图并核对单位', practice: '改 1 道条件变化的计算题', trap: '忽略公式适用条件' },
+      '化学': { read: '把实验现象与化学方程式对应', practice: '说明 1 个操作的安全理由', trap: '把现象直接当成结论' },
+      '生物学': { read: '对照结构图说明结构与功能', practice: '用图表解释 1 个生理过程', trap: '只背名称不作观察' },
+      '历史': { read: '把事件放回时间轴并核对史料', practice: '用 1 条史料支撑观点', trap: '脱离时代背景评价' },
+      '地理': { read: '在地图上定位并读图分析要素', practice: '比较 2 个区域的差异与成因', trap: '只记地名不看图' }
+    };
+    var v = map[s] || { read: '回看核心概念与解题步骤', practice: '完成 1 道同考点变式题', trap: '只记结论不究过程' };
+    return { s: s, t: t, read: v.read, practice: v.practice, trap: v.trap };
+  }
+  function laCtypeTip(ctype){
+    var c = String(ctype || '试卷讲评');
+    if(c === '作业讲评') return '聚焦作业中的共性错误与书写规范，先订正再变式，控制书面负担。';
+    if(c === '单元复习讲评') return '先按知识结构梳理「单元主干」，再以错题定位薄弱点，最后做综合迁移。';
+    if(c === '错题讲评') return '按错因分类讲评，先让学生自查错在第几步，再用同类题当场验证订正效果。';
+    return '先通报各题错误率与高频错因，再剖析典型错例，最后分层变式巩固。';
+  }
   function laLessonTexts(d){
     var lines = (d.outline || []).map(function(s){
       return (s.step || 0) + '. ' + (s.title || '') + '（' + (s.min || 0) + ' 分钟）：' + (s.points || []).join('；');
@@ -445,8 +470,9 @@
       basicText: (ex.basic || []).join('\n'), plusText: (ex.plus || []).join('\n'),
       extText: (ex.ext || []).join('\n'), homework: d.homework || '' };
   }
-  function laLocalLesson(items, classSize){
+  function laLocalLesson(items, classSize, subject, ctype, topic){
     var cfg = cfgNow();
+    var sp = laSubjectTip(subject, topic);
     var cards = ((cfg.lesson || {}).errCards || {});
     var rows = items.map(function(it){
       var total = parseInt(it.total, 10) || parseInt(classSize, 10) || 0;
@@ -459,26 +485,28 @@
     var high = rows.filter(function(r){ return r.rate >= 30; });
     if(!high.length) high = rows.slice(0, 3);
     var names = high.slice(0, 3).map(function(r){ return '第 ' + r.no + ' 题《' + r.topic + '》错误率 ' + r.rate + '%'; }).join('、');
-    var summary = '本班共统计 ' + rows.length + ' 道错题，其中 ' + high.length + ' 道错误率≥30%（' + names + '）。样本' + (rows.length < 3 ? '较少，建议补充同单元错题' : '来自教师提供的错题统计') + '，讲评时先解决高频错题，再当堂变式巩固。';
-    var outline = [{ step: 1, title: '数据回顾', min: 2, points: ['出示高频错题与错误率，让学生先自查错在第几步'] }];
+    var summary = '【' + sp.s + ' · ' + (ctype || '试卷讲评') + '】本班共统计 ' + rows.length + ' 道错题，其中 ' + high.length + ' 道错误率≥30%（' + names + '）。样本' + (rows.length < 3 ? '较少，建议补充同单元错题' : '来自教师提供的错题统计') + '；' + laCtypeTip(ctype) + '本学科易错提醒：' + sp.trap + '。';
+    var outline = [{ step: 1, title: '数据回顾', min: 2, points: ['出示高频错题与错误率，让学生先自查错在第几步', '明确本次讲评口径：' + (ctype || '试卷讲评')] }];
     var step = 2;
     high.slice(0, 3).forEach(function(r){
       var et = cards[r.err] || cards['方法不熟'] || {};
       outline.push({ step: step, title: '典型错例 · 第 ' + r.no + ' 题《' + r.topic + '》', min: 5,
-        points: ['错因归因：' + (et.why || '方法不熟'), '讲评要点：' + (et.teach || ''), '互动：请做对的同学说思路，同伴复述一遍'] });
+        points: ['错因归因：' + (et.why || '方法不熟'), '讲评要点：' + (et.teach || ''), sp.read, '互动：请做对的同学说思路，同伴复述一遍'] });
       step += 1;
     });
-    outline.push({ step: step, title: '错因归纳', min: 3, points: ['按错因分类张贴：概念 / 计算 / 审题 / 表达 / 方法 / 粗心', '同类题「先判断错因，再动笔」'] });
-    outline.push({ step: step + 1, title: '变式与分层练习', min: 10, points: ['基础层全员完成，提高层独立完成，拓展层选做', '教师巡视，重点看错题学生的订正过程'] });
+    outline.push({ step: step, title: '错因归纳', min: 3, points: ['按错因分类张贴：概念 / 计算 / 审题 / 表达 / 方法 / 粗心', '结合' + sp.s + '常见误区「' + sp.trap + '」对比正确做法', '同类题「先判断错因，再动笔」'] });
+    outline.push({ step: step + 1, title: '变式与分层练习', min: 10, points: ['基础层全员完成，提高层独立完成，拓展层选做', sp.practice, '教师巡视，重点看错题学生的订正过程'] });
     outline.push({ step: step + 2, title: '当堂检测与作业', min: 5, points: ['3 道同类题限时完成，当堂对答案、说错因', '作业：错题订正 + 同类题 2 道'] });
     var ex = { basic: [], plus: [], ext: [] };
     high.slice(0, 3).forEach(function(r){
       var et = cards[r.err] || cards['方法不熟'] || {};
       var lab = '第 ' + r.no + ' 题《' + r.topic + '》（' + r.err + '）：';
-      ex.basic.push(lab + (et.basic || '')); ex.plus.push(lab + (et.plus || '')); ex.ext.push(lab + (et.ext || ''));
+      ex.basic.push(lab + (et.basic || '') + ' 先辨析「' + sp.trap + '」。');
+      ex.plus.push(lab + (et.plus || '') + ' ' + sp.practice + '。');
+      ex.ext.push(lab + (et.ext || '') + ' 用' + sp.read + '，并说明判断依据。');
     });
     return { summary: summary, outline: outline, exercises: ex,
-      homework: '订正本次错题并写清错因；完成同类题 2 道（基础层）；学有余力完成拓展题 1 道。' };
+      homework: '订正本次错题并写清错因；完成同类题 2 道（基础层）；' + sp.practice + '（拓展层）。' };
   }
 
   function laHero(){
@@ -549,6 +577,9 @@
       +   '<label>讲评标题（选填）<input id="la-title" class="ai-inp" data-act="la-form" data-f="title" type="text" maxlength="60" value="' + E(f.title) + '" placeholder="如：分数加减法讲评课"></label>'
       +   '<label>学科<input id="la-subject" class="ai-inp" data-act="la-form" data-f="subject" type="text" maxlength="10" value="' + E(f.subject) + '" placeholder="如：数学"></label>'
       +   '<label>年级<input id="la-grade" class="ai-inp" data-act="la-form" data-f="grade" type="text" maxlength="10" value="' + E(f.grade) + '" placeholder="如：五年级"></label>'
+      +   '<label>讲评课型<select id="la-ctype" class="ai-inp" data-act="la-form" data-f="ctype">'
+      +     ['试卷讲评', '作业讲评', '单元复习讲评', '错题讲评'].map(function(o){ return '<option' + (f.ctype === o ? ' selected' : '') + '>' + o + '</option>'; }).join('')
+      +   '</select></label>'
       +   '<label>课题 / 单元<input id="la-topic" class="ai-inp" data-act="la-form" data-f="topic" type="text" maxlength="40" value="' + E(f.topic) + '" placeholder="如：分数的加法和减法"></label>'
       +   '<label>班级人数<input id="la-class" class="ai-inp" data-act="la-form" data-f="classSize" type="number" min="0" max="200" value="' + E(f.classSize) + '"></label>'
       +   '<label>使用前耗时（分钟）<input id="la-before" class="ai-inp" data-act="la-form" data-f="beforeMin" type="number" min="0" max="240" value="' + E(f.beforeMin) + '"></label>'
@@ -808,7 +839,7 @@
     if(!items.length){ toast('请至少填写 1 道错题（题号、知识点、错因、错人数）'); return; }
     if(!srv()){
       var t0 = Date.now();
-      var draft = laLocalLesson(items, LA.form.classSize);
+      var draft = laLocalLesson(items, LA.form.classSize, LA.form.subject, LA.form.ctype, LA.form.topic);
       if(!draft){ toast('错题数据不足，请检查错人数'); return; }
       var title = String(LA.form.title || '').trim() || ([LA.form.grade, LA.form.topic || LA.form.subject || '作业'].join(' ').trim() + ' 讲评课');
       var txt = laLessonTexts(draft);
@@ -831,7 +862,7 @@
     var btn = document.getElementById('la-gen-btn');
     if(btn){ btn.disabled = true; btn.textContent = '正在生成讲评提纲…'; }
     Net.req('ai/lessons/gen', { method: 'POST', body: {
-      title: LA.form.title, subject: LA.form.subject, grade: LA.form.grade, topic: LA.form.topic,
+      title: LA.form.title, subject: LA.form.subject, grade: LA.form.grade, topic: LA.form.topic, ctype: LA.form.ctype,
       classSize: parseInt(LA.form.classSize, 10) || 0, beforeMin: parseInt(LA.form.beforeMin, 10) || 40,
       photoUrl: /^\/share_files\//.test(LA.photo.url || '') ? LA.photo.url : '',
       items: items.map(function(it){
@@ -841,12 +872,21 @@
     } }).then(function(d){
       LA.busy = false;
       if(!d.ok){
-        toast(d.error || '生成失败');
+        var errMsg = d.error || '生成失败';
+        if(/429|操作过于频繁|too many/i.test(errMsg)) errMsg = '当前咨询较集中，请稍候 2 秒重试';
+        toast(errMsg);
         if(btn){ btn.disabled = false; btn.textContent = '生成讲评提纲与分层练习'; }
         return;
       }
       LA.cur = d.record || null;
       LA.edit = (LA.cur && LA.cur.draftText) || {};
+      /* v29：服务端模板返回后补一行学科与课型适配提示，供教师直接修改 */
+      var sp = laSubjectTip(LA.form.subject, LA.form.topic);
+      var tip = '【' + sp.s + ' · ' + (LA.form.ctype || '试卷讲评') + '适配提示】' + laCtypeTip(LA.form.ctype)
+        + '本学科建议：' + sp.read + '；易错提醒：' + sp.trap + '。';
+      if(LA.edit && typeof LA.edit.summary === 'string' && LA.edit.summary.indexOf('适配提示') < 0){
+        LA.edit.summary = tip + '\n' + LA.edit.summary;
+      }
       LA.note = ''; LA.afterMin = 15;
       App.render();
       toast((LA.cur && LA.cur.mode === 'online') ? '已由外部模型生成，请审阅修改' : '已用本地模板生成（数据不出校），请审阅修改');

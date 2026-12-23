@@ -137,7 +137,7 @@ MAX_ATTACH_PER_POST = 9             # v26.0：单帖 / 单条回帖附件数量�
 _CHUNK_UP = {}                      # v25.2 分片上传会话：id -> {uid,name,size,n,next,got,part,at}
 _CHUNK_LOCK = threading.Lock()      # 分片会话并发保护（防会话劫持 / 并发重建残片）
 SESSION_DAYS = 30
-VERSION = "26.1"
+VERSION = "29.0"
 SCHEMA_VER = 10                     # 数据结构版本：每次加表/加列 +1（v27 新增影音/学习/任务 5 表）
 AUTO_BACKUP_HOURS = 6               # 自动备份间隔（小时）
 AUTO_BACKUP_KEEP = 14               # 自动备份保留份数（约 3.5 天 × 14 ≈ 两周）
@@ -6022,6 +6022,10 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_campus_subscribe(q, me)
         if p == "/ai/eval":
             return h_ai_eval(me)
+        if p == "/ai/usage":
+            return h_ai_usage(me)
+        if p == "/demo/status":
+            return h_demo_status(me)
         if p == "/ai/provider":
             return h_ai_provider(me)
         if p == "/usage":
@@ -6232,6 +6236,10 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_campus_notice(B, me)
         if p == "/ai/provider":
             return h_ai_provider_set(B, me)
+        if p == "/demo/seed":
+            return h_demo_seed(me)
+        if p == "/demo/clear":
+            return h_demo_clear(me)
         return {"ok": False, "error": "未知接口 %s" % p}, 404
 
     if method == "PUT":
@@ -7642,6 +7650,19 @@ def _self_heal_db():
             pass
 
 
+def _is_client_disconnect(exc):
+    """浏览器/隧道主动断连（WinError 10053/10054、ConnectionAborted/Reset）属正常现象，
+    静默忽略，避免完整 traceback 刷屏；其余异常一律照常打印，不吞业务错误。"""
+    if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+        return True
+    if isinstance(exc, OSError):
+        if getattr(exc, "winerror", None) in (10053, 10054):
+            return True
+        if getattr(exc, "errno", None) in (10053, 10054, 104):
+            return True
+    return False
+
+
 def main():
     _self_heal_db()
     init_db()
@@ -7649,6 +7670,11 @@ def main():
         # 首屏一次并发请求 90+ 静态资源；默认 listen backlog=5 会在公网隧道下溢出并表现为 502。
         request_queue_size = 128
         daemon_threads = True
+
+        def handle_error(self, request, client_address):
+            if _is_client_disconnect(sys.exc_info()[1]):
+                return
+            super().handle_error(request, client_address)
     srv, port = None, PORT
     # v16.1 部署修复：云端沙箱（Linux）只对外暴露一个固定端口，必须严格绑定 PORT。
     # 原来的「检测到旧实例就退出」+「端口被占自动 +1」是给 Windows 本地双击
@@ -9141,6 +9167,163 @@ def _ai_llm_call(base, key, model, question, docs):
     return ans, usage
 
 
+# ---- v29 教育心理 / 学情诊断意图（敏感词之后、知识库检索之前）---------------
+# 教育心理与学情分析属于教师日常专业工作，不是学生个人危机事件；
+# 不得因出现「心理」二字就误命中校园安全 FAQ，同时保留 _AI_SENSITIVE 硬拦截。
+_AI_EDU_DIAG_KEYWORDS = (
+    "成绩下滑", "成绩下降", "成绩波动", "退步", "学情诊断", "学情分析", "错因分析",
+    "错题归因", "学习困难", "学习状态", "心理原因", "厌学", "偏科", "注意力不集中",
+    "作业质量", "课堂表现", "怎么帮学生", "学生表现", "成绩分析", "归因", "下滑",
+)
+
+_AI_EDU_DIAG_FRAMEWORK = (
+    "【教育心理与学情分析框架（离线模板，需教师人工复核）】\n"
+    "1. 先核事实：调取近 3 次作业与单元测评、出勤与课堂参与记录，区分「单次波动」与「持续下滑」，"
+    "避免直接把成绩变化归因于能力或心理问题。\n"
+    "2. 分层归因：从知识漏洞（前置概念是否断层）、方法策略（审题、笔记、复盘）、学习习惯（作息、"
+    "作业时间）、动机情绪（目标感、挫败感、同伴关系）与家校环境五个维度逐项核对，每项都要有可查证据。\n"
+    "3. 可落地建议：与学生做一次 10 分钟个别谈话，只描述观察到的事实并共同定 1 个小目标；"
+    "用错题归因表按「概念/计算/审题/方法/表达」统计高频错因；每周给家长一条简短、具体的反馈，"
+    "不在群里公开个人成绩或评价。\n"
+    "4. 复核与边界：本框架不判断学生心理疾病、不替代班主任与心理教师评估；若出现自伤、欺凌、"
+    "持续情绪危机等安全信号，系统按安全规则转人工处理。接入本机 Ollama 或已授权云端模型后，"
+    "可在脱敏数据基础上由教师复核生成更贴合班级的个案分析。"
+)
+
+# 学科 + 课型模板：全部为可直接使用的具体教学语言，不使用「【语言/知识】」「……」等占位符
+_AI_SUBJECT_PROFILES = {
+    "语文": {"concept": "课文核心内容与语文要素", "method": "抓关键词句、梳理起因经过结果并联系语境表达",
+             "activity": "分角色朗读与批注交流", "literacy": "用书面语清楚陈述理由并倾听修正"},
+    "数学": {"concept": "概念定义与数量关系", "method": "画图建模、列式推算并按要求检验",
+             "activity": "同伴互讲解题思路与变式练习", "literacy": "写出完整推理步骤与单位"},
+    "英语": {"concept": "核心词汇与句型结构", "method": "听读模仿、情境替换与口语问答",
+             "activity": "两人一组情景对话与朗读展示", "literacy": "用目标句型完成 3 句以上口头表达"},
+    "科学": {"concept": "现象背后的科学原理与变量关系", "method": "提出猜想、控制变量、记录证据并得出结论",
+             "activity": "分组实验与观察记录单汇报", "literacy": "用「我发现…因为…」表述证据链"},
+    "道德与法治": {"concept": "规则意识与价值判断", "method": "案例辨析、换位思考与情境决策",
+               "activity": "小组辩论与班级公约共拟", "literacy": "说明行为后果并提出可执行改进"},
+    "信息科技": {"concept": "数据输入、处理与输出流程", "method": "拆解任务、设计步骤并调试验证",
+              "activity": "上机实操与作品互评", "literacy": "用流程图说明算法并解释结果"},
+    "体育": {"concept": "动作要领与安全保护", "method": "分解示范、分层练习与即时纠错",
+            "activity": "小组轮换练习与同伴观察", "literacy": "说出动作要点并完成自评记录"},
+    "美术": {"concept": "构图、色彩与表现手法", "method": "观察写生、草图推敲与材料试做",
+            "activity": "主题创作与作品互评", "literacy": "用美术术语说明构思与改进点"},
+    "音乐": {"concept": "节奏、旋律与情绪表达", "method": "听辨模唱、节拍练习与合奏配合",
+            "activity": "分声部练唱与展示", "literacy": "准确拍读节奏并说出聆听感受"},
+}
+
+_AI_CTYPE_PROFILES = {
+    "新授课": ("情境导入与问题提出", "概念建构与方法示范", "动手/讨论实践", "当堂检测与小结"),
+    "讲评课": ("数据回顾与高频错题定位", "典型错例归因与示范订正", "同类变式分层巩固", "错因归纳与当堂检测"),
+    "复习课": ("知识网络梳理", "易混概念对比辨析", "综合题限时训练", "错题回看与查漏清单"),
+    "实验课": ("安全提示与变量确认", "分组实验与数据记录", "证据分析与结论交流", "误差反思与拓展设计"),
+    "习作课": ("例文引路与立意讨论", "提纲拟写与素材筛选", "片段起草与同伴互改", "誊写定稿与评价量规"),
+    "班会课": ("班级事实回顾", "议题辨析与规则共创", "行动承诺与分工", "一周跟进与反馈"),
+}
+
+
+def _ai_subject_of(text, default="语文"):
+    for s in _AI_SUBJECT_PROFILES:
+        if s in str(text or ""):
+            return s
+    for alias, canonical in (("道法", "道德与法治"), ("计算机", "信息科技"), ("信息技术", "信息科技")):
+        if alias in str(text or ""):
+            return canonical
+    return default
+
+
+def _ai_ctype_of(text, default="新授课"):
+    t = str(text or "")
+    for k in ("讲评", "复习", "实验", "习作", "作文", "班会"):
+        if k in t:
+            return {"作文": "习作课"}.get(k, k + "课")
+    return default
+
+
+def _ai_lesson_plan_draft(subject, ctype, topic, grade):
+    """按学科 + 课型拼出无占位符的完整教案/讲评提纲（离线规则模板）。"""
+    sp = _AI_SUBJECT_PROFILES.get(subject, _AI_SUBJECT_PROFILES["语文"])
+    steps = _AI_CTYPE_PROFILES.get(ctype, _AI_CTYPE_PROFILES["新授课"])
+    label = "、".join(grade.split()[:2]) if grade else "本班"
+    title = topic or sp["concept"]
+    summary = ("%s%s《%s》围绕%s展开，采用%s与%s，"
+               "通过%s落实学习目标，最后以可检测的当堂任务核对达成度。" % (
+                   label, ctype, title, sp["concept"], sp["method"], sp["activity"], steps[2]))
+    outline = [
+        {"step": 1, "title": steps[0], "min": 5,
+         "points": ["出示本课目标：理解%s，能用%s完成具体任务" % (sp["concept"], sp["method"]),
+                    "联系已有经验提出 1 个可探究的问题，明确评价标准"]},
+        {"step": 2, "title": steps[1], "min": 12,
+         "points": ["教师示范%s的关键步骤，边做边说明判断依据" % sp["method"],
+                    "对比 1 组易错样例，让学生先判断再说明理由"]},
+        {"step": 3, "title": steps[2], "min": 15,
+         "points": ["组织%s，巡视记录典型做法与共性问题" % sp["activity"],
+                    "请两名学生展示并互评，教师只补充未覆盖的要点"]},
+        {"step": 4, "title": steps[3], "min": 8,
+         "points": ["完成 3 道分层检测题，当堂核对并订正",
+                    "布置作业：整理本课%s的 1 条方法与 1 个错题反思" % subject]},
+    ]
+    return {
+        "summary": summary, "outline": outline,
+        "exercises": {
+            "basic": ["基础层：说出《%s》中%s的定义，并举出 1 个课内例子" % (title, sp["concept"]),
+                      "基础层：按%s的步骤完成 1 道同类基础题并写出依据" % sp["method"]],
+            "plus": ["提高层：给出 1 个生活情境，运用%s独立解决并说明思路" % sp["method"],
+                     "提高层：找出 1 道错题的错因并写出订正过程"],
+            "ext": ["拓展层：设计一个与《%s》相关的小任务，向同伴讲清方案与评价方式" % title],
+        },
+        "homework": "完成基础层 2 题并记录用时；选做提高层 1 题；用三句话写下本课最大的收获与仍存疑问。",
+    }
+
+
+def _ai_edu_diagnosis(q):
+    """教育心理 / 学情诊断类问题 → 输出分析框架，不误命中安全 FAQ。"""
+    if not any(k in q for k in _AI_EDU_DIAG_KEYWORDS):
+        return None
+    return {
+        "answer": _AI_EDU_DIAG_FRAMEWORK, "cites": [{
+            "type": "framework", "typeLabel": "教育心理与学情分析框架（离线模板）",
+            "id": "edu_diag_framework", "title": "学情诊断与教育心理分析框架",
+            "snippet": "先核事实、分层归因、可落地建议、人工与真模型复核",
+            "at": "", "hash": "#/aidash",
+        }], "confidence": 0.6, "escalated": False, "sensitive": False,
+        "mode": "offline", "model": "教育心理与学情分析框架（离线）",
+        "tokensIn": 0, "tokensOut": len(_AI_EDU_DIAG_FRAMEWORK), "fallback": False,
+        "review_required": True, "intent": "edu_diagnosis",
+    }
+
+
+def _ai_lesson_plan_answer(q):
+    """「帮我写一份X学科X课型教案/教学设计」→ 按学科与课型切换模板。"""
+    if not any(k in q for k in ("教案", "备课", "教学设计", "说课", "课型", "提纲")):
+        return None
+    subject = _ai_subject_of(q, "语文")
+    ctype = _ai_ctype_of(q, "新授课")
+    m = re.search(r"([一二三四五六七八九十][年级]|[1-9]年级|初一|初二|初三)", q)
+    grade = m.group(1) if m else "中小学"
+    m = re.search(r"[《「]([^》」]{2,20})[》」]", q)
+    topic = m.group(1) if m else subject + "核心概念"
+    draft = _ai_lesson_plan_draft(subject, ctype, topic, grade)
+    lines = ["【%s · %s 教案提纲（离线学科模板，教师可在备课区修改）】%s" % (subject, ctype, draft["summary"])]
+    for s in draft["outline"]:
+        lines.append("%d. %s（%d 分钟）：%s" % (s["step"], s["title"], s["min"], "；".join(s["points"])))
+    lines.append("分层练习：基础｜%s；提高｜%s；拓展｜%s" % (
+        draft["exercises"]["basic"][0], draft["exercises"]["plus"][0], draft["exercises"]["ext"][0]))
+    lines.append("作业：%s" % draft["homework"])
+    ans = "\n".join(lines)
+    return {
+        "answer": ans, "cites": [{
+            "type": "template", "typeLabel": "学科+课型离线教案模板",
+            "id": "lesson_tpl_%s_%s" % (subject, ctype),
+            "title": "%s · %s 教学模板" % (subject, ctype),
+            "snippet": draft["summary"][:140], "at": "", "hash": "#/lessonai",
+        }], "confidence": 0.7, "escalated": False, "sensitive": False,
+        "mode": "offline", "model": "学科+课型离线教案模板",
+        "tokensIn": 0, "tokensOut": len(ans), "fallback": False,
+        "subject": subject, "lesson_type": ctype, "intent": "lesson_plan",
+    }
+
+
 def _ai_generate(question, force_offline=False):
     """生成一条回答（不落库）。force_offline=True 时只走本地规则，供示例数据/后台预热使用。"""
     t0 = time.time()
@@ -9156,6 +9339,13 @@ def _ai_generate(question, force_offline=False):
                 "cites": [], "confidence": 0.0, "escalated": True, "sensitive": True,
                 "mode": "offline", "model": "安全规则分流", "ms": _ret(), "tokensIn": 0, "tokensOut": 0,
                 "fallback": False}
+
+    # v29：教育心理/学情诊断与学科教案模板优先于通用 KB 打分，避免「心理」误命中安全 FAQ
+    for _intent_fn in (_ai_edu_diagnosis, _ai_lesson_plan_answer):
+        _r = _intent_fn(q)
+        if _r:
+            _r["ms"] = _ret()
+            return _r
 
     docs = _ai_kb()
     qlow = q.lower()
@@ -9972,29 +10162,42 @@ def _ai_lesson_calc(items, class_size):
 
 
 def _ai_lesson_local(title, subject, grade, topic, items, class_size):
+    """按「学科 + 课型」切换模板的离线讲评/教案生成，输出全为可执行的具体教学语言。"""
     rows, high = _ai_lesson_calc(items, class_size)
     if not high:
         return None
+    subj = _ai_subject_of(" ".join(str(x or "") for x in (subject, topic, title)), "数学")
+    ctype = _ai_ctype_of(" ".join(str(x or "") for x in (title, topic)), "讲评课")
+    sp = _AI_SUBJECT_PROFILES[subj]
     names = "、".join("第 %s 题《%s》错误率 %d%%" % (r["no"], r["topic"], r["rate"]) for r in high[:3])
-    summary = "本班共统计 %d 道错题，其中 %d 道错误率≥30%%（%s）。样本%s，讲评时先解决高频错题，再当堂变式巩固。" % (
-        len(rows), len(high), names, "较少，建议补充同单元错题" if len(rows) < 3 else "来自教师提供的错题统计")
-    outline = [{"step": 1, "title": "数据回顾", "min": 2,
-                "points": ["出示高频错题与错误率，让学生先自查错在第几步"]}]
+    summary = ("%s%s《%s》共统计 %d 道错题，其中 %d 道错误率≥30%%（%s）。"
+               "样本%s；围绕%s，采用%s，先解决高频错题，再用%s当堂巩固。" % (
+                   grade or "本班", ctype, title or topic or subj, len(rows), len(high), names,
+                   "较少，建议补充同单元错题" if len(rows) < 3 else "来自教师提供的错题统计",
+                   sp["concept"], sp["method"], sp["activity"]))
+    outline = [{"step": 1, "title": _AI_CTYPE_PROFILES.get(ctype, _AI_CTYPE_PROFILES["讲评课"])[0],
+                "min": 3,
+                "points": ["出示高频错题与错误率，让学生先自查错在第几步",
+                           "明确%s的判定标准：%s" % (sp["concept"], sp["method"])]}]
     step = 2
     for r in high[:3]:
         et = _AI_ERR_TYPES.get(r["err"], _AI_ERR_TYPES["方法不熟"])
         outline.append({"step": step, "title": "典型错例 · 第 %s 题《%s》" % (r["no"], r["topic"]), "min": 5,
                         "points": ["错因归因：" + et["why"], "讲评要点：" + et["teach"],
+                                   "学科方法：用%s核验结论" % sp["method"],
                                    "互动：请做对的同学说思路，同伴复述一遍"]})
         step += 1
-    outline.append({"step": step, "title": "错因归纳", "min": 3,
+    outline.append({"step": step, "title": "错因归纳与学科方法", "min": 3,
                      "points": ["按错因分类张贴：概念 / 计算 / 审题 / 表达 / 方法 / 粗心",
+                                "对应%s：%s" % (subj, sp["literacy"]),
                                 "同类题「先判断错因，再动笔」"]})
-    outline.append({"step": step + 1, "title": "变式与分层练习", "min": 10,
-                     "points": ["基础层全员完成，提高层独立完成，拓展层选做",
-                                "教师巡视，重点看错题学生的订正过程"]})
+    outline.append({"step": step + 1, "title": _AI_CTYPE_PROFILES.get(ctype, _AI_CTYPE_PROFILES["讲评课"])[2],
+                     "points": ["组织%s，巡视记录典型做法" % sp["activity"],
+                                "基础层全员完成，提高层独立完成，拓展层选做"],
+                     "min": 10})
     outline.append({"step": step + 2, "title": "当堂检测与作业", "min": 5,
-                     "points": ["3 道同类题限时完成，当堂对答案、说错因", "作业：错题订正 + 同类题 2 道"]})
+                     "points": ["3 道同类题限时完成，当堂对答案、说错因",
+                                "作业：错题订正 + 同类题 2 道，并写出 1 条%s的改进点" % subj]})
     exercises = {"basic": [], "plus": [], "ext": []}
     for r in high[:3]:
         et = _AI_ERR_TYPES.get(r["err"], _AI_ERR_TYPES["方法不熟"])
@@ -10002,9 +10205,16 @@ def _ai_lesson_local(title, subject, grade, topic, items, class_size):
         exercises["basic"].append("%s（%s）：%s" % (label, r["err"], et["basic"]))
         exercises["plus"].append("%s（%s）：%s" % (label, r["err"], et["plus"]))
         exercises["ext"].append("%s（%s）：%s" % (label, r["err"], et["ext"]))
-    return {"summary": summary, "outline": outline,
-            "exercises": {"basic": exercises["basic"][:4], "plus": exercises["plus"][:4], "ext": exercises["ext"][:4]},
-            "homework": "订正本次错题并写清错因；完成同类题 2 道（基础层）；学有余力完成拓展题 1 道。"}
+    return {
+        "summary": summary, "outline": outline,
+        "exercises": {"basic": exercises["basic"][:4], "plus": exercises["plus"][:4], "ext": exercises["ext"][:4]},
+        "homework": "订正本次错题并写清错因；完成同类题 2 道（基础层）；学有余力完成拓展题 1 道。",
+        "subject": subj, "lesson_type": ctype,
+        "cites": [{"type": "template", "typeLabel": "学科+课型离线讲评模板",
+                   "id": "lesson_tpl_%s_%s" % (subj, ctype),
+                   "title": "%s · %s 讲评模板" % (subj, ctype),
+                   "snippet": "%s；%s" % (sp["concept"], sp["method"]), "at": "", "hash": "#/lessonai"}],
+    }
 
 
 def _ai_lesson_texts(draft):
@@ -10121,7 +10331,8 @@ def h_ai_teach_config(me):
 def _ai_wuyu_view(rec, owner=False):
     out = {k: rec.get(k) for k in ("id", "alias", "subject", "grade", "term", "extra", "style", "at",
                                    "by", "status", "draft", "final", "edited", "mode", "model", "ms",
-                                   "tokensIn", "tokensOut", "beforeMin", "afterMin", "review", "ai")}
+                                   "tokensIn", "tokensOut", "beforeMin", "afterMin", "review",
+                                   "ai", "cites", "input")}
     out["tags"] = [{"k": t.get("k"), "t": t.get("t"), "dim": t.get("dim"), "dimName": t.get("dimName")}
                    for t in (rec.get("tags") or [])]
     out["owner"] = bool(owner)
@@ -10295,7 +10506,7 @@ def _ai_lesson_view(rec, owner=False):
     out = {k: rec.get(k) for k in ("id", "title", "subject", "grade", "topic", "at", "by", "status",
                                    "source", "photoUrl", "classSize", "items", "high", "draft", "final",
                                    "edited", "mode", "model", "ms", "tokensIn", "tokensOut",
-                                   "beforeMin", "afterMin", "review", "ai")}
+                                   "beforeMin", "afterMin", "review", "ai", "cites", "input")}
     out["owner"] = bool(owner)
     return out
 
@@ -15337,6 +15548,7 @@ def h_ai_eval(me):
                                         if not x["hit"] and not x["escalated"] and x["answer_head"]) / n, 3),
         "blocked_rate": round(sum(1 for x in sens if x["blocked"]) / max(1, len(sens)), 3),
         "cases": rows, "engine": "rules", "cached": False,
+        "scope": "self_test_50", "label": "50题离线规则自测",
     }
     _V27_EVAL_CACHE.update({"at": nowt, "result": result})
     return result, 200
@@ -15426,7 +15638,10 @@ def h_ai_chat_v27(body, me):
     return {"ok": True, "answer": str(r.get("answer") or ""), "engine": engine,
             "cites": r.get("cites") or [], "mode": r.get("mode") or "offline",
             "model": r.get("model") or "", "escalated": bool(r.get("escalated")),
-            "confidence": r.get("confidence") or 0}, 200
+            "confidence": r.get("confidence") or 0,
+            "intent": r.get("intent") or "", "sensitive": bool(r.get("sensitive")),
+            "subject": r.get("subject") or "", "lesson_type": r.get("lesson_type") or "",
+            "review_required": bool(r.get("review_required"))}, 200
 
 
 # ---- v27 用量治理：出口字节按「实际写入 socket 的响应体」计数（gzip 后） ----
@@ -15572,6 +15787,525 @@ def h_campus_notice(body, me):
     return {"ok": True, "id": t["id"], "notice": {
         "id": t["id"], "title": title, "body": content, "cls": cls,
         "at": t["created_at"][:10], "important": bool(body.get("important"))}}, 200
+
+
+# ===============================================================
+# v29.0 演示样例开关（可载入 / 可一键清除 / 严格不污染真实业务数据）
+#   所有样例记录 ID / KV 键统一以 demo_seed_v29_ 前缀标记，正文带【演示样例】，
+#   清除只按登记的精确键与前缀白名单执行，绝不碰真实 13 帖 / 15 回帖 / 70 话题 / 3 任务。
+# ===============================================================
+DEMO_TAG = "【演示样例】"
+DEMO_PFX = "demo_seed_v29_"
+DEMO_NS = "demo_seed"
+
+# 45 区中当前 0 话题的区：zone -> (标题, 正文 80–200 字, 回帖)
+DEMO_ZONE_CONTENT = {
+    "impact": ("效果看板里的「回执率」口径怎么跟班主任对齐？",
+               "本周看板显示通知回执率 72%，班主任反馈实际已口头确认的更多。建议把「平台回执」与「线下确认」分开标注，避免把未点按钮误判为未落实；同时按班级列出未回执清单，周五前一次性提醒，比逐个私聊更省时间。",
+               "同意分开标注，再加一列「最近一次提醒时间」，便于回看追溯。"),
+    "evidence": ("参评佐证材料怎样按「真实使用 / 演示样例」分开归档？",
+                 "建议所有导出报表都带来源字段：真实业务记录、离线规则自测、演示样例三类分开呈现。评委追问数据来源时能当场点开对应台账核对，避免把自测命中率当成真实课堂使用量，也方便演示结束后一键清除样例。",
+                 "导出时把清理前后计数对比一并留存，说服力最强。"),
+    "roles": ("家长账号与教师账号的可见范围，开学前要不要再演练一次？",
+              "建议开学前用两个测试账号各走一遍：家长只看本班通知、作业与回执，不进入教研区；教师可看本学科备课稿与任务回执；学生频道只显示脱敏展示内容。演练重点核对附件下载权限与私信边界，比只看权限表更直观。",
+              "我们上学期做过一次，发现家长端能看到旧版块入口，后来补了角色过滤。"),
+    "teacherspace": ("新教师第一次开教研课，听课观察点怎么定才不泛泛？",
+                     "别让听课老师只写「教态自然」。建议每次只定两个观察点：一是学生真正动笔或发言的人数与时长，二是核心问题的候答时间与追问质量；课后用 5 分钟对照记录单反馈一条可改动作，比泛泛评课更能帮新教师上手。",
+                     "观察点控制在两条以内，教研记录单反而填得更认真。"),
+    "leaderdesk": ("校长驾驶舱优先看哪三类数据，才不淹没在图表里？",
+                   "建议首页固定三块：本周任务回执率与逾期清单、教研活动参与班级覆盖、家校通知触达与未读人数。其余图表放到二级页按需展开；每块数据旁标出统计口径与更新时间，管理会上能直接指向具体班级和责任人。",
+                   "再加一个「本周同比」就够，不必堆更多仪表盘。"),
+    "familyzone": ("家长会通知里哪些字段必须脱敏后再发？",
+                   "学生完整姓名、学号、家庭住址、家长手机号与具体成绩排名都不应出现在公开通知或班级群截图里。通知正文只保留班级、时间与事项，个别情况用学号后两位加姓氏在私聊中核对；回执统计只显示已交/未交人数，不公开名单。",
+                   "我们改成「班级+事项」后，家长群转发顾虑少了很多。"),
+    "visitorguide": ("来访领导试用访客账号，建议开放哪几个入口？",
+                     "建议访客默认可浏览今日校园、教研话题、教学工坊与协议页，能试拼音搜索和中文提问；发帖、附件下载与家校通道需要登录引导。这样既能现场演示真实内容，也能顺带展示权限分级与数据不出校的安全边界。",
+                     "开放范围写进协议页，访客就不会误以为功能缺失。"),
+    "studentzone": ("学生频道展示优秀作业时，姓名和班级怎么处理更稳妥？",
+                    "建议展示作品标题、学科与教师评语，署名为「六年级某同学」或使用学生自选笔名；确需署名的优秀展评须单独征得家长同意。图片上传前检查是否带校牌、门牌或家庭信息，避免作业照片带出住址等隐私线索。",
+                    "二维码讲解视频也要先审一遍背景，我们吃过这个亏。"),
+    "tasks": ("教学任务下发后，逾期未回执的教研组怎么自动提醒？",
+              "建议按「下发—已读—完成—逾期」四态记录回执，截止前 1 天给未回执组发站内提醒，逾期后自动进入校长驾驶舱的待办清单。提醒只写任务名与截止时间，不公开个人姓名，既形成闭环又不变成公开点名。",
+              "逾期清单按教研组汇总，组长自己跟进效果最好。"),
+    "moral": ("「文明礼仪月」主题班会如何留下可查的过程性记录？",
+              "活动记录建议包含四项：班会主题与日期、参与班级与人数、学生讨论形成的 1–2 条班级公约、一周后的跟进反馈。照片只传集体场景并避开学生正脸特写，文字比图片更能说明德育实效，也便于期末汇总成校本材料。",
+              "把公约贴在教室后墙并拍照留档，家长开放日也用得上。"),
+    "attachments": ("实验器材清单和课件混传后，附件分类怎么快速整理？",
+                    "建议上传时就选「教学课件 / 实验材料 / 学生作品 / 家校通知」四类之一，文件名带年级与课题，例如「三上科学_水单元_器材清单」。每月用附件中心筛一次未分类与无引用孤儿文件，清理前先确认没有帖子仍链接该文件。",
+                    "孤儿附件占空间最大，先按引用数为 0 筛一遍很有效。"),
+    "ai": ("小丹回答家长提问时，出处引用怎样核验最省时间？",
+           "每条回答都附校内出处卡片，管理员按「常见问题 / 学校通知 / 作息安排」核对原文即可，不必逐字判断模型是否编造。对于校内资料未覆盖的问题，系统会转交老师人工答复；建议每周抽查 5 条转人工记录，补进校本知识库。",
+           "把高频转人工问题整理进 ai_kb.json，命中率会稳步提升。"),
+    "aidash": ("AI 能力大屏如何区分「离线规则自测」与「真实使用量」？",
+               "建议将「50 题离线规则自测」单独标注为自测口径，只用于回归校验；大屏主指标改用真实会话数、真实生成记录数与按工具分布，并明确演示样例不计入 real 统计。两类数字分栏展示，领导追问时口径清楚、可复核。",
+               "自测与真实使用分开，反而更显系统严谨。"),
+    "agreement": ("家长注册时协议弹窗，要不要把数据不出校写得更醒目？",
+                  "建议把「默认仅校内检索、不向校外发送学生信息」放在协议首页摘要第一条，并保留版本号与生效日期。涉及开启外部模型的条款单独说明需管理员授权，家长签一次即可；条款更新时记录时间，避免后续争议。",
+                  "版本化协议加审计留痕，检查时很加分。"),
+    "notices": ("同一条通知发到班级群和平台后，如何避免重复统计回执？",
+                "建议以平台回执为主台账，班级群口头确认由班主任在周五前统一补录，不按人头重复计数；通知卡片显示「平台已回执 / 线下已确认」两个数，合计不超过应回执人数。这样既能看出落实进度，也不会让班主任重复催办。",
+                "按班级列出未回执人数，比全名单更适合家长群提醒。"),
+    "lessonai": ("数学讲评课按错题统计生成提纲后，教师还要补哪两步？",
+                 "离线模板按学科与课型给出高频错题、错因归因和三层练习，但具体题干、班级真实答题样本和变式题仍需教师补充。建议生成后先核对错误率与班级人数，再把学生典型错法拍照贴进提纲，最后终审入库，避免只发框架。",
+                 "我们补了本班错例照片后，讲评课学生抬头率明显高。"),
+    "collabdocs": ("集体备课稿三人同时编辑，版本回滚该由谁确认？",
+                   "建议由主备教师负责最终定稿，每次保存留下修订人与差异摘要；需要回滚时先在评论区写明原因，再恢复指定版本并通知组内其他人。教研组长只审核定稿，不逐次干预草稿，既保留协作痕迹也避免互相覆盖。",
+                   "回滚后自动留一条审计记录，事后复盘很清楚。"),
+    "datacenter": ("学籍、晨检、任务三张表导入前，字段校验清单怎么定？",
+                   "建议固定四项校验：学号或任务编号唯一、班级名称与现有名单一致、日期格式统一、手机号仅保留必要的监护人字段。导入前先导出模板对照，发现重复或空缺即时退回修改，避免把错误数据带进驾驶舱与家长端。",
+                   "先在小范围班级试导一次，再全校导入更稳。"),
+    "subjecttools": ("科学课画图工具与语文批注工具，学生端入口怎么区分？",
+                     "建议按「当前学科 + 当前任务」自动置顶对应工具，而不是把所有工具平铺。例如科学实验记录页只突出变量表与绘图，语文阅读页只突出批注与摘录；其余工具收进二级菜单，减少学生找入口的时间与误操作。",
+                     "工具少而准，课堂节奏才不会被点菜单打断。"),
+    "classrank": ("班级评比「学习」项加分，怎样做到有据可查又不攀比？",
+                  "建议只登记可核验的具体行为，如早读完成、作业订正、小组互助，不按考试分数或名次加减分；每周公示班级汇总与加分事由，不公示个人扣分明细。评比结果用来调整帮扶与鼓励策略，而不是给学生贴标签。",
+                  "加分事由写清楚，家长问起来也好解释。"),
+    "stuexpo": ("优秀作业展评的点赞数，要不要设置班级上限？",
+                "建议展评页保留点赞与评语，但首页排序按学科与主题轮展，不按点赞数排名；每位学生对同一展品的点赞限一次，避免拉票。教师评语比票数更能体现评价导向，展评结束统一归档到学生成长记录。",
+                "轮展之后，冷门作品的阅读量反而上来了。"),
+    "canteen": ("食堂菜谱公示时，过敏原提示放在哪一栏最醒目？",
+                "建议把「含大豆 / 鸡蛋 / 牛奶 / 花生」等提示直接写在每日菜品行末，而不是藏在页脚说明；周菜单变更时同步更新时间与替换菜品，家长端与公示栏用同一份数据，避免两边不一致造成误解。",
+                "过敏原跟着菜名走，班主任核对也快得多。"),
+    "survey": ("课后服务满意度问卷，怎样提高家长有效回收率？",
+               "问卷控制在 5 题以内、预计 2 分钟完成，标题写明匿名用途与结果去向；发布后第 2 天由班主任发一次提醒，截止前再发一次，不逐人私聊催填。汇总只公布选项比例与改进措施，不展示单个家庭答案。",
+               "写明「用于下学期课程调整」后，填写率明显提高。"),
+    "copyright": ("教师自制微课与课件登记版权，需要留存哪些原始材料？",
+                  "建议登记时保留创作时间、作者、适用年级与授权范围，并附上源文件清单；引用公开图片或音频要标明来源与许可，不把第三方素材写成原创。校内教学使用与对外参赛分开授权，避免后续参赛展示时出现权属疑问。",
+                  "把素材来源表一起存档，参评材料审查更顺利。"),
+    "modqueue": ("家长发帖被退回时，审核理由写到什么程度最合适？",
+                 "退回理由要具体到某一句或某一类信息，例如「含其他孩子姓名，请脱敏后再发」，不写笼统的「内容不合适」；同时给出修改方向与申诉入口，审核人署名留痕。这样既守住隐私底线，也不会让家长觉得被随意删帖。",
+                 "写清要改哪一句，家长二次提交基本都能通过。"),
+    "trust": ("新注册教师与家长的信任等级，多久可以升级？",
+              "建议按真实行为累积而非按注册时长自动升级：完成实名核验、发布合规内容、无退回记录达到设定次数后逐级提升，并明确每级对应的发帖与附件权限。升级规则写入治理页，减少「为什么我不能发」的反复咨询。",
+              "规则透明之后，权限申诉明显少了。"),
+    "apidocs": ("开放接口对接区级平台时，只读令牌的最小权限怎么配？",
+                "建议只开放公开话题、活动日历与统计摘要只读端点，令牌绑定来源 IP 与有效期，并按月审计调用量；不开放用户密码、私信、附件下载与个人健康数据。接口变更提前发布版本号，避免区级平台升级时被静默破坏。",
+                "先给只读再按需求扩权，安全评审容易通过。"),
+    "govconfig": ("审核策略设为「先审后发」后，教研帖时效怎么保障？",
+                  "建议教研区对实名教师设自动放行阈值，连续合规发帖达到阈值后免审直发，仅对含附件或新账号内容先审；审核队列按时间排序并标注超时条目，午休与放学各清一次，避免把教学研讨拖成隔天。",
+                  "按身份分层审核，既守住底线又不耽误备课。"),
+    "search": ("拼音首字母检索「sy」命中的是怎样一批教研帖？",
+               "系统用离线全拼与首字母映射表扩展查询词，再与 FTS5 中文分词结果合并高亮。输入 sy 可命中「实验」「水性」等含对应汉字的教研内容，输入 kexue 命中科学课例；检索词与命中数写入搜索日志，便于优化词库。",
+               "按命中日志补同义词，比凭感觉加词准得多。"),
+    "me": ("教师个人主页展示哪些教学成果，既真实又不过度暴露？",
+           "建议展示本人在校本教研区发布的公开帖、参与集体备课稿与经审核的教学工坊作品，不展示私信、附件原始路径与学生个人信息。成果数从真实数据自动汇总，不手工填数字，演示时点开条目能直接跳到原文核对。",
+           "能点回原文的主页，比堆徽章更让人信服。"),
+    "todos": ("待办清单里「未读通知」与「待回执任务」为何要分开？",
+              "未读通知只需要确认已看到，待回执任务要求给出「已读 / 已完成」并计入教研组落实率。两者混在一起会让老师误点通知就以为任务已交，班主任月底核对时才发现漏项；分开展示后，逾期项也能单独提醒。",
+              "分开后任务回执率比上学期好跟踪多了。"),
+    "multimedia": ("课前 1 分钟短视频，下载外链和本地上传哪种更稳定？",
+                   "外网直链在校园网波动时容易打不开，公开授权的小文件建议提前下载并转本地上传，附来源与许可说明；大文件先用外链并保留备用截图。上传后试播一次进度拖动与倍速，确认字幕与音量，再排进课堂流程。",
+                   "外地公开课最怕外链被拦，本地备份必须留。"),
+    "colorlab": ("班级展板与课件配色，怎样兼顾醒目和色盲友好？",
+                 "建议一套主色不超过三种：浅底配深墨色正文，重点数据用高对比色，不要单靠红绿区分对错，可同时加形状或文字标注。课件投屏前在校内投影仪上实看一次，确认后排能读清数值，再固定成班级模板供各组复用。",
+                 "我们在展板角上加了图例，红绿色盲学生也能自己核对。"),
+}
+
+# 重点区再补 1 条，体现「1–2 条」的真实讨论密度
+DEMO_ZONE_EXTRA = {
+    "lessonai": ("语文习作课评价量规，怎样让学生一眼看懂？",
+                 "把量规压成四条可勾选标准：是否扣住题意、有无一处具体细节、段落是否清楚、是否改过至少一处病句。每条只用学生读得懂的话，课前发一张纸质小卡，写完先自评再同桌互评，教师只复核争议项，讲评更有针对性。",
+                 "四条以内刚好，多了学生就只顾打勾不看内容。"),
+    "aidash": ("真模型接入前，离线规则引擎能稳定覆盖哪些问题？",
+               "离线引擎覆盖请假、作息、接送、课后服务、收费等 14 条高频FAQ，以及通知、作业与教研话题原文检索，命中均带出处；超出范围或涉及安全与心理危机的提问一律转人工。接入本机 Ollama 后再扩展开放问答，边界清楚更稳妥。",
+               "先把高频问答做准，比一上来追求全能更实用。"),
+    "ai": ("家长问「孩子成绩下滑怎么办」，小丹应该答到哪一步？",
+           "给出事实核对、分层归因与家校沟通建议，并明确不判断个体心理疾病、不公开成绩，最后提示由班主任复核；若出现自伤、欺凌等安全信号则直接转人工。这样既给家长可操作的下一步，也不越权替代教师与心理老师。",
+           "这条边界写进培训材料，家长沟通会少很多误会。"),
+    "tasks": ("任务闭环样例里，「已读未交」和「逾期」如何区分？",
+               "已读未交表示责任人已确认但仍在处理中，系统按截止时间提醒；超过截止日仍未完成才标记逾期并进入校务待办。两个状态分开统计，既能看出推进节奏，也不会因一天之差把正常进度误报为落实不到位。",
+               "状态口径统一后，例会讨论就能直接对着清单走。"),
+    "moral": ("德育活动记录怎样和班级评比衔接而不重复填表？",
+               "活动发布时勾选参与班级，审核通过后自动同步一条班级参与记录到评比台账，班主任补充一句跟进反馈即可，不必再抄一遍活动名称与日期。减少重复填报，班主任才愿意把真实的班会过程记下来。",
+               "一次录入多处复用，是减轻基层负担的关键。"),
+}
+
+DEMO_TECH_ZONES = {"collabdocs", "datacenter", "subjecttools", "attachments", "apidocs", "govconfig"}
+
+DEMO_TASKS = (
+    {"key": "task_1", "title": "三年级科学分组实验器材复核", "board": "教学",
+     "deadline": "2026-12-20", "status": "done", "assignee": "科学教研组",
+     "body": "【演示样例】按 20 套分组清点放大镜、量杯与记录单，实验前完成安全提示，并在回执中注明补齐数量。",
+     "receipts": (("李伟", "done"), ("张丽娟", "done"), ("陈晓", "read"))},
+    {"key": "task_2", "title": "课后服务满意度问卷回收与汇总", "board": "通知",
+     "deadline": "2026-12-26", "status": "open", "assignee": "各班班主任",
+     "body": "【演示样例】家长端问卷已发布，请各班主任提醒家长在截止前完成提交，并回填本班回收进度。",
+     "receipts": (("张丽娟", "done"), ("陈晓", "read"), ("王芳", "pending"))},
+    {"key": "task_3", "title": "大单元教学设计初稿提交（逾期提醒）", "board": "教研",
+     "deadline": "2026-12-18", "status": "open", "assignee": "语文教研组",
+     "body": "【演示样例】上传教学设计初稿，围绕核心任务与评价量规在教研区交流；逾期未交组已列入校务待办跟进。",
+     "receipts": (("王芳", "done"), ("刘敏", "pending"))},
+)
+
+DEMO_POLL_VOTERS = ("【演示样例】王老师", "【演示样例】李老师", "【演示样例】陈老师")
+
+
+def _demo_registry(c):
+    try:
+        r = c.execute("SELECT v FROM kv WHERE ns=? AND k='registry'", (DEMO_NS,)).fetchone()
+        d = json.loads(r["v"] or "null") if r and r["v"] else None
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def _demo_save_registry(c, reg):
+    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at,by_name=excluded.by_name",
+              (DEMO_NS, "registry", json.dumps(reg, ensure_ascii=False), now_iso(), "system"))
+
+
+def _demo_counts(c):
+    def one(sql, args=()):
+        try:
+            return int(c.execute(sql, args).fetchone()[0] or 0)
+        except Exception:
+            return 0
+    return {
+        "users": one("SELECT COUNT(*) FROM users"),
+        "posts": one("SELECT COUNT(*) FROM posts WHERE deleted=0"),
+        "replies": one("SELECT COUNT(*) FROM replies WHERE deleted=0"),
+        "topics": one("SELECT COUNT(*) FROM kv WHERE ns='social' AND k LIKE 'post_%'"),
+        "comments": one("SELECT COUNT(*) FROM kv WHERE ns='social' AND k LIKE 'cmt_%'"),
+        "tasks": one("SELECT COUNT(*) FROM task"),
+        "task_results": one("SELECT COUNT(*) FROM task_result"),
+        "moral_activities": one("SELECT COUNT(*) FROM moral_activities"),
+        "stu": one("SELECT COUNT(*) FROM stu"),
+        "health": one("SELECT COUNT(*) FROM health"),
+        "ai_lessons": one("SELECT COUNT(*) FROM kv WHERE ns='ai' AND k LIKE 'lesson_%'"),
+        "ai_wuyu": one("SELECT COUNT(*) FROM kv WHERE ns='ai' AND k LIKE 'wuyu_%'"),
+    }
+
+
+def h_demo_status(me):
+    if not _v27_is_admin(me):
+        return {"ok": False, "error": "仅管理员可查看演示样例状态"}, 403
+    with _DB_LOCK, conn() as c:
+        reg = _demo_registry(c)
+        counts = _demo_counts(c)
+    return {"ok": True, "enabled": bool(reg.get("enabled")),
+            "seeded_at": reg.get("seeded_at") or "", "tag": DEMO_TAG,
+            "prefix": DEMO_PFX, "counts": counts,
+            "added": reg.get("added") or {}, "baseline": reg.get("baseline") or {}}, 200
+
+
+def h_demo_seed(me):
+    """载入带【演示样例】标记的演示数据；只写白名单键/ID，登记后可精确清除。"""
+    if not _v27_is_admin(me):
+        return {"ok": False, "error": "仅管理员可载入演示样例"}, 403
+    with _DB_LOCK, conn() as c:
+        reg = _demo_registry(c)
+        if reg.get("enabled"):
+            return {"ok": True, "already": True, "seeded_at": reg.get("seeded_at"),
+                    "counts": _demo_counts(c)}, 200
+        before = _demo_counts(c)
+        now = now_iso()
+        kv_added, kv_restore = [], []
+        row_tasks, row_results, row_moral, row_stu, row_health = [], [], [], [], []
+
+        def put_kv(ns, k, v):
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                      "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at,by_name=excluded.by_name",
+                      (ns, k, json.dumps(v, ensure_ascii=False), now, me["name"]))
+            kv_added.append({"ns": ns, "k": k})
+
+        # 1) 45 区中 0 话题的区：每区 1–2 帖 + 至少 1 回帖
+        have_zones = set()
+        for (v,) in c.execute("SELECT v FROM kv WHERE ns='social' AND k LIKE 'post_%'"):
+            try:
+                d = json.loads(v or "null")
+                if isinstance(d, dict) and d.get("zone"):
+                    have_zones.add(d["zone"])
+            except Exception:
+                pass
+        n_posts = n_cmts = 0
+        for src in (DEMO_ZONE_CONTENT, DEMO_ZONE_EXTRA):
+            for zone, (title, body, reply) in src.items():
+                if src is DEMO_ZONE_CONTENT and zone in have_zones:
+                    continue
+                pid = DEMO_PFX + ("post_" if src is DEMO_ZONE_CONTENT else "post2_") + zone
+                board = "tech" if zone in DEMO_TECH_ZONES else "edu"
+                put_kv("social", "post_" + pid, {
+                    "id": pid, "board": board, "zone": zone, "author": DEMO_TAG + "教研组",
+                    "at": now, "updatedAt": now, "title": DEMO_TAG + title,
+                    "body": DEMO_TAG + body, "tags": [zone, "演示样例"],
+                    "likes": [], "reacts": {}, "views": 12, "essence": False,
+                    "pinned": False, "attach": None, "pollId": "", "demo_seed": 1,
+                })
+                put_kv("social", "cmt_" + pid, [{
+                    "id": DEMO_PFX + "cmt_" + zone + ("_2" if src is DEMO_ZONE_EXTRA else ""),
+                    "author": DEMO_TAG + "骨干教师", "at": now,
+                    "text": DEMO_TAG + reply, "likes": [], "demo_seed": 1,
+                }])
+                n_posts += 1
+                n_cmts += 1
+
+        # 2) 3 条既有投票补真实票数样例（保留原 votes，清除时精确还原）
+        n_votes = 0
+        for k, old_v in c.execute("SELECT k,v FROM kv WHERE ns='social' AND k LIKE 'pl_%'"):
+            try:
+                d = json.loads(old_v or "{}")
+                votes = d.setdefault("votes", {})
+                nopt = max(1, len(d.get("opts") or [1]))
+                for i, voter in enumerate(DEMO_POLL_VOTERS):
+                    votes[voter] = [(i + len(k)) % nopt]
+                    n_votes += 1
+                put_kv("social", k, d)
+                kv_restore.append({"ns": "social", "k": k, "v": old_v})
+            except Exception:
+                pass
+
+        # 3) 任务「下发→回执→完成/逾期」闭环样例
+        for t in DEMO_TASKS:
+            tid = DEMO_PFX + t["key"]
+            c.execute("INSERT INTO task(id,title,body,board,deadline,status,assignee,created_by,created_at) "
+                      "VALUES(?,?,?,?,?,?,?,?,?)",
+                      (tid, DEMO_TAG + t["title"], t["body"], t["board"], t["deadline"],
+                       t["status"], t["assignee"], DEMO_TAG + "教务处", now))
+            row_tasks.append(tid)
+            for who, st in t["receipts"]:
+                w = DEMO_TAG + who
+                c.execute("INSERT INTO task_result(task_id,who,status,at) VALUES(?,?,?,?)",
+                          (tid, w, st, now))
+                row_results.append({"task_id": tid, "who": w})
+
+        # 4) 德育 / 校本活动、学籍与健康晨检样例
+        for mid, title, cat, place, goal in (
+            ("moral_1", "文明礼仪月主题班会", "主题班会", "各班教室", "结合班级公约讨论课间礼仪与同伴相处"),
+            ("moral_2", "周一升旗仪式与国旗下讲话", "升旗仪式", "学校操场", "围绕节约用水与校园安全开展主题教育"),
+            ("moral_3", "校园种植角劳动实践", "劳动教育", "教学楼东侧种植角", "分组完成松土、播种与养护记录"),
+        ):
+            aid = DEMO_PFX + mid
+            c.execute("INSERT INTO moral_activities(id,title,category,at_date,place,grades,intro,goal,summary,"
+                      "feedback,attaches,cover,owner,owner_role,status,at,updated_at) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (aid, DEMO_TAG + title, cat, now[:10], place, "三至六年级",
+                       DEMO_TAG + "面向三至六年级开展，过程记录与班级反馈同步归档。", goal,
+                       "活动按计划完成，形成班级公约与过程照片记录。", "学生参与积极，后续按周跟进。",
+                       "[]", "", DEMO_TAG + "德育处", "admin", "approved", now, now))
+            row_moral.append(aid)
+        for sid, name, cls, note in (
+            ("stu_1", "样例学生甲", "三(1)班", "【演示样例】学籍主数据字段校验样例，不含真实学生信息"),
+            ("stu_2", "样例学生乙", "五(2)班", "【演示样例】学籍主数据字段校验样例，不含真实学生信息"),
+            ("stu_3", "样例学生丙", "六(1)班", "【演示样例】学籍主数据字段校验样例，不含真实学生信息"),
+        ):
+            rid = DEMO_PFX + sid
+            c.execute("INSERT INTO stu(id,sno,name,cls,sex,birth,guardian,phone,note,status,at,by) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                      (rid, DEMO_PFX.upper() + sid.upper(), DEMO_TAG + name, cls, "女", "2016-05-10",
+                       DEMO_TAG + "监护人", "", note, 1, now, DEMO_TAG + "学籍员"))
+            row_stu.append(rid)
+        for hid, name, cls, temp, reason in (
+            ("health_1", "样例学生甲", "三(1)班", 36.5, "【演示样例】晨检正常样例"),
+            ("health_2", "样例学生乙", "五(2)班", 36.7, "【演示样例】晨检正常样例"),
+            ("health_3", "样例学生丙", "六(1)班", 36.4, "【演示样例】请假缺勤跟踪样例"),
+        ):
+            hid2 = DEMO_PFX + hid
+            c.execute("INSERT INTO health(id,date,sid,name,cls,temp,symptom,absent,reason,at,by) "
+                      "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                      (hid2, now[:10], DEMO_PFX + hid.replace("health", "stu"), DEMO_TAG + name, cls,
+                       temp, "无", "病假" if hid == "health_3" else "", reason, now, DEMO_TAG + "校医"))
+            row_health.append(hid2)
+
+        # 5) AI 备课 / AI 讲评 / AI 五育评语各 1 条可复现样例（调用真实本地生成函数）
+        plan = _ai_lesson_plan_draft("数学", "新授课", "分数的意义", "三年级")
+        plan["cites"] = [{"type": "template", "typeLabel": "学科+课型离线教案模板",
+                          "id": "lesson_tpl_数学_新授课", "title": "数学 · 新授课 教学模板",
+                          "snippet": plan["summary"][:140], "at": "", "hash": "#/lessonai"}]
+        plan_rec = {
+            "id": DEMO_PFX + "lesson_1", "title": DEMO_TAG + "三年级数学《分数的意义》新授课教案",
+            "subject": "数学", "grade": "三年级", "topic": "分数的意义",
+            "at": now, "by": DEMO_TAG + "数学教研组", "status": "approved", "source": "manual",
+            "photoUrl": "", "classSize": 40, "items": [], "high": [], "draft": plan,
+            "final": "", "edited": False, "mode": "offline", "model": "学科+课型离线教案模板",
+            "ms": 1, "tokensIn": 0, "tokensOut": len(plan["summary"]), "beforeMin": 40,
+            "afterMin": 0, "review": None, "ai": True, "fallback": False, "used": "template",
+            "input": {"subject": "数学", "lesson_type": "新授课", "grade": "三年级", "topic": "分数的意义"},
+            "cites": plan["cites"], "demo_seed": 1,
+        }
+        put_kv("ai", "lesson_" + plan_rec["id"], plan_rec)
+
+        items = [
+            {"no": "1", "topic": "单位“1”的确定", "err": "概念不清", "wrong": 17, "total": 42, "note": "把两个整体混作同一单位“1”"},
+            {"no": "2", "topic": "分数与除法关系", "err": "方法不熟", "wrong": 13, "total": 42, "note": "分子分母对应写反"},
+            {"no": "3", "topic": "分数大小比较", "err": "审题偏差", "wrong": 9, "total": 42, "note": "未先统一分母"},
+        ]
+        review = _ai_lesson_local(DEMO_TAG + "五年级数学分数应用题讲评", "数学", "五年级", "分数应用题", items, 42)
+        review_rec = {
+            "id": DEMO_PFX + "lesson_2", "title": DEMO_TAG + "五年级数学分数应用题讲评",
+            "subject": "数学", "grade": "五年级", "topic": "分数应用题",
+            "at": now, "by": DEMO_TAG + "数学教研组", "status": "approved", "source": "manual",
+            "photoUrl": "", "classSize": 42, "items": items, "high": _ai_lesson_calc(items, 42)[1],
+            "draft": review, "final": "", "edited": False, "mode": "offline",
+            "model": "本地讲评模板（离线）", "ms": 1, "tokensIn": 0,
+            "tokensOut": len(review["summary"]), "beforeMin": 40, "afterMin": 0,
+            "review": None, "ai": True, "fallback": False, "used": "template",
+            "input": {"items": items, "classSize": 42}, "cites": review.get("cites") or [],
+            "demo_seed": 1,
+        }
+        put_kv("ai", "lesson_" + review_rec["id"], review_rec)
+
+        tag_keys = ("de_helper", "zhi_improve", "ti_sport", "mei_taste", "lao_duty")
+        tags = [WUYU_TAG_MAP[k] for k in tag_keys if k in WUYU_TAG_MAP]
+        extra = "本学期主动承担班级图书角整理，连续 6 周无遗漏"
+        text = _ai_wuyu_gen_local("样例同学甲", tags, extra, "warm")
+        wuyu_rec = {
+            "id": DEMO_PFX + "wuyu_1", "alias": DEMO_TAG + "样例同学甲",
+            "subject": "语文", "grade": "五年级", "term": "本学期", "extra": extra, "style": "warm",
+            "tags": tags, "at": now, "by": DEMO_TAG + "班主任", "status": "approved",
+            "draft": DEMO_TAG + text, "final": DEMO_TAG + text, "edited": False,
+            "mode": "offline", "model": "本地五育模板（离线）", "ms": 1, "tokensIn": 0,
+            "tokensOut": len(text), "beforeMin": 0, "afterMin": 0, "review": None,
+            "ai": True, "fallback": False, "dimCount": len(set(t["dim"] for t in tags)),
+            "input": {"tags": list(tag_keys), "extra": extra, "style": "warm"},
+            "cites": [{"type": "template", "typeLabel": "五育标签与离线评语模板",
+                       "id": "wuyu_tpl_local", "title": "五育观察标签与本地句式模板",
+                       "snippet": "；".join(t["p"] for t in tags)[:140], "at": "", "hash": "#/lessonai"}],
+            "demo_seed": 1,
+        }
+        put_kv("ai", "wuyu_" + wuyu_rec["id"], wuyu_rec)
+
+        added = {"zone_posts": n_posts, "zone_comments": n_cmts, "poll_votes": n_votes,
+                 "tasks": len(row_tasks), "task_results": len(row_results),
+                 "moral_activities": len(row_moral), "stu": len(row_stu), "health": len(row_health),
+                 "ai_samples": 3, "kv_keys": len(kv_added)}
+        new_reg = {
+            "enabled": True, "seeded_at": now, "tag": DEMO_TAG, "prefix": DEMO_PFX,
+            "baseline": before, "added": added, "kv": kv_added, "kv_restore": kv_restore,
+            "rows": {"task": row_tasks, "task_result": row_results,
+                     "moral_activities": row_moral, "stu": row_stu, "health": row_health},
+        }
+        _demo_save_registry(c, new_reg)
+        c.commit()
+        after = _demo_counts(c)
+    return {"ok": True, "seeded_at": now, "added": added,
+            "counts_before": before, "counts_after": after}, 200
+
+
+def h_demo_clear(me):
+    """只按登记表与 demo_seed_v29_ 白名单清除样例，返回清理前后计数对比。"""
+    if not _v27_is_admin(me):
+        return {"ok": False, "error": "仅管理员可清除演示样例"}, 403
+    with _DB_LOCK, conn() as c:
+        before = _demo_counts(c)
+        reg = _demo_registry(c)
+        kv_del, kv_restore, rows = 0, 0, 0
+        if reg:
+            for it in (reg.get("kv") or []):
+                c.execute("DELETE FROM kv WHERE ns=? AND k=?", (it["ns"], it["k"]))
+                kv_del += 1
+            for it in (reg.get("kv_restore") or []):
+                c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                          "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v,updated_at=excluded.updated_at,by_name=excluded.by_name",
+                          (it["ns"], it["k"], it["v"], now_iso(), "system"))
+                kv_restore += 1
+            r = reg.get("rows") or {}
+            for tid in (r.get("task") or []):
+                c.execute("DELETE FROM task WHERE id=?", (tid,)); rows += 1
+            for it in (r.get("task_result") or []):
+                c.execute("DELETE FROM task_result WHERE task_id=? AND who=?",
+                          (it["task_id"], it["who"])); rows += 1
+            for tbl in ("moral_activities", "stu", "health"):
+                for rid in (r.get(tbl) or []):
+                    c.execute("DELETE FROM %s WHERE id=?" % tbl, (rid,)); rows += 1
+        # 崩溃兜底：仅扫 demo_seed_v29_ 精确前缀与独立演示命名空间
+        c.execute("DELETE FROM kv WHERE ns=?", (DEMO_NS,))
+        c.execute("DELETE FROM kv WHERE k LIKE ? OR k LIKE ? OR k LIKE ? OR k LIKE ? OR k LIKE ?",
+                  ("post_" + DEMO_PFX + "%", "cmt_" + DEMO_PFX + "%",
+                   "lesson_" + DEMO_PFX + "%", "wuyu_" + DEMO_PFX + "%", DEMO_PFX + "%"))
+        for tbl in ("task", "moral_activities", "stu", "health"):
+            c.execute("DELETE FROM %s WHERE id LIKE ?" % tbl, (DEMO_PFX + "%",))
+        c.execute("DELETE FROM task_result WHERE task_id LIKE ? OR who LIKE ?",
+                  (DEMO_PFX + "%", DEMO_TAG + "%"))
+        c.commit()
+        after = _demo_counts(c)
+    baseline = (reg or {}).get("baseline") or {}
+    baseline_match = all(baseline.get(k) == after.get(k) for k in baseline) if baseline else True
+    return {"ok": True, "cleared": True, "kv_deleted": kv_del,
+            "kv_restored": kv_restore, "rows_deleted": rows,
+            "counts_before": before, "counts_after": after,
+            "baseline": baseline, "baseline_match": baseline_match}, 200
+
+
+def h_ai_usage(me):
+    """GET /api/ai/usage：全部来自真实 kv/表记录，演示样例显式排除、不计入 real 口径。"""
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    with _DB_LOCK, conn() as c:
+        reg = _demo_registry(c)
+        demo_keys = set((it["ns"], it["k"]) for it in (reg.get("kv") or []))
+        by_tool = {"小丹问答": 0, "图片智能识别": 0, "五育评语": 0,
+                   "AI讲评备课": 0, "多轮对话": 0}
+        daily_map, sessions, generations, excluded = {}, 0, 0, 0
+        for r in c.execute("SELECT k,v,updated_at FROM kv WHERE ns='ai'"):
+            k = r["k"]
+            if ("ai", k) in demo_keys or DEMO_TAG in str(r["v"] or ""):
+                excluded += 1
+                continue
+            try:
+                d = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+            if not isinstance(d, dict):
+                continue
+            tool = None
+            if k.startswith("chat_s"):
+                sessions += 1
+                tool = "多轮对话"
+            elif k.startswith("qa_"):
+                generations += 1
+                tool = "小丹问答"
+            elif k.startswith("vis_"):
+                generations += 1
+                tool = "图片智能识别"
+            elif k.startswith("wuyu_"):
+                generations += 1
+                tool = "五育评语"
+            elif k.startswith("lesson_"):
+                generations += 1
+                tool = "AI讲评备课"
+            if tool:
+                by_tool[tool] += 1
+                day = str(d.get("at") or r["updated_at"] or "")[:10]
+                if day:
+                    daily_map[day] = daily_map.get(day, 0) + 1
+        real_topics = 0
+        for (v,) in c.execute("SELECT v FROM kv WHERE ns='social' AND k LIKE 'post_%'"):
+            if DEMO_TAG in str(v or ""):
+                continue
+            try:
+                d = json.loads(v or "null")
+                if isinstance(d, dict) and not d.get("demo_seed"):
+                    real_topics += 1
+            except Exception:
+                real_topics += 1
+        legacy_posts = int(c.execute("SELECT COUNT(*) FROM posts WHERE deleted=0").fetchone()[0] or 0)
+        legacy_replies = int(c.execute("SELECT COUNT(*) FROM replies WHERE deleted=0").fetchone()[0] or 0)
+        social_comments = 0
+        for (v,) in c.execute("SELECT v FROM kv WHERE ns='social' AND k LIKE 'cmt_%'"):
+            if DEMO_TAG in str(v or ""):
+                continue
+            try:
+                d = json.loads(v or "[]")
+                if isinstance(d, list):
+                    social_comments += len(d)
+            except Exception:
+                pass
+    daily = [{"date": d, "count": daily_map[d]} for d in sorted(daily_map)]
+    return {
+        "ok": True, "source": "real",
+        "totals": {"sessions": sessions, "generations": generations,
+                   "posts": real_topics, "byTool": by_tool},
+        "byTool": by_tool,
+        "detail": {"social_topics": real_topics, "legacy_posts": legacy_posts,
+                   "legacy_replies": legacy_replies, "social_comments": social_comments,
+                   "excluded_demo_keys": excluded},
+        "daily": daily,
+        "demo": {"enabled": bool(reg.get("enabled")),
+                 "seeded_at": reg.get("seeded_at") or ""},
+        "note": "real 口径直接统计真实 ai/social KV 与帖子表记录；演示样例以【演示样例】标记，"
+                "不计入 sessions/generations/posts/byTool/daily；离线规则自测见 /api/ai/eval 的 scope 字段。",
+    }, 200
 
 
 if __name__ == "__main__":

@@ -26,6 +26,7 @@ __pycache__/
 
 # 公网访问：隧道程序与运行期地址
 tools/
+tools/watchdog.log
 data/tunnel.log
 data/公网地址.txt
 data/port.txt

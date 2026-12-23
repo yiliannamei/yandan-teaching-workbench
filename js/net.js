@@ -59,6 +59,10 @@ const Net = {
       const r = await fetch('api/' + path, o);
       try{ d = await r.json(); }catch(e){ d = { ok: false, error: '返回格式异常' }; }
       d.__status = r.status;
+      /* v29：并发限流不向老师弹裸 429 / 后端术语，给出可执行的中文提示 */
+      if(r.status === 429 && /操作过于频繁|too many requests/i.test(d.error || '')){
+        d.error = '当前咨询较集中，请稍候 2 秒重试';
+      }
       if(r.status === 401 && this.token){ this.clearToken(); }
     }catch(e){
       d = { ok: false, error: '连不上服务器（' + (e.message || '网络错误') + '）', __status: 0 };

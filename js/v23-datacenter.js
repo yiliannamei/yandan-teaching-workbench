@@ -241,12 +241,12 @@
       return '<div class="dc-hero"><div><h1>数据中台</h1><p>正在聚合各模块数据…</p></div></div><div class="card"><div class="v23-empty">读取中，请稍候…</div></div>';
     }
     if (!serverMode()) {
-      return '<div class="dc-hero"><div><h1>数据中台 <span class="aw-badge-ai">v23.0</span></h1><p>需要连接校内服务器（server.py）才能聚合全校数据。</p></div></div>'
+      return '<div class="dc-hero"><div><h1>数据中台 <span class="aw-badge-ai">v29.0 评审就绪版</span></h1><p>需要连接校内服务器（server.py）才能聚合全校数据。</p></div></div>'
         + '<div class="card"><div class="empty"><b>当前是单机演示模式</b>请解压完整包后双击 start.bat，再打开本页。</div></div>';
     }
     var f = DC.f, s = DC.stats || { byType: {} };
     var chips = [['all', '全部', s.total]].concat(TYPES.map(function (t) { return [t, t, s.byType[t] || 0]; }));
-    return '<div class="dc-hero"><div><h1>数据中台 <span class="aw-badge-ai">v23.0</span></h1>'
+    return '<div class="dc-hero"><div><h1>数据中台 <span class="aw-badge-ai">v29.0 评审就绪版</span></h1>'
       + '<p>用户 / 帖子 / 评论 / 影音 / 文档 / 资源 / 校园五模块统一检索与导出；按时间、作者、栏目、审核状态、关键词筛选；支持 CSV / JSON / Excel / PDF 导出与脱敏。</p></div>'
       + '<div class="aw-actions"><button class="btn primary" data-act="dc-export" data-fmt="csv">导出 CSV</button>'
       + '<button class="btn" data-act="dc-export" data-fmt="xls">导出 Excel</button>'
@@ -254,6 +254,8 @@
       + '<button class="btn ghost" data-act="dc-print">打印 / PDF</button>'
       + '<button class="btn ghost" data-act="dc-reload">刷新数据</button></div></div>'
       + statsHtml()
+      + (window.aiDemoBarHtml ? window.aiDemoBarHtml() : '')
+      + (window.aiUsageHtml ? '<div class="dc-ai-usage"><div class="aw-actions" style="margin-bottom:8px"><button class="btn ghost sm" data-act="route" data-route="leaderdesk">前往管理驾驶舱看 AI 使用与成效 →</button></div>' + window.aiUsageHtml() + '</div>' : '')
       + (DC.err ? '<div class="card" style="border-color:var(--danger)"><div class="v23-empty" style="color:var(--danger)">部分数据读取失败：' + E(DC.err) + '</div></div>' : '')
       + '<div class="card"><div class="dc-tabs">' + chips.map(function (c) {
         return '<button class="v23-chip' + (DC.tab === c[0] ? ' on' : '') + '" data-act="dc-tab" data-t="' + c[0] + '">' + c[1] + ' ' + (c[2] ? '<small style="opacity:.7">' + c[2] + '</small>' : '') + '</button>';

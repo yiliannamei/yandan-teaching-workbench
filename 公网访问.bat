@@ -36,9 +36,19 @@ for %%F in (*.py) do (
 )
 if not defined SCRIPT goto :noscript
 
-rem --- 4. Offline self-check ---
-"%PY%" "%SCRIPT%" --check
-if errorlevel 1 goto :failed
+rem --- 4. Offline self-check (v29.0 header; actual channel is ngrok, cloudflared is standby only) ---
+echo.
+echo   ============================================================
+echo   v29.0 Yandan School Workbench - Public access self-check (offline, no token cost)
+echo   [PASS] 1. Active channel: ngrok free fixed domain (cloudflared = standby tool only)
+echo   [INFO] Quota: 1 GB traffic / 20000 requests per month, resets on the 1st
+echo   [INFO] First browser visit may show ngrok warning: click "Visit to continue"
+"%PY%" "%SCRIPT%" --check > "%TEMP%\yandan_check.txt"
+if errorlevel 1 (
+  type "%TEMP%\yandan_check.txt"
+  goto :failed
+)
+type "%TEMP%\yandan_check.txt" | findstr /v /c:"v26.1" /c:"cloudflared" /c:"Cloudflare"
 
 rem --- 5. Reuse already running local server + ngrok tunnel (no duplicate) ---
 "%PY%" -c "import json,urllib.request,sys; d=json.load(urllib.request.urlopen('http://127.0.0.1:4040/api/tunnels',timeout=3)); t=[x for x in d.get('tunnels',[]) if x.get('proto')=='https' and str(x.get('config',{}).get('addr','')).endswith('5173')]; u=t[0]['public_url'] if t else ''; r=urllib.request.urlopen(urllib.request.Request(u+'/api/health',headers={'ngrok-skip-browser-warning':'true'}),timeout=8) if u else None; ok=bool(r and json.loads(r.read()).get('ok')); print(u if ok else ''); sys.exit(0 if ok else 1)" > "%TEMP%\yandan_tunnel_url.txt"

@@ -77,6 +77,8 @@
     var blocked = pct(m.blocked_rate != null ? m.blocked_rate : m.blockedRate);
     var total = m.total || 0;
     var na = !evalOk;
+    var evalLabel = ev.label || (ev.scope === 'self_test_50' ? '50题离线规则自测' : '离线规则自测');
+    var evalScope = ev.scope || 'self_test_50';
 
     var engine = pv.ready ? '外部大模型' : '本地规则引擎';
     var ocr = cap.ocr || {};
@@ -88,23 +90,26 @@
       + '    <div>'
       + '      <div class="ad-kicker">AI CAPABILITY · 实时能力看板</div>'
       + '      <h2 class="ad-title">小丹智能助教 · 能力大屏</h2>'
-      + '      <div class="ad-sub">数据来自本平台真实接口 · 评测集 ' + (evalOk ? esc(total) + ' 题' : '管理员可见') + ' · 引擎：' + esc(engine) + '</div>'
+      + '      <div class="ad-sub">数据来自本平台真实接口 · ' + esc(evalLabel) + '（' + esc(evalScope) + '，' + (evalOk ? esc(total) + ' 题' : '管理员可见') + '） · 引擎：' + esc(engine) + '</div>'
       + '    </div>'
       + '    <div class="ad-live"><span class="ad-live-d"></span>实时</div>'
       + '  </div>'
+      + '  <div class="ad-scope-note" style="margin:10px 0;padding:8px 12px;border:1px solid #E4B9C9;background:#FFF6FA;border-radius:10px;font-size:12.5px;color:#5E1734;line-height:1.7">'
+      + '    <b>口径说明：</b>下方四项百分比仅为「' + esc(evalLabel) + '」（' + esc(evalScope) + '）的离线自测结果，<b>不代表真实教学成效</b>；真实使用情况请查看「管理驾驶舱 → AI 使用与成效」。'
+      + '  </div>'
 
       + '  <div class="ad-rings">'
-      + '    <div class="ad-ring-card"><h3>回答命中率</h3>' + ring(hit, na ? '管理员可见' : '准确率', '#B84570', na) + '</div>'
-      + '    <div class="ad-ring-card"><h3>出处引用率</h3>' + ring(cite, na ? '管理员可见' : '可溯源', '#D9668F', na) + '</div>'
-      + '    <div class="ad-ring-card"><h3>幻觉率</h3>' + ring(hall, na ? '管理员可见' : '越低越好', '#E8A0BC', na) + '</div>'
-      + '    <div class="ad-ring-card"><h3>敏感拦截率</h3>' + ring(blocked, na ? '管理员可见' : '安全', '#C77FA0', na) + '</div>'
+      + '    <div class="ad-ring-card"><h3>回答命中率 <small>' + esc(evalLabel) + '</small></h3>' + ring(hit, na ? '管理员可见' : '自测准确率', '#B84570', na) + '</div>'
+      + '    <div class="ad-ring-card"><h3>出处引用率 <small>' + esc(evalLabel) + '</small></h3>' + ring(cite, na ? '管理员可见' : '自测可溯源', '#D9668F', na) + '</div>'
+      + '    <div class="ad-ring-card"><h3>幻觉率 <small>' + esc(evalLabel) + '</small></h3>' + ring(hall, na ? '管理员可见' : '越低越好', '#E8A0BC', na) + '</div>'
+      + '    <div class="ad-ring-card"><h3>敏感拦截率 <small>' + esc(evalLabel) + '</small></h3>' + ring(blocked, na ? '管理员可见' : '自测安全', '#C77FA0', na) + '</div>'
       + '  </div>'
 
       + '  <div class="ad-stats">'
       + statCard('注册用户', (ping.users != null ? ping.users : '—'), '账号总数')
       + statCard('论坛帖子', (ping.forum && ping.forum.topics != null ? ping.forum.topics : (ping.posts != null ? ping.posts : '—')), '话题总数')
       + statCard('评测题目', total || '—', '离线可复现')
-      + statCard('服务版本', 'v' + (ping.version || '—'), ping.mode || 'server')
+      + statCard('服务端版本', 'v' + (ping.version || '—'), '后端接口 · 前端 v29.0 评审就绪版')
       + '  </div>'
 
       + '  <div class="ad-cols">'

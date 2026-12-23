@@ -138,7 +138,13 @@ Views.overview = () => {
   const s = Store.db.settings, t = D.ts();
   const now = new Date();
   const hour = now.getHours();
-  const greet = hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
+  /* v29：按当前登录角色与时段动态生成问候，不再固定「中午好，宁老师」 */
+  const idn = (window.Identity && typeof Identity.current === 'function') ? Identity.current() : null;
+  const me = (window.Net && Net.mode === 'server' && Net.me) ? Net.me : null;
+  const who = me ? (me.name || '老师') : (idn ? idn.name : (s.teacher || '老师'));
+  const roleWord = idn ? idn.short : (me ? (me.role === 'admin' ? '管理领导' : '教师') : '访客');
+  const greet = hour < 6 ? '夜深了' : hour < 11 ? '早上好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
+  const greetLine = (me || idn) ? `${greet}，${who} · ${roleWord}` : `${greet}，${who}`;
   const courses = todaysCourses();
   const cur = nowPeriod();
   const focus = focusItems().slice(0, 3);
@@ -154,7 +160,6 @@ Views.overview = () => {
   /* 服务器模式下数据集中保存在服务器，不再提示「本机未备份」 */
   const needBackup = !(window.Net && Net.mode === 'server') && sinceBackup >= backupDays;
   /* v16.9：身份专区入口条 —— 不同访问者从这里进入各自的专属页面 */
-  const idn = (window.Identity && typeof Identity.current === 'function') ? Identity.current() : null;
   const idnStrip = idn ? `<section class="idn-strip" aria-label="身份专区入口">
     <div class="idn-strip-l"><span class="idn-strip-ico">${icon(idn.icon)}</span>
       <div><b>当前身份：${esc(idn.name)}</b><small>${esc(idn.desc)}</small></div></div>
@@ -205,6 +210,16 @@ Views.overview = () => {
     </div>
   </section>`;
 
+  const demoRouteStrip = `<section class="demo-route" aria-label="领导演示路线">
+    <div class="demo-route-h"><b>领导演示路线 · 6 站</b>
+      <span>今日校园 → 安全协议 → AI 工作台 → 教学工坊 → 教学任务驾驶舱 → AI 能力大屏</span></div>
+    <div class="demo-route-acts">
+      <button type="button" class="btn sm primary" data-act="demo-route-start">查看 6 站路线</button>
+      <button type="button" class="btn sm" data-act="demo-route-next">下一站 →</button>
+      <span class="demo-route-tip">公网首访提示：首次打开点 Visit to continue，之后 7 天免打扰</span>
+    </div>
+  </section>`;
+
   return `
   <div class="page-head">
     <div>
@@ -217,6 +232,8 @@ Views.overview = () => {
     </div>
   </div>
 
+  ${demoRouteStrip}
+
   ${idnStrip}
 
   ${aiStrip}
@@ -225,7 +242,7 @@ Views.overview = () => {
     <div class="hw-top">
       <span class="hw-emoji">${icon('star')}</span>
       <div>
-        <div class="hw-title">${greet}，${esc(s.teacher)} <span class="hw-badge">✦ 今日状态</span></div>
+        <div class="hw-title">${esc(greetLine)} <span class="hw-badge">✦ 今日状态</span></div>
         <div class="hw-sub">${esc(D.cn(t))} · ${expSt.pending ? `有 ${expSt.pending} 项实验待准备` : '教学安排已就绪'} · 一步一个脚印，今天也加油</div>
       </div>
       <div class="hw-count"><b>${courses.length}</b><span>今日课程</span></div>
@@ -745,4 +762,40 @@ Actions['hw-copy-ex'] = ds => {
   const names = hwExList(a);
   if(!names.length){ toast('还没有标为「优秀」的学生'); return; }
   hwCopy(`${a.title}（${a.classId}）优秀名单：${names.join('、')}`, '优秀名单已复制，可直接发到班级群');
+};
+
+/* v29：领导演示路线 6 站一键导览（投屏顺序） */
+const DEMO_ROUTE = [
+  { r: 'overview', t: '今日校园', d: '一屏看课表、待办、作业、实验与 AI 助教' },
+  { r: 'agreement', t: '安全协议', d: '未成年人保护、隐私脱敏、数据不出校、AI 使用边界' },
+  { r: 'aiwork', t: 'AI 工作台', d: '22 个本地工具，按学科课型生成并可教师修订后发帖' },
+  { r: 'edustudio', t: '教学工坊', d: '11 类可亲手操作的评奖级成品，一键下载或发布到讨论区' },
+  { r: 'leaderdesk', t: '教学任务驾驶舱', d: '真实 AI 使用统计、任务闭环与演示样例一键开关' },
+  { r: 'aidash', t: 'AI 能力大屏', d: '50 题离线规则自测口径清晰标注，与真实成效分离' }
+];
+Actions['demo-route-start'] = () => {
+  const html = `<div style="font-size:13px;line-height:1.85">
+    <p style="margin:0 0 10px;color:var(--muted)">按下列顺序投屏演示，点任一站直达；也可点首页「下一站 →」逐站推进。</p>
+    ${DEMO_ROUTE.map((s, i) => `<div style="display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--line)">
+      <b style="min-width:26px;color:var(--primary-d)">0${i + 1}</b>
+      <div style="flex:1"><b>${esc(s.t)}</b><div style="font-size:12px;color:var(--muted)">${esc(s.d)}</div></div>
+      <button type="button" class="btn xs primary" data-act="dr-go" data-r="${esc(s.r)}">前往</button>
+    </div>`).join('')}
+    <p style="margin:12px 0 0;padding:8px 10px;border-radius:8px;background:var(--bg-soft);font-size:12px">
+      <b>公网首访提示：</b>首次打开点 Visit to continue，之后 7 天免打扰（ngrok 免费域名浏览器提示页）。
+    </p>
+  </div>`;
+  textModal({ title: '领导演示路线 · 6 站导览', html, wide: true });
+};
+Actions['dr-go'] = ds => {
+  closeModal();
+  const idx = DEMO_ROUTE.findIndex(s => s.r === ds.r);
+  if(window.Actions && Actions['route']) Actions['route']({ route: ds.r });
+  if(idx >= 0) toast(`领导演示路线：第 ${idx + 1}/6 站 · ${DEMO_ROUTE[idx].t}`);
+};
+Actions['demo-route-next'] = () => {
+  const cur = (window.App && App.route) ? App.route : 'overview';
+  const idx = DEMO_ROUTE.findIndex(s => s.r === cur);
+  const next = DEMO_ROUTE[(idx + 1) % DEMO_ROUTE.length];
+  Actions['dr-go']({ r: next.r });
 };

@@ -579,8 +579,10 @@
         if(D.refresh) D.refresh(zone);
         resolve({ ok:true, id: pid, post: p });
       }, function(e){
-        toast((e && e.message) || '发布失败，请稍后再试');
-        resolve({ ok:false, error:(e && e.message) || 'publish_failed' });
+        var msg = (e && e.message) || '发布失败，请稍后再试';
+        if(/429|操作过于频繁|too many/i.test(msg)) msg = '当前咨询较集中，请稍候 2 秒重试';
+        toast(msg);
+        resolve({ ok:false, error:msg });
       });
     });
   }

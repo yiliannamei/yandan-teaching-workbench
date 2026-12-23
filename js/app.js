@@ -1,6 +1,8 @@
 /* ==========================================================
    app.js · 导航、路由、全局交互
    ========================================================== */
+const APP_VER = 'v29.0 评审就绪版';
+window.APP_VER = APP_VER;
 const NAV = [
   /* v16.3 导航：4 组 13 项，配色坊独立成页（直接挂在「教学教研」组）：
        首页        —— 今日校园（打开就知道学校今天发生了什么）
@@ -169,6 +171,12 @@ const App = {
         el.parentNode.removeChild(el);
       }
     }
+    /* v29：全站版本标识统一（标题与页脚同步，避免 v26.1 / V28.0 混用） */
+    if(document.title.indexOf(APP_VER) < 0){
+      document.title = document.title.replace(/v\d+\.\d+[^|]*/, APP_VER + ' | ');
+    }
+    const footVer = document.querySelector('.site-foot > span');
+    if(footVer) footVer.textContent = '北京市昌平区燕丹学校 · 教学工作台 ' + APP_VER;
     const wait = Q.hwTodo().reduce((n, a) => n + (Q.sub(a) - Q.graded(a)), 0);
     $$('.nav-item').forEach(el => {
       const old = el.querySelector('.badge');

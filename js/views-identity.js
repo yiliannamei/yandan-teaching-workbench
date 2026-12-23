@@ -295,6 +295,7 @@
   Views.leaderdesk = function(){
     ensureData();
     if(!Identity.can('leaderdesk')) return gateHtml('管理驾驶舱', 'leader', '管理驾驶舱面向管理领导（管理员账号）');
+    if(window.aiuEnsure) window.aiuEnsure();
     if(!loaded()) return skelBox('管理驾驶舱');
     setTimeout(loadLeaderExtras, 120);
     var posts = allPosts(), total = posts.length, cmts = cmtTotal(), ppl = authorCount();
@@ -367,7 +368,9 @@
       +     '<div class="idn-panel-f"><button type="button" class="btn sm ghost" data-act="route" data-route="roles">' + ICO('users') + '查看四类身份权限对照 →</button></div>'
       +   '</div>'
       + '</div>'
-      + '</div>';
+      + '</div>'
+      + (window.aiDemoBarHtml ? window.aiDemoBarHtml() : '')
+      + (window.aiUsageHtml ? window.aiUsageHtml() : '');
   };
 
   /* ==========================================================

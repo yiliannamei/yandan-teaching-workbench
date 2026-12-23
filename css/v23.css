@@ -285,6 +285,20 @@ html[data-theme="dark"] .aw-stat{background:rgba(38,30,36,.7)}
   margin:8px 0;padding:8px 12px;border-left:3px solid var(--ai-line);
   background:var(--ai-soft);border-radius:0 10px 10px 0;font-size:13.5px;line-height:1.8;
 }
+/* v29 教师修订栏：AI 草稿与教师终稿分离，修订随发帖提交 */
+.aw-revise{
+  margin-top:14px;padding:12px 14px;border:1px solid #D8B9C7;border-radius:12px;
+  background:#FFF9FB;
+}
+.aw-revise-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.aw-revise-h b{font-size:13.5px;color:#5E1734}
+.aw-revise-h small{font-size:11.5px;color:#6B5663}
+.aw-revise-ta{
+  width:100%;min-height:92px;padding:10px 12px;box-sizing:border-box;resize:vertical;
+  font:13.5px/1.75 inherit;color:#221A20;background:#fff;
+  border:1px solid #D8B9C7;border-radius:10px;outline:none;
+}
+.aw-revise-ta:focus{border-color:#8C2E50;box-shadow:0 0 0 3px rgba(140,46,80,.12)}
 .aw-side{display:flex;flex-direction:column;gap:14px;position:sticky;top:14px}
 .aw-side .card{padding:16px 18px}
 .aw-hist{display:flex;flex-direction:column;gap:8px;max-height:320px;overflow:auto}

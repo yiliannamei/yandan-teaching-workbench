@@ -70,11 +70,11 @@ def main():
 
     st, html = req(base, "/")
     check("首页可打开（200）", st == 200, st)
-    check("首页是 v26.1 融合版", isinstance(html, str) and "v26.1" in html)
+    check("首页是 v29.0 评审就绪版", isinstance(html, str) and "v29.0 评审就绪版" in html)
 
     st, ping = req(base, "/api/ping")
     check("/api/ping 正常", st == 200 and isinstance(ping, dict) and ping.get("ok") is True, st)
-    check("服务端版本 26.1", isinstance(ping, dict) and ping.get("version") == "26.1",
+    check("服务端版本 29.0", isinstance(ping, dict) and ping.get("version") == "29.0",
           ping.get("version") if isinstance(ping, dict) else ping)
 
     # —— AI 助教（重点环节）：未登录访客也必须能问、能答、带出处 ——

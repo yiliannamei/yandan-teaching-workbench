@@ -387,6 +387,7 @@ function adminMaint(){
 
 /* ---------- 主视图 ---------- */
 Views.admin = () => {
+  if(window.aiuEnsure) window.aiuEnsure();
   const tab = adminTab();
   const tabs = [
     ['users', '用户与权限'], ['posts', '内容治理'],
@@ -418,6 +419,7 @@ Views.admin = () => {
   </div>
 
   ${adminKpis()}
+  ${window.aiDemoBarHtml ? window.aiDemoBarHtml() : ''}
 
   <div class="adm-tabs">
     ${tabs.map(([k, t]) => `<button class="adm-tab ${k === tab ? 'on' : ''}" data-act="tab" data-view="admin" data-tab="${k}">${esc(t)}</button>`).join('')}

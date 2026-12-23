@@ -214,6 +214,16 @@ Views.help = () => {
 
     ${skHr('wave')}
 
+    ${typeof DEMO_ROUTE !== 'undefined' ? `<section class="demo-route" aria-label="领导演示路线">
+      <div class="demo-route-h"><b>领导演示路线 · 6 站</b>
+        <span>今日校园 → 安全协议 → AI 工作台 → 教学工坊 → 教学任务驾驶舱 → AI 能力大屏</span></div>
+      <div class="demo-route-acts">
+        <button type="button" class="btn sm primary" data-act="demo-route-start">查看 6 站路线</button>
+        <button type="button" class="btn sm" data-act="demo-route-next">下一站 →</button>
+        <span class="demo-route-tip">公网首访提示：首次打开点 Visit to continue，之后 7 天免打扰</span>
+      </div>
+    </section>` : ''}
+
     <div class="hp-top">
       <div class="hp-quick">
         <div class="hp-q-t">${icon('search')} 最快的三种找法</div>

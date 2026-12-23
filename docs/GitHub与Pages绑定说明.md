@@ -1,4 +1,6 @@
-# GitHub 源码推送 与 GitHub Pages 自定义域名绑定说明（v26.1）
+# GitHub 源码推送 与 GitHub Pages 自定义域名绑定说明（历史方案 v26.1）
+
+> **v29.0 现状纠偏**：现网公网入口为 ngrok 免费固定域名 `https://stainless-underfoot-sift.ngrok-free.dev`（1GB/2万次月限额，首访点「Visit to continue」），**未启用 Cloudflare / 自有域名 / GitHub Pages**。本文以下 Cloudflare 步骤仅为将来自备域名时的可选参考，不代表当前部署；当前演示与运维见 `docs/v29-领导演示与评审说明.md`。
 
 > 适用场景：把自己的源码包推到自己的 GitHub 仓库，并用一个**独立子域名**做静态展示页。
 > 全程不需要把真实数据库、隧道 token 或任何凭据上传到 GitHub。
