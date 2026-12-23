@@ -15,8 +15,10 @@
   function ic(n){ return window.icon ? window.icon(n) : ''; }
   function online(){ return !!(window.Net && Net.mode === 'server'); }
   function isStudent(){ return !!(window.Net && Net.me && Net.me.role === 'student'); }
+  /* 服务器模式游客：这些接口要求登录，前端直接跳过，不发 403 请求 */
+  function needLogin(){ return online() && !(window.Net && Net.me); }
   function api(path, opt){
-    if(!online()) return Promise.resolve(null);
+    if(!online() || needLogin()) return Promise.resolve(null);
     var k = (opt && opt.method || 'GET') + ' ' + path;
     if(CP.fail[k] && Date.now() < CP.fail[k]) return Promise.resolve(null);
     return Net.req(path, opt || {}).then(function(d){
@@ -114,13 +116,20 @@
   }
 
   Views.studentzone = function(){
-    if(!CP.loaded) loadAll();
     var role = (window.Net && Net.me && Net.me.role) || 'guest';
-    return '<div class="page-head"><div><h1 class="page-title">学生频道</h1>'
+    var head = '<div class="page-head"><div><h1 class="page-title">学生频道</h1>'
       + '<div class="page-sub">活动日历 · 班级圈 · 校园公告 · 我的订阅 —— 只看公开脱敏内容</div></div>'
       + '<div class="head-acts">' + (isStudent() ? '<span class="v27-badge ai">学生账号 · 只读</span>'
         : '<button type="button" class="btn sm ghost" data-act="net-login">学生登录</button>')
-      + '<button type="button" class="btn sm ghost" data-act="route" data-route="moral">德育活动 →</button></div></div>'
+      + '<button type="button" class="btn sm ghost" data-act="route" data-route="moral">德育活动 →</button></div></div>';
+    if(needLogin()){
+      /* 游客态：不发 403 请求，紧凑提示 + 登录引导（本页讨论区入口仍在首屏） */
+      return head + '<div class="card gov-empty v27-guest-banner">' + ic('shield')
+        + '<div><b>登录后查看校园动态</b><span>活动日历、班级圈与公告仅对登录用户开放；本页讨论区仍可查看回帖、登录后参与。</span></div>'
+        + '<button type="button" class="btn primary sm" data-act="net-login">登录查看</button></div>';
+    }
+    if(!CP.loaded) loadAll();
+    return head
       + '<div class="cp-privacy">' + ic('shield') + ' 这里只展示经审核的公开内容：不显示学生姓名、成绩、健康记录与家长留言。发布内容一律先审后发。当前身份：' + esc(role) + '</div>'
       + '<div class="cp-layout">' + calendarHtml() + '<div class="stack">' + feedHtml() + subscribeHtml() + '</div></div>';
   };

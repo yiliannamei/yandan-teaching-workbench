@@ -19,13 +19,15 @@
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
   function ic(n){ return window.icon ? window.icon(n) : ''; }
   function online(){ return !!(window.Net && Net.mode === 'server'); }
+  /* 服务器模式游客：/api/tasks 要求登录，前端直接跳过，不发 403 请求 */
+  function needLogin(){ return online() && !(window.Net && Net.me); }
   function isTeacher(){
     if(!window.Net) return false;
     if(typeof Net.isAdmin === 'function' && Net.isAdmin()) return true;
     return !!(Net.me && /teacher|admin|schooladmin|leader/.test(Net.me.role || ''));
   }
   function api(path, opt){
-    if(!online()) return Promise.resolve(null);
+    if(!online() || needLogin()) return Promise.resolve(null);
     var k = (opt && opt.method || 'GET') + ' ' + path;
     if(TK.fail[k] && Date.now() < TK.fail[k]) return Promise.resolve(null);
     return Net.req(path, opt || {}).then(function(d){
@@ -74,11 +76,18 @@
       + '</article>';
   }
   Views.tasks = function(){
-    if(!TK.loaded && !TK.loading) load();
-    return '<div class="page-head"><div><h1 class="page-title">教学任务</h1>'
+    var head = '<div class="page-head"><div><h1 class="page-title">教学任务</h1>'
       + '<div class="page-sub">任务发布、进度回执与家长端通知同步 · 一件事从布置到反馈闭环</div></div>'
       + '<div class="head-acts">' + (isTeacher() ? '<button type="button" class="btn sm primary" data-act="tk-new">+ 发布任务</button>' : '')
-      + '<button type="button" class="btn sm ghost" data-act="route" data-route="overview">回首页</button></div></div>'
+      + '<button type="button" class="btn sm ghost" data-act="route" data-route="overview">回首页</button></div></div>';
+    if(needLogin()){
+      /* 游客态：不发 403 请求，紧凑提示 + 登录引导（本页讨论区入口仍在首屏） */
+      return head + '<div class="card gov-empty v27-guest-banner">' + ic('shield')
+        + '<div><b>登录后查看教学任务</b><span>任务发布、进度回执与家长端通知同步需登录使用；本页讨论区仍可查看回帖、登录后参与。</span></div>'
+        + '<button type="button" class="btn primary sm" data-act="net-login">登录查看</button></div>';
+    }
+    if(!TK.loaded && !TK.loading) load();
+    return head
       + '<div class="card v27-tasks-f">' + chips() + '</div>'
       + (TK.list.length ? '<div class="tk-list">' + TK.list.map(cardHtml).join('') + '</div>'
         : '<div class="card"><div class="empty" style="padding:28px;line-height:1.9">' + (TK.loaded

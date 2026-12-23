@@ -186,6 +186,12 @@
       + '</button>';
   }
 
+  /* 从 D.bar(zone) 复用「发起话题」按钮，避免空状态里重复定义 action / id */
+  function newTopicBtn(zone){
+    var m = /(<button\b[^>]*data-act="dz-new"[^>]*>[\s\S]*?<\/button>)/.exec(D.bar(zone));
+    return m ? m[1] : '';
+  }
+
   D.bar = function(zone){
     var cfg = ZONES[zone];
     if(!cfg) return '';
@@ -196,7 +202,7 @@
     var logged = !!(window.Net && Net.me);
     var canP = !isSrv || !Net.can || Net.can('post');
     var canR = !isSrv || !Net.can || Net.can('reply');
-    var st = (isSrv && !logged) ? '游客只读 · 登录后可发帖回帖'
+    var st = (isSrv && !logged) ? '登录后可发帖回帖'
            : (canP && canR ? '能发帖 · 能回帖'
            : (canR ? '可回帖 · 发帖只读' : (canP ? '可发帖 · 仅浏览' : '当前身份只读 · 不发布')));
     return '<div class="dz-bar" data-dz-zone="' + esc(zone) + '">'
@@ -205,7 +211,7 @@
       + '<span class="dz-bar-n">' + n + ' 个话题</span>'
       + '<span class="dz-bar-s">' + st + '</span>'
       + '<span class="dz-bar-acts">'
-      +   '<button type="button" class="btn sm" data-act="dz-jump">查看 / 回帖</button>'
+      +   '<button type="button" class="btn sm" data-act="dz-jump" data-zone="' + esc(zone) + '">查看 / 回帖</button>'
       +   '<button type="button" class="btn sm" data-act="dz-attach" data-zone="' + esc(zone) + '">' + ico('upload') + ' 上传附件</button>'
       +   '<button type="button" class="btn primary sm" data-act="dz-new" data-zone="' + esc(zone) + '">' + ico('plus') + ' 发起话题</button>'
       + '</span></div>';
@@ -224,7 +230,7 @@
       var arr = postsOf(zone);
       list = arr.length
         ? arr.slice(0, 30).map(function(p){ return itemHtml(p, zone); }).join('')
-        : '<div class="dz-empty"><b>这里还没有话题</b>点右上角「发起话题」，第一帖由你来开。</div>';
+        : '<div class="dz-empty"><span>这里还没有话题，第一帖由你来开。</span>' + newTopicBtn(zone) + '</div>';
       foot = '<div class="dz-foot">共 ' + arr.length + ' 个话题 · 点击话题可查看详情、回帖、点赞；话题同时出现在 nhj</div>';
     }
     return '<section class="dz-box" id="dz-box" data-dz-zone="' + esc(zone) + '">'
@@ -240,15 +246,19 @@
 
   D.html = function(zone){
     D.active = zone;
-    /* 工作区视图：讨论区入口条插到子标签行之前；其它视图放在最前面 */
+    /* 所有视图统一：入口条放正文开头，话题列表放正文之后 */
     var bar = D.bar(zone);
-    var out = '';
     return { bar: bar, box: D.box(zone) };
   };
 
   /* ---------- 动作 ---------- */
-  Actions['dz-jump'] = function(){
+  Actions['dz-jump'] = function(ds){
     var box = document.getElementById('dz-box');
+    /* 话题列表尚未挂载时按 zone 回退，避免「查看 / 回帖」点了没反应 */
+    if(!box && ds && ds.zone && ZONES[ds.zone]){
+      toast('本页话题列表正在加载，请稍候再试');
+      return;
+    }
     if(box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -444,13 +454,10 @@
         if(typeof out !== 'string') return out;
         D.active = zone;
         var parts = D.html(zone);
-        if(out.indexOf('class="hub-tabs"') > -1){
-          out = out.replace('<div class="hub-tabs"', parts.bar + '<div class="hub-tabs"');
-        }else{
-          /* 业务正文优先：讨论区操作条放在正文之后、话题列表之前，
-             避免「0 个话题 / 游客只读」盖住今日校园、访客导览、AI 备课讲评等页面首屏数据。 */
-          out = out + parts.bar;
-        }
+        /* 统一在正文开头插入紧凑讨论区入口条（40-44px），保证全站 44 个
+           ZONES 在 900px 视口首屏都能直接发起话题 / 上传附件 / 查看回帖；
+           业务正文紧随其后，话题列表仍在正文之后（D.box）。 */
+        out = parts.bar + out;
         return out + parts.box;
       };
       wrapped.__dzWrapped = true;

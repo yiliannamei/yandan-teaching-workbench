@@ -669,8 +669,13 @@
       body = laDraftHtml();
     } else {
       if(!teacher){
-        body = '<div class="card gov-empty">' + ICO('shield') + '<b>仅教师与管理员可以制作 AI 讲评</b><span>你当前是' + E(curMe() && curMe().role === 'guest' ? '访客账号' : '未登录') + '，可以查看「已入资源库」；如需制作请用教师账号登录。</span>'
-          + '<div style="margin-top:10px"><button type="button" class="btn primary" data-act="net-login">教师登录</button></div></div>';
+        /* 紧凑横幅：保留教师登录，同时把本页讨论区入口直接给到游客（登录后即可发帖回帖） */
+        body = '<div class="card gov-empty ail-guest-banner">' + ICO('shield')
+          + '<div class="ail-guest-txt"><b>仅教师与管理员可以制作 AI 讲评</b>'
+          + '<span>你当前是' + E(curMe() && curMe().role === 'guest' ? '访客账号' : '未登录') + '，可查看「已入资源库」，也可在本页讨论区查看回帖、登录后发起话题。</span></div>'
+          + '<div class="ail-guest-acts"><button type="button" class="btn primary sm" data-act="net-login">教师登录</button>'
+          + '<button type="button" class="btn sm" data-act="dz-jump" data-zone="lessonai">去讨论区 · 查看回帖</button>'
+          + '<button type="button" class="btn sm" data-act="dz-new" data-zone="lessonai">发起话题</button></div></div>';
       } else {
         body = laPhotoHtml() + laItemsHtml() + laMetaHtml()
           + '<div class="card ail-gen-card">'

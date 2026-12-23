@@ -4348,3 +4348,52 @@ html[data-theme="dark"] .sj-ex-b,html[data-theme="dark"] .sj-stage{background:#2
   .sj-lk b{min-width:0}
   .sj-calc-grid{grid-template-columns:repeat(2,1fr)}
 }
+
+/* ==========================================================
+   v27.9 · 全站讨论区首屏入口条 + 紧凑空状态
+   沿用既有粉彩低饱和令牌，仅收紧图标尺寸与内边距：
+   · .dz-bar 单行 40-44px，置于页面正文开头（44 个 ZONES 首屏可见）
+   · .gov-empty / .sj-empty / .cm-empty-ico / .of-empty-ico / .gov-gate
+     图标收到 20-24px、padding 14-18px，改横排左对齐，不再像坏掉的占位
+   ========================================================== */
+.dz-bar{display:flex;align-items:center;flex-wrap:nowrap;gap:7px;padding:5px 12px;margin-bottom:12px;min-height:40px;max-height:46px;border-radius:10px;overflow:hidden}
+.dz-bar-ico{display:inline-flex;flex:0 0 auto}
+.dz-bar-ico svg{width:15px;height:15px}
+.dz-bar-t{font-size:12.5px;font-weight:650;white-space:nowrap;flex:0 0 auto}
+.dz-bar-n{font-size:11px;padding:1px 8px;flex:0 0 auto}
+.dz-bar-s{font-size:11.5px;flex:0 1 auto;min-width:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dz-bar-acts{margin-left:auto;display:flex;gap:5px;flex-wrap:nowrap;flex:0 0 auto}
+.dz-bar-acts .btn.sm{padding:4px 9px;font-size:12px;line-height:1.35;white-space:nowrap}
+.dz-bar-acts .btn.sm svg{width:13px;height:13px;vertical-align:-2px}
+.dz-empty{display:flex;align-items:center;gap:10px;padding:10px 14px;min-height:0;text-align:left;font-size:12.5px}
+.dz-empty b{display:inline;font-size:12.5px;margin-bottom:0}
+.dz-empty .btn.sm{padding:4px 10px;font-size:12px}
+.gov-empty,.gov-empty.card,.gov-gate{flex-direction:row;align-items:center;justify-content:flex-start;gap:10px;padding:14px 16px;text-align:left;min-height:0}
+.gov-empty svg,.gov-page .gov-empty svg,.gov-gate svg,.gov-page .gov-gate svg,.sj-page .sj-empty svg{width:20px;height:20px;flex:0 0 20px;opacity:.65}
+.gov-empty b{font-size:13.5px;white-space:nowrap}
+.gov-empty span{font-size:12px;max-width:none;line-height:1.5}
+.gov-empty>div{margin-top:0!important}
+.sj-empty{flex-direction:row;align-items:center;justify-content:flex-start;gap:9px;min-height:0;padding:12px 14px;text-align:left}
+.cm-empty-ico,.of-empty-ico{width:24px;height:24px;flex:0 0 24px;border-radius:7px;margin:0}
+.cm-empty-ico svg,.of-empty-ico svg{width:16px;height:16px}
+.cm-empty{padding:14px 16px;text-align:left}
+.cm-empty b{display:inline;font-size:13.5px;margin-bottom:0}
+.cm-empty p{display:inline;margin-left:8px;font-size:12px;line-height:1.5}
+.cm-empty-acts{margin-top:8px;justify-content:flex-start}
+.cm-c-empty{flex-direction:row;align-items:center;justify-content:flex-start;gap:8px;padding:10px 12px;text-align:left}
+.cm-c-empty svg{width:18px;height:18px}
+.cm-c-empty b{font-size:12.5px}
+.of-empty{padding:14px 16px;gap:6px;text-align:left;align-items:flex-start}
+.of-empty b{font-size:13.5px}
+/* lessonai 游客门禁横幅：一行说明 + 登录/讨论区操作 */
+.ail-guest-banner{flex-wrap:wrap;gap:8px 10px}
+.ail-guest-txt{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+.ail-guest-acts{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.ail-guest-acts .btn.sm{padding:4px 9px;font-size:12px}
+@media (max-width:760px){
+  .dz-bar{flex-wrap:wrap;max-height:none;overflow:visible}
+  .dz-bar-acts{margin-left:0;width:100%}
+  .gov-empty,.sj-empty,.cm-empty,.of-empty,.ail-guest-banner{flex-wrap:wrap}
+  .ail-guest-acts{margin-left:0;width:100%}
+}
+@media (prefers-reduced-motion:reduce){ .dz-bar{transition:none} }
