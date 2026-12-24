@@ -73,9 +73,24 @@
     multimedia:  { t: '多媒体技术专区', board: 'tech' },
     edustudio:   { t: '教学工坊',   board: 'edu'  }
   };
+  /* v32.1 精修③：45 区分组马卡龙语义色（11 色统一色板，相邻不撞色）
+     薄荷 / 蜜桃 / 湖青 / 丁香 / 樱粉 / 奶油 / 抹茶 / 天空 / 云雾 / 珊瑚 / 梅紫 */
+  var ZONE_TONE = {
+    overview:'mint',      teaching:'peach',     toolbox:'aqua',       resourcehub:'lilac',  colorlab:'rose',
+    familyhub:'butter',   growth:'sage',        officehub:'sky',      adminhub:'slate',     inbox:'coral',
+    impact:'sky',         evidence:'aqua',      roles:'lilac',        teacherspace:'peach', leaderdesk:'butter',
+    familyzone:'rose',    visitorguide:'mint',  studentzone:'lilac',  tasks:'peach',        moral:'sage',
+    attachments:'slate',  ai:'aqua',            aidash:'sky',         agreement:'slate',    notices:'mint',
+    lessonai:'aqua',      poetry:'plum',        aiwork:'sky',         collabdocs:'butter',  datacenter:'sky',
+    subjecttools:'mint',  classrank:'butter',   stuexpo:'rose',       canteen:'peach',      survey:'sage',
+    copyright:'plum',     modqueue:'coral',     trust:'butter',       apidocs:'sky',        govconfig:'slate',
+    search:'aqua',        me:'rose',            todos:'coral',        multimedia:'plum',    edustudio:'mint'
+  };
   var BOARD_NAME = { edu: '教育教学', media: '影音分享', tech: '电脑技术', study: '教育教学', wb: 'WorkBuddy' };
   var D = { active: '', _loading: false };
   D.ZONES = ZONES;   // 供帮助中心「数据服务自检」统计讨论区覆盖
+  D.ZONE_TONE = ZONE_TONE;
+  D.zoneTone = function(zone){ return ZONE_TONE[zone] || 'mint'; };
   window.Discuss = D;
 
   /* 局部转义：不要与 ui.js 的 const esc 同名判断，否则会自递归 */
@@ -284,7 +299,7 @@
     var st = (isSrv && !logged) ? '登录后可发帖回帖'
            : (canP && canR ? '能发帖 · 能回帖'
            : (canR ? '可回帖 · 发帖只读' : (canP ? '可发帖 · 仅浏览' : '当前身份只读 · 不发布')));
-    return '<div class="dz-bar" data-dz-zone="' + esc(zone) + '">'
+    return '<div class="dz-bar" data-dz-zone="' + esc(zone) + '" data-tone="' + D.zoneTone(zone) + '">'
       + '<span class="dz-bar-ico">' + ico('msg') + '</span>'
       + '<span class="dz-bar-t">' + esc(cfg.t) + ' · 讨论区</span>'
       + '<span class="dz-bar-n">' + n + ' 个话题</span>'
@@ -313,7 +328,7 @@
         : '<div class="dz-empty"><span>本区暂无话题 · 发起本区首个话题，把讨论开起来。</span>' + newTopicBtn(zone) + '</div>';
       foot = '<div class="dz-foot">共 ' + arr.length + ' 个话题 · 点击话题可查看详情、回帖、点赞；话题同时出现在 nhj</div>';
     }
-    return '<section class="dz-box" id="dz-box" data-dz-zone="' + esc(zone) + '">'
+    return '<section class="dz-box" id="dz-box" data-dz-zone="' + esc(zone) + '" data-tone="' + D.zoneTone(zone) + '">'
       + '<div class="dz-head">'
       +   '<div class="dz-head-l"><span class="dz-head-ico">' + ico('msg') + '</span>'
       +     '<div><h2>' + esc(cfg.t) + ' · 讨论区</h2><p>本页的话题与回帖，和 nhj 使用同一套社区数据</p></div></div>'
