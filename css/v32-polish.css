@@ -7,11 +7,101 @@
    ========================================================== */
 
 /* ----------------------------------------------------------
-   1. 四套主题令牌
-   默认（樱粉）与 html[data-v32-theme] 显式主题；不干扰 data-theme="dark"
+   1. 五套主题令牌
+   默认「玫瑰珠光 · C」（淡粉 + 珠光高光），并保留原樱粉素雅等四套；
+   不干扰 data-theme="dark" 暗色模式。
    ---------------------------------------------------------- */
-:root{
-  /* 樱粉 · 默认（保留品牌主色 #A83B63） */
+:root,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]){
+  /* C · 玫瑰珠光（默认）：取色自校园业务胶囊 #FFE7E6 / #F2A3C0 / #831D48 的玫瑰调 */
+  --canvas:#FFF9FB;
+  --paper:#FFFFFF;
+  --surface:#FFF1F6;
+  --surface-2:#FDE4EE;
+  --line:#EFA9C8;
+  --line-2:#F5CFE0;
+  --line-soft:#F8E2EC;
+  --ink:#6E1E47;
+  --ink2:#8E4562;
+  --ink-2:#8E4562;
+  --mute:#8E4562;
+  --muted:#8E4562;
+  --primary:#B0356E;
+  --primary-d:#8E2558;
+  --primary-l:#E7A0C0;
+  --primary-soft:#FDE4EE;
+  --berry:#B0356E;
+  --fill:#B0356E;
+  --btn-a:#FBD6E6;
+  --btn-b:#F6BCD4;
+  --btn-c:#E2F3EC;
+  --btn-ink:#6E1E47;
+  --btn-line:#EFA9C8;
+  --ai:#0E5E6E;
+  --ai-soft:#E0F3F6;
+  --ai-line:#93CBD5;
+  --ai-deep:#0A4652;
+  --mint:#1B6B52;
+  --mint-soft:#DFF5EC;
+  --sky:#27509B;
+  --sky-soft:#E4EEFF;
+  --violet:#6E4A62;
+  --violet-soft:#F5EDF1;
+  --gold:#8A5A12;
+  --gold-soft:#FFF4D6;
+  --danger:#B3261E;
+  --danger-soft:#FDE7E4;
+  --warn:#8A5A12;
+  --warn-soft:#FFF4D6;
+  --ok:#1B6B52;
+  --bad:#B3261E;
+  --good:#1B6B52;
+  --good-soft:#DFF5EC;
+  --good-d:#1B6B52;
+  --warn-d:#8A5A12;
+  --danger-d:#B3261E;
+  --gold-d:#8A5A12;
+  --accent:#0E5E6E;
+  --accent-d:#0E5E6E;
+  --accent-soft:#E0F3F6;
+  --bg:#FFF9FB;
+  --bg-soft:#FDE4EE;
+  --card:#FFFFFF;
+  --side-bg:#FFF6F9;
+  --side-ink:#8E4562;
+  --rose:#EFA9C8;
+  --radius:15px;
+  --radius-s:10px;
+  --ring:0 0 0 3px rgba(176,53,110,.26);
+  --shadow:inset 0 1px 0 rgba(255,255,255,.96), 0 1px 2px rgba(110,30,71,.04), 0 12px 28px -22px rgba(176,53,110,.30);
+  --shadow-lift:inset 0 1px 0 rgba(255,255,255,.98), 0 2px 6px rgba(110,30,71,.06), 0 18px 36px -22px rgba(176,53,110,.38);
+  --sh-1:inset 0 1px 0 rgba(255,255,255,.96), 0 1px 2px rgba(110,30,71,.04), 0 12px 28px -22px rgba(176,53,110,.28);
+  --sh-2:inset 0 1px 0 rgba(255,255,255,.98), 0 2px 6px rgba(110,30,71,.06), 0 18px 36px -22px rgba(176,53,110,.36);
+  --sh-3:inset 0 1px 0 rgba(255,255,255,.98), 0 4px 12px rgba(110,30,71,.07), 0 26px 52px -28px rgba(176,53,110,.40);
+  --glow-rose:rgba(239,169,200,.28);
+  --glow-soft:rgba(253,228,238,.68);
+  --v32-accent:#B0356E;
+  --v32-accent-soft:#FDE4EE;
+  --v32-accent-line:#EFA9C8;
+  --v32-hero-bg:#FFFFFF;
+  --v32-hero-surface:#FDE4EE;
+  --v32-hero-line:#EFA9C8;
+  --v32-hero-h1:#6E1E47;
+  --v32-hero-sub:#8E4562;
+  --v32-card-shadow:inset 0 1px 0 rgba(255,255,255,.96), 0 1px 2px rgba(110,30,71,.04), 0 12px 28px -22px rgba(176,53,110,.30);
+  --v32-card-shadow-h:inset 0 1px 0 rgba(255,255,255,.98), 0 2px 6px rgba(110,30,71,.06), 0 18px 36px -22px rgba(176,53,110,.38);
+  --v32-focus:#B0356E;
+  --v32-tint-a:#FDE4EE;
+  --v32-tint-b:#E0F3F6;
+  --v32-tint-c:#FFF4D6;
+  --v32-tint-d:#DFF5EC;
+  --v32-gloss-edge:rgba(255,255,255,.96);
+  --v32-gloss-sheen:rgba(255,255,255,.66);
+  --v32-glow:rgba(239,169,200,.40);
+}
+
+html[data-v32-theme="sakura"]:not([data-theme="dark"]){
+  /* 樱粉 · 原素雅主题（保留品牌主色 #A83B63） */
   --canvas:#FAF6F3;
   --paper:#FFFFFF;
   --surface:#FFF9FB;
@@ -761,3 +851,107 @@ html[data-theme="dark"] .v32-theme-menu{
   background:var(--paper);border-color:var(--line);color:var(--ink);
 }
 html[data-theme="dark"] .v32-theme-btn{color:var(--primary);border-color:var(--line)}
+
+/* ----------------------------------------------------------
+   9. 玫瑰珠光高光层（仅 C 主题浅色生效）
+   顶部 1px 白色亮边 + 上半部柔和高光带 + 玫瑰粉外影；
+   纯装饰，不改尺寸与布局，不触碰暗色模式与业务交互。
+   ---------------------------------------------------------- */
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-hero,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-hero-wb,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .hero-welcome,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) #view .page-head:not(.cm-head),
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) #view .card,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v31-live,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .mod-overview,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .dz-box,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .dz-bar,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-post,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-side .card,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-side-card,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .ai-home,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v27-quick,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .idn-card,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v32-theme-menu,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) #v32-insights-card,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) #v32-ask-card,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) #v32-ai-hub{
+  background-image:linear-gradient(180deg,var(--v32-gloss-sheen),rgba(255,255,255,0) 36%);
+  background-repeat:no-repeat;
+  box-shadow:inset 0 1px 0 var(--v32-gloss-edge),
+             inset 0 -1px 0 rgba(176,53,110,.07),
+             0 5px 18px -10px var(--v32-glow);
+}
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-hero-stats>div,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .stat,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v31-feed-item,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .post,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .zn-card{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.72),rgba(255,255,255,0) 42%);
+  background-repeat:no-repeat;
+  box-shadow:inset 0 1px 0 var(--v32-gloss-edge),
+             0 3px 12px -7px var(--v32-glow);
+}
+
+/* 胶囊 / 标签 / 小图标：淡粉底 + 亮边 + 珠光带 */
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-hero-kicker,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v31-online,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v31-kind,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-btab,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-pg,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .nav-item.on,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .tb15-ava,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .tb15-ico,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v32-theme-btn,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v32-theme-opt[aria-checked="true"],
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .mod-zone-chip,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .dz-mini-btn.edit,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .v32-fav,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .seg-b.on,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .hero-welcome .tag,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .hero-welcome .pill,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .chip,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .tag,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .pill{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.62),rgba(255,255,255,0) 48%);
+  background-repeat:no-repeat;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.96),
+             inset 0 -1px 0 rgba(176,53,110,.06),
+             0 3px 10px -5px var(--v32-glow);
+}
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .ni{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.92),0 3px 10px -6px var(--v32-glow);
+}
+
+/* 主按钮与 AI 按钮：斜面高光，保持白字 5.87:1 */
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .btn.primary,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-hero-acts .btn.primary,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .zn-hero .btn.primary,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .idn-hero-acts .btn.primary,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .hw-pill.hp-primary,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-cta{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.46),
+             inset 0 -1px 0 rgba(80,10,45,.18),
+             0 6px 14px -8px rgba(176,53,110,.55)!important;
+}
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .btn.soft{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.68),rgba(255,255,255,0) 48%);
+  background-repeat:no-repeat;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.96),0 3px 10px -6px var(--v32-glow);
+}
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .btn.primary:hover,
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .cm-cta:hover{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.46),
+             0 8px 18px -8px rgba(176,53,110,.68)!important;
+}
+
+/* 顶栏与侧栏：淡粉珠光托底，分区胶囊一眼呼应参考图 */
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .tb15{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.88),rgba(255,241,246,.42));
+  background-repeat:no-repeat;
+  box-shadow:inset 0 -1px 0 rgba(239,169,200,.30),0 3px 14px -10px var(--v32-glow);
+}
+html[data-v32-theme="rosepearl"]:not([data-theme="dark"]) .side{
+  background-image:linear-gradient(180deg,rgba(255,255,255,.60),rgba(255,241,246,0) 280px);
+  background-repeat:no-repeat;
+}

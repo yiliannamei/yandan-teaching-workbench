@@ -1,7 +1,7 @@
 /* ==========================================================
    js/v32-polish.js · v32 精品版主题切换系统
    ----------------------------------------------------------
-   四套主题：樱粉·默认 / 青瓷·清雅 / 墨蓝·沉稳 / 暖杏·柔和
+   五套主题：玫瑰珠光·默认（C）/ 樱粉·素雅 / 青瓷·清雅 / 墨蓝·沉稳 / 暖杏·柔和
    · 同步到 html[data-v32-theme]，由 css/v32-polish.css 覆盖真实变量
    · localStorage 持久化；不触碰 data-theme="dark" 与任何业务 data-act
    · 监听 hashchange / 视图重绘 / DOM 变动，保证顶栏入口常驻
@@ -9,12 +9,13 @@
 (function () {
   'use strict';
 
-  var STORE_KEY = 'v32_theme';
+  var STORE_KEY = 'v32_theme_v2';
   var THEMES = [
-    { id: 'sakura',  name: '樱粉 · 默认', desc: '品牌樱粉 · 暖纸底', bg: '#FAF6F3', line: '#E8D9E0', accent: '#A83B63' },
-    { id: 'celadon', name: '青瓷 · 清雅', desc: '青瓷绿 · 素雅留白', bg: '#F4F7F5', line: '#D8E5E0', accent: '#1B6B60' },
-    { id: 'inkblue', name: '墨蓝 · 沉稳', desc: '墨蓝调 · 理性专注', bg: '#F4F6F9', line: '#DAE2EC', accent: '#26507D' },
-    { id: 'apricot', name: '暖杏 · 柔和', desc: '暖杏棕 · 温润舒适', bg: '#FBF7F2', line: '#E8DCCE', accent: '#A6542A' }
+    { id: 'rosepearl', name: '玫瑰珠光 · 默认', desc: '淡粉玫瑰 · 珠光高光', bg: '#FFF9FB', line: '#EFA9C8', accent: '#B0356E' },
+    { id: 'sakura',    name: '樱粉 · 素雅', desc: '原版樱粉 · 暖纸底', bg: '#FAF6F3', line: '#E8D9E0', accent: '#A83B63' },
+    { id: 'celadon',   name: '青瓷 · 清雅', desc: '青瓷绿 · 素雅留白', bg: '#F4F7F5', line: '#D8E5E0', accent: '#1B6B60' },
+    { id: 'inkblue',   name: '墨蓝 · 沉稳', desc: '墨蓝调 · 理性专注', bg: '#F4F6F9', line: '#DAE2EC', accent: '#26507D' },
+    { id: 'apricot',   name: '暖杏 · 柔和', desc: '暖杏棕 · 温润舒适', bg: '#FBF7F2', line: '#E8DCCE', accent: '#A6542A' }
   ];
   var IDS = THEMES.map(function (t) { return t.id; });
 
@@ -25,16 +26,12 @@
     try { localStorage.setItem(STORE_KEY, v); } catch (e) {}
   }
 
-  var current = IDS.indexOf(safeGet()) >= 0 ? safeGet() : 'sakura';
+  var current = IDS.indexOf(safeGet()) >= 0 ? safeGet() : 'rosepearl';
 
   function applyTheme(id, persist) {
-    if (IDS.indexOf(id) < 0) id = 'sakura';
+    if (IDS.indexOf(id) < 0) id = 'rosepearl';
     current = id;
-    if (id === 'sakura') {
-      delete document.documentElement.dataset.v32Theme;
-    } else {
-      document.documentElement.dataset.v32Theme = id;
-    }
+    document.documentElement.dataset.v32Theme = id;
     if (persist !== false) safeSet(id);
     syncButtons();
     try {
