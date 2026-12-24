@@ -169,16 +169,31 @@
     var tc = document.createElement('meta'); tc.name = 'theme-color'; tc.content = '#A83B63'; document.head.appendChild(tc);
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       navigator.serviceWorker.register('sw.js').then(function (reg) {
-        /* v32.2：主动检查更新，避免旧 SW 长期驻留导致公网浏览器一直跑旧缓存脚本 */
+        /* v32.3：主动检查更新，但只在确实存在新 SW 且旧 SW 已在控制页面时才触发接管重载，
+           避免首次安装 SW 的 controllerchange 打断首屏渲染与自动化巡检 */
+        var upgrade = function (worker) {
+          if (!worker || !navigator.serviceWorker.controller) return;
+          try { sessionStorage.setItem('__sw_upgrade', '1'); } catch (e) {}
+          try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+        };
         try { reg.update(); } catch (e) {}
-        if (reg.waiting) try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+        if (reg.waiting) upgrade(reg.waiting);
+        reg.addEventListener('updatefound', function () {
+          var nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', function () {
+            if (nw.state === 'installed') upgrade(nw);
+          });
+        });
       }).catch(function () {});
       navigator.serviceWorker.addEventListener('controllerchange', function () {
-        /* 新 SW 接管后只自动重载一次，让页面立刻用上新版本脚本与缓存键 */
+        /* 仅真正升级时自动重载一次，且延迟以避开页面初始化 */
         try {
+          if (sessionStorage.getItem('__sw_upgrade') !== '1') return;
+          sessionStorage.removeItem('__sw_upgrade');
           if (sessionStorage.getItem('__sw_reloaded') === '1') return;
           sessionStorage.setItem('__sw_reloaded', '1');
-          location.reload();
+          setTimeout(function () { location.reload(); }, 400);
         } catch (e) {}
       });
     }
