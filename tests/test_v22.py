@@ -301,7 +301,7 @@ def main():
           "window.FM23" in fm23 and "function extractSummary" in fm23 and "MutationObserver" in fm23
           and "fm-ai-btn" in fm23 and "fm-progress" in fm23 and "serviceWorker" in fm23 and "manifest.webmanifest" in fm23)
     check("PWA 文件齐全（sw.js / manifest / icon）且服务端白名单放行",
-          "yandan-v29.0-291" in sw23 and "req.mode === 'navigate'" in sw23 and "caches.match" in sw23 and "start_url" in mf23 and "#A83B63" in mf23
+          "yandan-v29.0-292" in sw23 and "req.mode === 'navigate'" in sw23 and "caches.match" in sw23 and "start_url" in mf23 and "#A83B63" in mf23
           and os.path.exists(os.path.join(BASE_DIR, "icon.svg"))
           and '"/sw.js"' in srv and '"/manifest.webmanifest"' in srv and '".webmanifest"' in srv)
     check("服务端 KV 新增 v23 / v23p 命名空间",
@@ -649,7 +649,7 @@ def main():
         for path, kw in (("/js/v23-spring.js", "Spring23"), ("/js/v23-ai.js", "Views.aiwork"),
                          ("/js/v23-collab.js", "Views.collabdocs"), ("/js/v23-datacenter.js", "Views.datacenter"),
                          ("/js/v23-forum.js", "FM23"), ("/css/v23.css", "--sp-bounce"),
-                         ("/sw.js", "yandan-v29.0-291"), ("/manifest.webmanifest", "start_url"), ("/icon.svg", "<svg")):
+                         ("/sw.js", "yandan-v29.0-292"), ("/manifest.webmanifest", "start_url"), ("/icon.svg", "<svg")):
             st, body = get_text(base, path)
             check("静态资源可访问 %s" % path, st == 200 and kw in body, "%s %s" % (st, body[:60]))
         st, r = call(base, "POST", "/kv", {

@@ -222,11 +222,15 @@
       + '<span class="dz-num">' + ico('heart') + ' ' + ((p.likes || []).length) + '</span>';
   }
 
+  function dzIsAdmin(){
+    return !!(window.Net && Net.mode === 'server' && typeof Net.isAdmin === 'function' && Net.isAdmin());
+  }
   function itemHtml(p, zone){
     var date = String(p.at || '').slice(0, 10) || '刚刚';
     var name = String(p.author || '匿名');
     var badge = p.pinned ? '<em class="dz-tag pin">置顶</em>' : (p.essence ? '<em class="dz-tag ess">精华</em>' : '');
-    return '<button type="button" class="dz-item" data-act="dz-open" data-id="' + esc(p.id) + '">'
+    if(p.locked) badge += '<em class="dz-tag lock">已锁定</em>';
+    var main = '<button type="button" class="dz-item" data-act="dz-open" data-id="' + esc(p.id) + '">'
       + '<span class="dz-ava">' + esc(name.slice(0, 1)) + '</span>'
       + '<span class="dz-main">'
       +   '<span class="dz-t">' + badge + esc(p.title) + '</span>'
@@ -234,6 +238,13 @@
       + '</span>'
       + '<span class="dz-nums">' + countHtml(p, zone) + '</span>'
       + '</button>';
+    /* 管理员紧凑管理按钮：仅附加在行尾，不改 dz-bar 与正文前入口条 */
+    if(!dzIsAdmin()) return main;
+    return '<div class="dz-row">' + main
+      + '<span class="dz-admin-mini" role="group" aria-label="话题管理">'
+      +   '<button type="button" class="dz-mini-btn" data-act="dz-mod-lock" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="' + (p.locked ? '解锁话题' : '锁定话题') + '">' + (p.locked ? '解锁' : '锁定') + '</button>'
+      +   '<button type="button" class="dz-mini-btn danger" data-act="dz-mod-del" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="删除话题">删除</button>'
+      + '</span></div>';
   }
 
   /* 从 D.bar(zone) 复用「发起话题」按钮，避免空状态里重复定义 action / id */
@@ -466,6 +477,35 @@
   /* 打开话题详情：完全复用 nhj 的详情弹窗（含回帖、楼中楼、点赞、最佳答案） */
   Actions['dz-open'] = function(ds){
     if(Actions['cm-open']) Actions['cm-open']({ id: ds.id });
+  };
+  /* 管理员紧凑管理：走统一 /api/social/op，并立即刷新讨论区与社区缓存 */
+  Actions['dz-mod-lock'] = async function(ds){
+    if(!dzIsAdmin()){ toast('只有管理员可以锁定话题'); return; }
+    var p = window.Social && Social.posts && Social.posts[ds.id];
+    if(!p) return;
+    var op = p.locked ? 'unlock' : 'lock';
+    try{
+      var d = await Net.req('social/op', { method: 'POST', body: {
+        kind: 'post', id: ds.id, op: op, reason: '管理员在讨论区列表' + (op === 'lock' ? '锁定' : '解锁')
+      }});
+      if(!d || !d.ok){ toast((d && d.error) || '操作失败'); return; }
+      p.locked = (op === 'lock');
+      toast(op === 'lock' ? '已锁定，该话题暂不可回帖' : '已解锁，可正常回帖');
+      D.refresh();
+    }catch(err){ toast('操作失败：' + (err.message || '网络错误')); }
+  };
+  Actions['dz-mod-del'] = async function(ds){
+    if(!dzIsAdmin()){ toast('只有管理员可以删除话题'); return; }
+    if(!window.confirm('确定删除话题「' + (ds.title || ds.id) + '」？\n删除后进入回收站，管理员可在「帖子与数据管理 › 回收站」一键恢复。')) return;
+    try{
+      var d = await Net.req('social/op', { method: 'POST', body: {
+        kind: 'post', id: ds.id, op: 'delete', reason: '管理员在讨论区列表删除'
+      }});
+      if(!d || !d.ok){ toast((d && d.error) || '删除失败'); return; }
+      if(window.Social && Social.posts && Social.posts[ds.id]) Social.posts[ds.id].deleted = true;
+      toast('已删除，可在回收站恢复');
+      D.refresh();
+    }catch(err){ toast('删除失败：' + (err.message || '网络错误')); }
   };
 
   /* 详情关闭 / 回帖后刷新讨论区计数（原逻辑只刷新论坛页） */

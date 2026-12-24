@@ -363,6 +363,7 @@ function adminMaint(){
         <p style="color:var(--muted);font-size:12px">建议每次大改数据后跑一次，比出问题再找省事。</p>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
+        <button class="btn sm" data-act="mod-go" data-tab="cleanup">维护清理（dry_run 预览）</button>
         <button class="btn sm" data-act="route" data-route="settings">去设置页体检</button>
         <button class="btn sm ghost" data-act="admin-audit-clear">清空审计日志</button>
       </div>
@@ -390,7 +391,7 @@ Views.admin = () => {
   if(window.aiuEnsure) window.aiuEnsure();
   const tab = adminTab();
   const tabs = [
-    ['users', '用户与权限'], ['posts', '内容治理'],
+    ['mod', '帖子管理台'], ['users', '用户与权限'], ['posts', '内容治理'],
     ['trash', '回收站' + (Trash.count() ? '（' + Trash.count() + '）' : '')],
     ['audit', '审计日志'], ['dict', '数据字典'], ['role', '单机角色'], ['maint', '维护备份']
   ];
@@ -400,7 +401,8 @@ Views.admin = () => {
     tabs.push(['boards', '版块管理']);
     tabs.push(['db', '数据库表']);
   }
-  const body = tab === 'users' ? adminUsers() : tab === 'trash' ? adminTrash() : tab === 'audit' ? adminAudit()
+  const body = tab === 'mod' ? ((typeof window.modOverviewCard === 'function') ? window.modOverviewCard() + '<div style="height:14px"></div>' + (typeof window.modManageHtml === 'function' ? window.modManageHtml() : '') : '')
+    : tab === 'users' ? adminUsers() : tab === 'trash' ? adminTrash() : tab === 'audit' ? adminAudit()
     : tab === 'dict' ? adminDict() : tab === 'role' ? adminRole()
     : tab === 'maint' ? adminMaint()
     : tab === 'posts' ? ((window.Net && Net.mode === 'server' && Net.isAdmin()) ? adminPostsServer() : adminPosts())

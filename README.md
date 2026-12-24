@@ -1,6 +1,18 @@
-# 燕丹学校 · nhj 与全学科教学工作台 v29.0 评审就绪版（附件中心 · 德育活动 · AI 工作台 · 教学工坊 · 离线可用）
+# 燕丹学校 · nhj 与全学科教学工作台 v30 帖子管理与配色坊（附件中心 · 德育活动 · AI 工作台 · 教学工坊 · 离线可用）
 
-> **当前交付版本 v29.0 评审就绪版（2026-12-23）**：现网公网固定地址 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；不使用 Cloudflare 隧道，`cloudflared.exe` 仅作备用工具）。首访浏览器若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」即可，同一浏览器 7 天免打扰。前端标题与 `sw.js` 缓存均为 `v29.0` / `yandan-v29.0-290`，`/api/health` 返回 `ver=29.0`。关机重启后需双击 `公网访问.bat` 一次（可选一键服务化方案见 `docs/v29-开机自启与看门狗方案.md`）。领导演示路线、AI 口径与样例载入/清除见 `docs/v29-领导演示与评审说明.md`；速查见 `地址与账号速查.txt`、`发布说明.txt`。下方 v26.1 及更早章节为历史版本更新记录。
+> **当前交付版本 v30 帖子管理与配色坊（2026-12-24）**：现网公网固定地址 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；**不主推 Cloudflare 隧道**，`cloudflared.exe` 仅作备用工具）。首访浏览器若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」写入 7 天 Cookie 免打扰；校内日常与领导演示建议用零警告固定地址 `http://10.130.50.92:5173`；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清代理后恢复。前端静态资源统一 `?v=292`，`sw.js` 缓存键 `yandan-v29.0-292`，`/api/health` 仍返回 `ver=29.0`（健康口径不变）。关机重启后需双击 `公网访问.bat` 一次（可选一键服务化方案见 `docs/v29-开机自启与看门狗方案.md`）。
+>
+> **v30 本轮重点**：管理员入口 `#/leaderdesk` 顶部「帖子与数据管理」卡 → `#/mod` 管理台（按区筛选、锁定/解锁/置顶/删除/恢复、回收站、dry_run 维护清理；45 区卡片行尾紧凑「锁定/删除」；锁定后评论框 disabled 且服务端 403）；配色坊 `#/colorlab` 离线全功能增强（Coolors 空格随机+锁色、Adobe Color 36 扇区色轮+7 和声、Realtime Colors 5 角色整页预览、Color Hunt 10 套策展灵感墙、WebAIM WCAG 20 组矩阵+色盲模拟、UI Colors 50–950 色阶与多格式导出、作品保存与一键发帖）。详见 `docs/v30-帖子管理与配色坊说明.md`；速查见 `地址与账号速查.txt`、`发布说明.txt`。下方 v29.0 / v26.1 及更早章节为历史版本更新记录。
+
+### v30 更新 · 帖子与数据管理台 + 配色坊深度增强
+
+> 诉求：管理员要能在一个地方按区治理全校帖子且误删可恢复；配色坊要从简单取色工具升级为可离线完成「生成—校验—导出—分享」的专业工作台。
+
+- **后端统一治理接口**（`server.py`）：新增 `POST /api/social/op`（`lock/unlock/delete/restore/pin/unpin`，统一返回 `{ok, kind, id, op, item, audit}`）、`GET /api/mod/trash`（legacy 帖子/回复 + social 话题/评论四类软删除项）、`GET /api/mod/overview`（分区帖数 / 锁定 / 删除 / 孤儿附件总览）、`POST /api/admin/cleanup`（默认 `dry_run=true` 只出清单；`false` 仅清理孤儿附件登记与超过 30 天的过期回收站项，**绝不删除 `share_files/` 物理文件，尤其音频**）；重写 `h_post_op` 补 `restore / unlock` 与统一返回；`_social_perm_gate` 对 `cmt_*` 强制检查所属话题 `locked`，锁定后绕过前端直调接口也返回 403。隔离测试 `tests/test_v30_moderation.py` 45 项全过。
+- **管理台**（`js/views-mod.js`、`css/v29-mod.css`）：`#/leaderdesk` 顶部「帖子与数据管理」卡 → `#/mod`；三页签「帖子管理台 / 回收站 / 维护清理」，支持按讨论区、类型、状态筛选，删除均二次确认且为软删除可一键恢复；45 区讨论区卡片行尾提供管理员紧凑「锁定 / 删除」按钮；`#/admin` 维护备份区新增「维护清理（dry_run 预览）」快捷入口。
+- **配色坊**（`js/views-colorlab.js` 36KB → 73KB、`css/colorlab-pro.css`）：纯前端、零外部请求、离线全功能；7 页签覆盖随机与锁色、36 扇区色轮 + 7 和声法则、5 角色整页实时预览、10 套策展灵感墙 + 标签筛选、WCAG 20 组对比度矩阵 + 红绿/蓝黄色盲模拟（Viénot / Brettel 矩阵）、50–950 色阶 + CSS/JSON/Tailwind/SVG/`.aco` 导出、作品 KV 保存与一键发到配色坊讨论区。
+- **美学机械验证**：10 套策展色板均经 `palette_forge.py score/contrast/blind/slop` 校验——score **18–19/20**、CB-SAFETY ≥2/4、最小关键对比度 **4.64–5.35:1**、slop **CLEAN**、零渐变；`lint_page` **P0=0、P1=0**。
+- **版本与测试**：全站 `?v=292`、缓存键 `yandan-v29.0-292`；`tests/test_v22.py` 两处断言同步；Playwright 实测见 `tests/_paoding_v29_playwright.py`、`tests/_paoding_v30_real.py`。
 
 > 历史版本 **v26.1**：在 v22.0 融合版之上新增「附件中心」——单附件 ≤100MB、白名单含办公文档 / 音视频 / 压缩包、魔数校验防伪装、4MB 分片过隧道；38 个讨论区发帖均可带附件；家长可发帖、学生可上传；办公文档 / 音视频 / 外链一律人工审核；新增 `#/attachments` 后台（台账 / 审核 / 分类 / 清理 / 策略 / 统计）；整包备份（DB + 附件 + manifest）与定期清理。详见 `docs/v26-附件中心.md`。
 >
@@ -116,6 +128,7 @@ git push -u origin master
 | 需求 | 入口 |
 |---|---|
 | 审核待审帖 / 评论 / 影音，退回填原因，下架 / 置顶 / 加精 / 删除 | 校园管理 → 审核中心 `#/modqueue`「待审内容」 |
+| **v30 帖子统一治理：按区筛选、锁定/解锁/置顶/删除/恢复、回收站、dry_run 维护清理** | 管理驾驶舱 `#/leaderdesk` 顶部「帖子与数据管理」卡 → `#/mod`；45 区卡片行尾紧凑「锁定/删除」 |
 | 筛选 / 脱敏 / 导出数据（CSV·Excel·JSON·打印） | 校园管理 → 数据中台 `#/datacenter` |
 | 账号角色、岗位权限组、能力矩阵 | 校园管理 → 用户与权限 / 角色与权限 `#/roles` |
 | 整库备份 / 下载 / 恢复、自动备份（每 6 小时） | 校务管理 → 维护备份 |
@@ -1032,9 +1045,9 @@ git push -u origin master
 
 ## 四、快速开始
 
-### 公网访问（v29.0 现网 · ngrok 免费固定域名）
+### 公网访问（v30 现网 · ngrok 免费固定域名）
 
-> **现状纠偏**：现网实际使用 ngrok 免费固定域名 `https://stainless-underfoot-sift.ngrok-free.dev`，由 `tools/ngrok.exe` 与 `data/ngrok_token.txt` 驱动，全程 ¥0、地址永久不变；**未启用 Cloudflare 隧道**，`tools/cloudflared.exe` 仅作备用工具，`--check` 中出现的 cloudflared 行只是工具存在性检查。以下 Cloudflare 步骤属于可选的未启用方案，勿按现网说明操作。
+> **现状纠偏**：现网实际使用 ngrok 免费固定域名 `https://stainless-underfoot-sift.ngrok-free.dev`，由 `tools/ngrok.exe` 与 `data/ngrok_token.txt` 驱动，全程 ¥0、地址永久不变；**不主推 Cloudflare 隧道**，`tools/cloudflared.exe` 仅作备用工具，`--check` 中出现的 cloudflared 行只是工具存在性检查。校内日常与领导演示建议用零警告固定地址 `http://10.130.50.92:5173`。以下 Cloudflare 步骤属于可选的未启用方案，勿按现网说明操作。
 
 数据仍然存在你自己的电脑里（`data/workbench.db`），通过 ngrok 把本机 5173 端口映射到永久不变的 https 固定域名：
 
@@ -1044,9 +1057,9 @@ git push -u origin master
 演示结束双击 tools/领导演示结束清理.bat → 精确还原真实基线
 ```
 
-- 免费额度：1 GB/月流量、2 万次请求/月，每月 1 号重置；首访浏览器若出现 `ERR_NGROK_6024` 提示页，点「Visit to continue」（7 天免打扰），前端站内请求已带 `ngrok-skip-browser-warning` 跳过头。用量条见页面右上角，`tools/usage_guard.bat` 可留快照。
+- 免费额度：1 GB/月流量、2 万次请求/月，每月 1 号重置；首访浏览器若出现 `ERR_NGROK_6024` 提示页，点「Visit to continue」写入 7 天 Cookie 免打扰，前端站内请求已带 `ngrok-skip-browser-warning` 跳过头；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清除代理后恢复。用量条见页面右上角，`tools/usage_guard.bat` 可留快照。
 - 如需评估 Cloudflare 命名隧道（需自有域名，产生域名注册费），见 `docs/ngrok切换Cloudflare清单.md`；离线自检运行 `公网访问.bat --check`。
-- **只有真实捕获 cloudflared 注册成功日志后才会宣布地址就绪**并复制到剪贴板、写入 `data/公网地址.txt`；token 无效或隧道未授权会给出精确排查指引，不会谎报成功，也不会静默降级为随机临时地址。
+- **只有真实捕获 ngrok 隧道就绪日志后才会宣布地址就绪**并复制到剪贴板、写入 `data/公网地址.txt`；token 无效或隧道未授权会给出精确排查指引，不会谎报成功，也不会静默降级为随机临时地址。
 - **掉线自动重连**，固定域名始终不变；**窗口不要关**，关掉隧道即失效。
 - **随时看到当前公网地址**：本机打开后看左侧栏底部「公网地址：…」（数据来自 `GET /api/public-url`，读 `data/公网地址.txt`）。
 - 应急临时通道需显式指定，如 `python 公网访问.py --backend tmole`；也可把整包放到云服务器 `python server.py`（包内已带 Dockerfile）或在学校路由器做端口映射。

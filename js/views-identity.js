@@ -282,6 +282,7 @@
           fetch('api/health', { cache: 'no-store' }).then(function(r){ return r.json(); }).then(function(d){ Identity._health = d; paintHealth(); }, function(){ Identity._health = { ok: false }; paintHealth(); });
         }catch(e){ Identity._health = { ok: false }; paintHealth(); }
       }
+      if(typeof window.modLoadOverview === 'function') window.modLoadOverview(false);
       var el = document.getElementById('ld-kpi-mh');
       if(el && Identity._mhCount == null && serverMode() && Net.req){
         Net.req('kv?ns=multimedia').then(function(d){
@@ -330,6 +331,7 @@
       + '<button type="button" class="btn xs ghost" data-act="route" data-route="roles">徽章说明</button></div>';
     return '<div class="idn-page">'
       + '<div class="page-head idn-head"><div><h1 class="page-title">管理驾驶舱</h1><div class="page-sub">管理领导专属 · 全局数据、板块健康度与治理待办</div></div></div>'
+      + (typeof window.modOverviewCard === 'function' ? window.modOverviewCard() : '')
       + hero('LEADER · 管理驾驶舱', '全局一屏看清，治理有据可依',
           '数据实时取自校园服务器：话题、讨论、成员与影音一目了然；治理待办直接跳到对应页面，不用在东翻西找。',
           '<button type="button" class="btn primary" data-act="route" data-route="adminhub">' + ICO('gear') + '校务管理</button>'

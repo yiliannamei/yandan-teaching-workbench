@@ -1327,6 +1327,7 @@
     var canMod = isAdmin();
     var roots = buildTree(list);
     var guest = isServer() && !Net.me;
+    var locked = !!post.locked;
     var replyTip = '';
     if(C.reply && C.reply.postId === post.id){
       var target = list.filter(function(c){ return c.id === C.reply.cid; })[0];
@@ -1334,16 +1335,17 @@
         + (target ? '：' + esc(String(target.text || '').slice(0, 46)) : '')
         + '<button type="button" data-act="cm-reply-cancel" aria-label="取消回复">×</button></div>';
     }
-    var form = '<div class="cm-c-form">'
-      + replyTip
-      + '<textarea id="cm-c-input" rows="2" maxlength="800" placeholder="' + (guest ? '登录后参与讨论…' : '写下你的想法：补充经验、回答问题，或给同学一点鼓励（输入 @ 可提及同事；也可以只发附件）') + '"' + (guest ? ' disabled' : '') + '></textarea>'
-      + (guest ? '' : '<div class="fa-c-bar"><input id="cm-c-file" type="file" multiple hidden aria-label="添加回帖附件">'
+    var lockTip = locked ? '<div class="cm-locked-tip cm-c-locked-tip">' + (window.icon ? icon('shield') : '') + '该话题已锁定，回帖框只读；请管理员解锁后再回复。</div>' : '';
+    var form = '<div class="cm-c-form' + (locked ? ' is-locked' : '') + '">'
+      + lockTip + replyTip
+      + '<textarea id="cm-c-input" rows="2" maxlength="800" readonly="' + (locked ? 'readonly' : '') + '" placeholder="' + (locked ? '话题已锁定 · 只读，暂不能回帖' : (guest ? '登录后参与讨论…' : '写下你的想法：补充经验、回答问题，或给同学一点鼓励（输入 @ 可提及同事；也可以只发附件）')) + '"' + ((guest || locked) ? ' disabled' : '') + '></textarea>'
+      + ((guest || locked) ? '' : '<div class="fa-c-bar"><input id="cm-c-file" type="file" multiple hidden aria-label="添加回帖附件">'
           + '<button type="button" class="fa-add-btn" data-act="fa-pick" data-scope="comment">' + (window.icon ? icon('upload') : '') + ' 添加附件</button>'
           + '<span class="fa-c-hint">图片 / 音频 / 视频 / Office 文档均可，可多选、可粘贴截图、可拖拽</span>'
           + '<div id="cm-c-slot"></div></div>')
       + '<div class="cm-c-formbar">'
-      +   (guest ? '<button type="button" class="btn xs primary" data-act="net-login">登录</button><span>登录后即可回复与点赞</span>' : '<span>' + avatar(me, 'xs') + ' 以 <b>' + esc(me) + '</b> 身份参与讨论</span>')
-      +   '<button type="button" class="btn sm primary" data-act="cm-csend" data-pid="' + esc(post.id) + '"' + (guest ? ' disabled' : '') + '>发表评论</button>'
+      +   (guest ? '<button type="button" class="btn xs primary" data-act="net-login">登录</button><span>登录后即可回复与点赞</span>' : (locked ? '<span>锁定状态下仅可浏览已有回复</span>' : '<span>' + avatar(me, 'xs') + ' 以 <b>' + esc(me) + '</b> 身份参与讨论</span>'))
+      +   '<button type="button" class="btn sm primary" data-act="cm-csend" data-pid="' + esc(post.id) + '"' + ((guest || locked) ? ' disabled' : '') + '>发表评论</button>'
       + '</div></div>';
     var body = total
       ? '<div class="cm-c-list">' + roots.map(function(c){ return commentNodeHtml(post, c, 0, me, canMod); }).join('') + '</div>'
@@ -1455,7 +1457,6 @@
       +   (post.author !== me ? '<button type="button" class="cm-op-btn" data-act="cm-report" data-type="post" data-id="' + esc(post.id) + '">举报</button>' : '')
       + '</div>'
       + adminOps
-      + (locked ? '<div class="cm-locked-tip">' + (window.icon ? icon('shield') : '') + '该话题已由管理员锁定，仍可阅读，暂时不能新增评论。</div>' : '')
       + commentsHtml(post)
       + related
       + '</div>';
@@ -2050,7 +2051,7 @@
     if(!requireLogin()) return;
     var p = findPost(ds.pid);
     if(!p) return;
-    if(p.locked && !isAdmin()){ toast('该话题已锁定，暂时不能回复'); return; }
+    if(p.locked){ toast('该话题已锁定，回帖框只读；请管理员解锁后再回复'); return; }
     var ta = document.getElementById('cm-c-input');
     var text = ((ta ? ta.value : '') || '').trim();
     var q = (window.FA ? FA.list('comment') : []);

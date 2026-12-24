@@ -537,3 +537,609 @@ Actions['cl-aco'] = () => {
     if(out) out.innerHTML = clToolOut(fg ? fg.value : '', bg ? bg.value : '');
   });
 })();
+
+/* ==========================================================
+   v29 配色工作台（离线全功能）
+   借鉴 Coolors / Adobe Color / Realtime Colors / Color Hunt /
+   WebAIM / UI Colors 的实用能力，全部纯前端实现，零外部请求。
+   新增策展色板均经 palette_forge.py score/contrast/blind/slop
+   机械验证（score ≥18/20、CB-SAFETY ≥2/4、slop CLEAN、关键角色
+   对比度 ≥4.5:1）；页面一律纯色分层，不使用渐变。
+   ========================================================== */
+(function(){
+  'use strict';
+  if(typeof window === 'undefined' || typeof Views === 'undefined' || typeof Views.colorlab !== 'function') return;
+
+  /* ---------- 颜色空间工具 ---------- */
+  function c6(hx){
+    const h = clHex(hx);
+    return h ? { r: parseInt(h.slice(1,3),16), g: parseInt(h.slice(3,5),16), b: parseInt(h.slice(5,7),16) } : { r:255, g:255, b:255 };
+  }
+  function toHex(r,g,b){
+    return '#' + [r,g,b].map(x => Math.round(Math.max(0,Math.min(255,x))).toString(16).padStart(2,'0').toUpperCase()).join('');
+  }
+  function rgbToHsl(r,g,b){
+    r/=255; g/=255; b/=255;
+    const mx=Math.max(r,g,b), mn=Math.min(r,g,b), d=mx-mn;
+    let h=0, s=0, l=(mx+mn)/2;
+    if(d){
+      s = d/(1-Math.abs(2*l-1));
+      if(mx===r) h=((g-b)/d)%6;
+      else if(mx===g) h=(b-r)/d+2;
+      else h=(r-g)/d+4;
+      h*=60; if(h<0) h+=360;
+    }
+    return { h, s:s*100, l:l*100 };
+  }
+  function hslToHex(h,s,l){
+    h=((h%360)+360)%360; s=Math.max(0,Math.min(100,s))/100; l=Math.max(0,Math.min(100,l))/100;
+    const c=(1-Math.abs(2*l-1))*s, x=c*(1-Math.abs((h/60)%2-1)), m=l-c/2;
+    let rr=0,gg=0,bb=0;
+    if(h<60){rr=c;gg=x;} else if(h<120){rr=x;gg=c;} else if(h<180){gg=c;bb=x;}
+    else if(h<240){gg=x;bb=c;} else if(h<300){rr=x;bb=c;} else {rr=c;bb=x;}
+    return toHex((rr+m)*255,(gg+m)*255,(bb+m)*255);
+  }
+  /* 色盲模拟（Viénot / Brettel 线性 RGB 矩阵） */
+  function blindHex(hx, kind){
+    if(!kind || kind==='none') return clHex(hx) || '#FFFFFF';
+    const {r,g,b} = c6(hx);
+    const m = {
+      protanopia:  [[.567,.433,0],[.558,.442,0],[0,.242,.758]],
+      deuteranopia:[[.625,.375,0],[.700,.300,0],[0,.300,.700]],
+      tritanopia:  [[.950,.050,0],[0,.433,.567],[0,.475,.525]]
+    }[kind];
+    if(!m) return clHex(hx) || '#FFFFFF';
+    const f = v => { v/=255; return v<=.04045 ? v/12.92 : Math.pow((v+.055)/1.055,2.4); };
+    const inv = v => { v=Math.max(0,Math.min(1,v)); return Math.round((v<=.0031308 ? v*12.92 : 1.055*Math.pow(v,1/2.4)-.055)*255); };
+    const R=f(r),G=f(g),B=f(b);
+    return toHex(inv(m[0][0]*R+m[0][1]*G+m[0][2]*B), inv(m[1][0]*R+m[1][1]*G+m[1][2]*B), inv(m[2][0]*R+m[2][1]*G+m[2][2]*B));
+  }
+  function inkOn(hx){
+    const w=clRatio(hx,'#FFFFFF')||0, d=clRatio(hx,'#221A20')||0;
+    return w>=d ? '#FFFFFF' : '#221A20';
+  }
+  function contrastBadge(r){
+    if(r==null) return '<span class="clx-cbadge fail">—</span>';
+    if(r>=7) return '<span class="clx-cbadge aaa">AAA</span>';
+    if(r>=4.5) return '<span class="clx-cbadge aa">AA</span>';
+    if(r>=3) return '<span class="clx-cbadge large">大字</span>';
+    return '<span class="clx-cbadge fail">不达标</span>';
+  }
+  function e(s){
+    return String(s==null?'':s).replace(/[&<>"']/g,function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  /* ---------- 策展灵感墙：10 套经 palette_forge.py 验证的色板 ----------
+     顺序：[背景, 主色, 辅色, 点缀, 文字]
+     全部 score 18-19/20、CB-SAFETY ≥2/4、slop CLEAN、P=0、关键对比度 ≥4.64:1 */
+  const CLX_CURATED = [
+    { name:'樱雾校园', tags:['校园','粉彩'], colors:['#FFF7FA','#B84570','#0E5E6E','#EBC8D8','#4A3340'], note:'本站品牌色延伸 · 最稳的校园底色' },
+    { name:'晨读米白', tags:['校园','四季'], colors:['#FAF7F0','#8C5A2B','#3F6F63','#EBD9B4','#3D352C'], note:'暖米白 + 松绿，适合教研与读书角' },
+    { name:'薄荷课堂', tags:['校园','清爽'], colors:['#F2FAF7','#2E7D6B','#8D5A31','#E6D3B6','#23423A'], note:'清爽薄荷配陶土，投屏可读性强' },
+    { name:'雾蓝教研', tags:['校园','清爽'], colors:['#F3F8FC','#2C648F','#9A5538','#CBE0F2','#2C4A66'], note:'雾蓝信息色 + 赭石强调，适合理性学科' },
+    { name:'秋叶科学', tags:['四季','自然'], colors:['#FBF6EF','#9C5628','#3E6B5A','#EAD2B0','#4A3326'], note:'秋叶橙 × 常青绿，自然笔记与实验报告' },
+    { name:'冬青书斋', tags:['四季','复古'], colors:['#F5F6F2','#385D3E','#A05B4B','#DDE4D8','#30382F'], note:'冬青墨绿 + 砖红，安静沉稳' },
+    { name:'陶土手作', tags:['复古','自然'], colors:['#F8F1EA','#A4513A','#36635E','#E7C6AE','#4A3329'], note:'陶土与青瓷，适合美术与劳动教育' },
+    { name:'荷塘夏影', tags:['四季','自然'], colors:['#F1F8F4','#3A7A5C','#965728','#E2D5B8','#274339'], note:'荷叶绿配暖木，夏日校园主题' },
+    { name:'苔绿板书', tags:['校园','自然'], colors:['#F6F8F0','#527A2E','#8A4E31','#DCE6C6','#334229'], note:'苔绿与赤陶，板书与班级文化墙' },
+    { name:'晴空书页', tags:['校园','粉彩'], colors:['#F4F8FB','#3A6EA5','#945F22','#E8D4B5','#2B3F52'], note:'晴空蓝与麦穗金，清朗不刺眼' }
+  ];
+  const CLX_TAGS = ['全部','校园','四季','粉彩','复古','自然','清爽'];
+  const CLX_HARMONIES = [
+    { k:'complementary', t:'互补', d:'H 与 H+180°，对比最强，适合按钮与强调' },
+    { k:'analogous', t:'类似', d:'H-30° / H / H+30°，柔和统一，适合大面积底色' },
+    { k:'triadic', t:'三角', d:'H / H+120° / H+240°，均衡活泼，适合课件' },
+    { k:'split', t:'分裂互补', d:'H / H+150° / H+210°，比互补更耐看' },
+    { k:'tetradic', t:'四角矩形', d:'H / H+60° / H+180° / H+240°，层次丰富' },
+    { k:'mono', t:'单色', d:'同色相不同明度，最稳、最不容易出错' },
+    { k:'square', t:'正方形', d:'H / H+90° / H+180° / H+270°，四色等距' }
+  ];
+  const CLX_ROLE_NAMES = ['背景 bg','文字 text','主色 primary','次要色 secondary','强调色 accent'];
+  const CLX_BLIND = [['none','原色'],['protanopia','红色盲'],['deuteranopia','绿色盲'],['tritanopia','蓝黄色盲']];
+  /* 复用后端白名单内的 v23 命名空间，以 clxpal_ 键前缀隔离配色作品（v=null 即删除） */
+  const CLX_NS = 'v23', CLX_KEY = 'clxpal_';
+
+  const CLX = window.CLX = {
+    colors: CLX_CURATED[0].colors.slice(),
+    locked: [false,false,false,false,false],
+    harmony: 'complementary', base: '#B84570',
+    roles: [0,4,1,2,3],
+    tab: 'generate', tag: '全部', blind: 'none',
+    saved: [], savedLoaded: false, savedLoading: false,
+    name: '', lastPublish: ''
+  };
+
+  /* ---------- 随机生成 / 和声推导 ---------- */
+  function clxRandomHex(){
+    const h = Math.floor(Math.random()*360);
+    const s = 34 + Math.floor(Math.random()*34);
+    const l = 34 + Math.floor(Math.random()*24);
+    return hslToHex(h,s,l);
+  }
+  function clxRandom(){
+    const base = clxRandomHex();
+    const hs = rgbToHsl(...Object.values(c6(base)));
+    const bg = hslToHex(hs.h, 12 + Math.random()*14, 96);
+    const ink = hslToHex(hs.h, 30, 20);
+    const soft = hslToHex(hs.h, 34, 85);
+    const mid = clxRandomHex();
+    return [bg, base, mid, soft, ink];
+  }
+  function clxGenerate(){
+    const rnd = clxRandom();
+    CLX.colors = CLX.colors.map((c,i) => CLX.locked[i] ? c : rnd[i]);
+    CLX.autoRoles();
+    if(window.App) App.render();
+  }
+  function clxHarmonyColors(hx, law){
+    const {r,g,b} = c6(hx), hs = rgbToHsl(r,g,b);
+    const H = hs.h, S = Math.max(22, Math.min(78, hs.s)), L = Math.max(26, Math.min(62, hs.l));
+    const at = (dh, ds, dl) => hslToHex(H+dh, Math.max(12,Math.min(82,S+(ds||0))), Math.max(16,Math.min(96,L+(dl||0))));
+    const bg = hslToHex(H, 10, 96), ink = hslToHex(H, 32, 20);
+    if(law==='complementary') return [bg, at(0,0,0), at(180,0,4), at(0,0,32), ink];
+    if(law==='analogous') return [bg, at(-30,0,2), at(0,0,0), at(30,0,26), ink];
+    if(law==='triadic') return [bg, at(0,0,0), at(120,0,4), at(240,0,14), ink];
+    if(law==='split') return [bg, at(0,0,0), at(150,0,4), at(210,0,14), ink];
+    if(law==='tetradic') return [bg, at(0,0,0), at(60,0,10), at(180,0,4), at(240,0,18)];
+    if(law==='mono') return [bg, at(0,0,12), at(0,0,0), at(0,0,-14), ink];
+    return [bg, at(0,0,0), at(90,0,6), at(180,0,4), at(270,0,14)];
+  }
+  CLX.autoRoles = function(){
+    const idx = CLX.colors.map((c,i)=>({i, l:clLum(c)||0, s:rgbToHsl(...Object.values(c6(c))).s}));
+    const byL = idx.slice().sort((a,b)=>a.l-b.l);
+    const darkest = byL[0].i, lightest = byL[byL.length-1].i;
+    /* bg 取最亮，text 取最暗，primary 取饱和度高且明度适中的色 */
+    const mids = idx.filter(x=>x.i!==darkest && x.i!==lightest).sort((a,b)=>(b.s-b.l*0.35)-(a.s-a.l*0.35));
+    const primary = mids[0] ? mids[0].i : darkest;
+    const rest = idx.map(x=>x.i).filter(i=>i!==lightest && i!==darkest && i!==primary);
+    CLX.roles = [lightest, darkest, primary, rest[0]!=null?rest[0]:primary, rest[1]!=null?rest[1]:mids[0]?mids[0].i:lightest];
+  };
+  CLX.apply = function(colors, name){
+    CLX.colors = colors.slice(0,5);
+    while(CLX.colors.length<5) CLX.colors.push('#FFFFFF');
+    CLX.locked = [false,false,false,false,false];
+    CLX.base = CLX.colors[1];
+    CLX.autoRoles();
+    if(name) CLX.name = name;
+    if(window.App) App.render();
+  };
+  function roleColor(k){ return CLX.colors[CLX.roles[k]] || CLX.colors[0]; }
+  function shown(hx){ return blindHex(hx, CLX.blind); }
+
+  /* ---------- 色轮（36 个纯色扇形，无渐变） ---------- */
+  function wheelHtml(){
+    const cx=110, cy=110, R=98, r=56;
+    let wedges = '';
+    for(let i=0;i<36;i++){
+      const a0=(i*10-90)*Math.PI/180, a1=((i+1)*10-90)*Math.PI/180;
+      const x0=cx+R*Math.cos(a0), y0=cy+R*Math.sin(a0), x1=cx+R*Math.cos(a1), y1=cy+R*Math.sin(a1);
+      const x2=cx+r*Math.cos(a1), y2=cy+r*Math.sin(a1), x3=cx+r*Math.cos(a0), y3=cy+r*Math.sin(a0);
+      const fill = hslToHex(i*10, 66, 48);
+      const hs = rgbToHsl(...Object.values(c6(CLX.base)));
+      const on = Math.abs(((hs.h - i*10 + 540)%360)-180) < 10;
+      wedges += `<path d="M${x0.toFixed(1)} ${y0.toFixed(1)} A${R} ${R} 0 0 1 ${x1.toFixed(1)} ${y1.toFixed(1)} L${x2.toFixed(1)} ${y2.toFixed(1)} A${r} ${r} 0 0 0 ${x3.toFixed(1)} ${y3.toFixed(1)} Z" fill="${fill}" stroke="${on ? '#221A20' : '#FFFFFF'}" stroke-width="${on ? 2 : 0.6}" class="clx-wedge" data-act="clx-wheel" data-h="${i*10}" role="button" tabindex="0" aria-label="色相 ${i*10} 度"><title>H${i*10}</title></path>`;
+    }
+    return `<div class="clx-wheel-wrap">
+      <svg viewBox="0 0 220 220" class="clx-wheel" role="img" aria-label="色相环，点击任意扇区选择主色">${wedges}
+        <circle cx="110" cy="110" r="51" fill="var(--card)" stroke="var(--line)" stroke-width="1"/>
+        <circle cx="110" cy="110" r="30" fill="${CLX.base}" stroke="var(--line)" stroke-width="1"/>
+        <text x="110" y="114" text-anchor="middle" font-size="11" font-weight="700" fill="${inkOn(CLX.base)}">${CLX.base}</text>
+      </svg>
+      <div class="clx-wheel-side">
+        <label>主色 <input type="color" data-act="clx-base" value="${CLX.base}" aria-label="选择主色"><code>${CLX.base}</code></label>
+        <label>饱和度 <input type="range" min="20" max="85" value="${Math.round(rgbToHsl(...Object.values(c6(CLX.base))).s)}" data-act="clx-sat" aria-label="调整饱和度"></label>
+        <label>明度 <input type="range" min="25" max="68" value="${Math.round(rgbToHsl(...Object.values(c6(CLX.base))).l)}" data-act="clx-light" aria-label="调整明度"></label>
+        <div class="clx-wheel-note">点击色轮扇区或拖动滑块，右侧 7 种和声法则会实时推导整组五色。</div>
+      </div>
+    </div>`;
+  }
+
+  /* ---------- 50–950 色阶 ---------- */
+  function clxRamp(){
+    const hs = rgbToHsl(...Object.values(c6(roleColor(2))));
+    const steps = [[50,97],[100,93],[200,85],[300,75],[400,64],[500,54],[600,45],[700,37],[800,29],[900,22],[950,15]];
+    return steps.map(([n,l]) => {
+      const hx = hslToHex(hs.h, Math.max(14, Math.min(82, hs.s * (n<=200 ? .72 : 1))), l);
+      return { n, hex:hx, ink:inkOn(hx), ratio:clRatio(inkOn(hx), hx) };
+    });
+  }
+  function clxExports(){
+    const ramp = clxRamp();
+    const css = `:root {\n  --pal-bg: ${roleColor(0)};\n  --pal-text: ${roleColor(1)};\n  --pal-primary: ${roleColor(2)};\n  --pal-secondary: ${roleColor(3)};\n  --pal-accent: ${roleColor(4)};\n${ramp.map(s=>`  --pal-${s.n}: ${s.hex};`).join('\n')}\n}`;
+    const json = JSON.stringify({ name: CLX.name || '配色坊作品', colors: CLX.colors, roles: CLX.roles.map((idx,k)=>({ role:CLX_ROLE_NAMES[k], color:CLX.colors[idx] })), ramp: ramp.map(s=>({ step:s.n, hex:s.hex })) }, null, 2);
+    const tailwind = `module.exports = {\n  theme: {\n    extend: {\n      colors: {\n        brand: {\n${ramp.map(s=>`          '${s.n}': '${s.hex}',`).join('\n')}\n        }\n      }\n    }\n  }\n}`;
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 750 120" width="750" height="120">${CLX.colors.map((c,i)=>`<rect x="${i*150}" y="0" width="150" height="120" fill="${c}"/><text x="${i*150+75}" y="100" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="bold" fill="${inkOn(c)}">${c}</text>`).join('')}</svg>`;
+    return { css, json, tailwind, svg, ramp };
+  }
+  function clxDownload(filename, txt, mime){
+    try{
+      const url = URL.createObjectURL(new Blob([txt], { type: mime || 'text/plain;charset=utf-8' }));
+      const a = document.createElement('a'); a.href=url; a.download=filename;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 1500);
+      toast('已下载 ' + filename);
+    }catch(err){ toast('当前浏览器不支持下载'); }
+  }
+
+  /* ---------- 作品保存（KV colorlab_palettes / 本地降级） ---------- */
+  function clxLocal(){ try{ return JSON.parse(localStorage.getItem('clx_saved')||'[]'); }catch(err){ return []; } }
+  function clxLocalSet(arr){ try{ localStorage.setItem('clx_saved', JSON.stringify(arr)); }catch(err){} }
+  function clxLoadSaved(){
+    if(CLX.savedLoading) return Promise.resolve();
+    CLX.savedLoading = true;
+    if(window.Net && Net.mode==='server'){
+      Net.req('kv?ns=' + CLX_NS).then(d => {
+        const data = (d && d.data) || {};
+        CLX.saved = Object.keys(data).filter(k=>k.indexOf(CLX_KEY)===0)
+          .map(k=>data[k]).filter(x=>x && x.id)
+          .sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));
+        CLX.savedLoaded = true; CLX.savedLoading = false;
+        if(window.App && App.route==='colorlab') App.render();
+      }).catch(()=>{ CLX.saved = clxLocal(); CLX.savedLoaded=true; CLX.savedLoading=false; if(window.App) App.render(); });
+    }else{
+      CLX.saved = clxLocal(); CLX.savedLoaded=true; CLX.savedLoading=false;
+    }
+  }
+  async function clxSave(){
+    const input = document.getElementById('clx-name');
+    const name = String((input && input.value) || CLX.name || '').trim() || ('配色方案 ' + new Date().toLocaleDateString('zh-CN'));
+    const rec = { id:'pal_'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),
+      name, colors:CLX.colors.slice(), roles:CLX.roles.slice(), author:(Net.me&&Net.me.name)||'本机教师',
+      at:new Date().toISOString(), tags:['配色坊'] };
+    if(window.Net && Net.mode==='server'){
+      const d = await Net.req('kv', { method:'POST', body:{ ns:CLX_NS, k:CLX_KEY + rec.id, v:rec } });
+      if(!d || !d.ok){ toast((d&&d.error)||'保存失败'); return; }
+    }else{
+      const arr=clxLocal(); arr.unshift(rec); clxLocalSet(arr.slice(0,60));
+    }
+    CLX.name = name; CLX.saved = null; CLX.savedLoaded = false;
+    toast('已保存「' + name + '」');
+    clxLoadSaved();
+    if(window.App) App.render();
+  }
+  async function clxDelete(id){
+    if(!window.confirm('删除这件保存的配色作品？')) return;
+    if(window.Net && Net.mode==='server'){
+      const d = await Net.req('kv', { method:'POST', body:{ ns:CLX_NS, k:CLX_KEY + id, v:null } });
+      if(!d || !d.ok){ toast((d&&d.error)||'删除失败'); return; }
+    }else{
+      clxLocalSet(clxLocal().filter(x=>x.id!==id));
+    }
+    CLX.saved = (CLX.saved||[]).filter(x=>x.id!==id);
+    toast('已删除作品');
+    if(window.App) App.render();
+  }
+  function clxBody(rec){
+    const c = rec.colors || CLX.colors;
+    const roles = rec.roles || CLX.roles;
+    return `【配色坊作品】${rec.name || '未命名配色'}\n\n色板（背景 / 主色 / 辅色 / 点缀 / 文字）：\n${c.map((x,i)=>`${i+1}. ${x}`).join('\n')}\n\n角色分配：\n${roles.map((idx,k)=>`${CLX_ROLE_NAMES[k]}：${c[idx]}`).join('\n')}\n\nCSS 变量：\n:root { --pal-bg:${c[roles[0]]}; --pal-text:${c[roles[1]]}; --pal-primary:${c[roles[2]]}; --pal-secondary:${c[roles[3]]}; --pal-accent:${c[roles[4]]}; }\n\n欢迎回帖交流这套配色在课件、海报或班级页面里的用法。`;
+  }
+  async function clxPublish(rec){
+    if(!window.Discuss || typeof Discuss.publishToZone !== 'function'){ toast('讨论区尚未就绪'); return; }
+    const d = await Discuss.publishToZone('colorlab', '配色分享 · ' + (rec.name || '未命名配色'), clxBody(rec), { tags:['配色'] });
+    if(d && d.ok) CLX.lastPublish = d.id;
+  }
+
+  /* ---------- 工作台面板 ---------- */
+  function clxSwatchStrip(){
+    const names = ['背景','主色','辅色','点缀','文字'];
+    return `<div class="clx-strip" role="group" aria-label="五色色板与锁色">
+      ${CLX.colors.map((c,i) => {
+        const bg = shown(c), ink = inkOn(bg);
+        return `<div class="clx-swatch" data-mod-kpi="${i}" data-clx-swatch="${i}">
+          <div class="clx-swatch-fill" style="background:${bg};color:${ink}">
+            <span class="clx-swatch-name">${names[i]}</span>
+            <button type="button" class="clx-swatch-hex" data-act="clx-copy" data-txt="${c}" title="点击复制 ${c}">${c}</button>
+            ${CLX.blind!=='none' ? `<small>模拟 ${bg}</small>` : ''}
+          </div>
+          <div class="clx-swatch-ctl">
+            <button type="button" class="clx-lock ${CLX.locked[i]?'on':''}" data-act="clx-lock" data-i="${i}" aria-pressed="${CLX.locked[i]?'true':'false'}">${CLX.locked[i]?'已锁':'锁定'}</button>
+            <label class="clx-pick" title="自定义颜色"><input type="color" data-act="clx-set" data-i="${i}" value="${c}" aria-label="修改第 ${i+1} 色"><span>改色</span></label>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`;
+  }
+  function clxGeneratePanel(){
+    const h = CLX_HARMONIES.find(x=>x.k===CLX.harmony) || CLX_HARMONIES[0];
+    return `<div class="clx-panel-grid">
+      <div class="clx-panel-main">
+        <div class="clx-panel-t"><b>随机生成五色 · 单色锁定</b><span>按空格键或点「随机生成」；已锁定的颜色保持不变，其余重抽</span></div>
+        <div class="clx-gen-acts">
+          <button type="button" class="btn primary" data-act="clx-random">随机生成（空格）</button>
+          <button type="button" class="btn ghost" data-act="clx-auto-roles">自动分配角色</button>
+          <button type="button" class="btn ghost" data-act="clx-save-current">保存作品</button>
+        </div>
+        <div class="clx-tip-row"><kbd>Space</kbd> 随机生成 · 点每块下方「锁定」固定单色 · 点色值复制 · 「改色」精确输入 HEX</div>
+      </div>
+      <aside class="clx-panel-aside">
+        <b>当前和声基调</b>
+        <div class="clx-harmony-mini">${CLX_HARMONIES.map(x=>`<button type="button" class="clx-chip-btn ${x.k===CLX.harmony?'on':''}" data-act="clx-harmony" data-k="${x.k}">${x.t}</button>`).join('')}</div>
+        <p>${e(h.d)}</p>
+        <div class="clx-mini-bars">${CLX.colors.map(c=>`<i style="background:${shown(c)}"></i>`).join('')}</div>
+      </aside>
+    </div>`;
+  }
+  function clxWheelPanel(){
+    const hs = rgbToHsl(...Object.values(c6(CLX.base)));
+    const derived = clxHarmonyColors(CLX.base, CLX.harmony);
+    const h = CLX_HARMONIES.find(x=>x.k===CLX.harmony) || CLX_HARMONIES[0];
+    return `<div class="clx-wheel-panel">
+      <div class="clx-wheel-col">${wheelHtml()}</div>
+      <div class="clx-law-col">
+        <div class="clx-panel-t"><b>7 种和声法则 · 指定主色推导整组</b><span>当前主色 H${Math.round(hs.h)}° S${Math.round(hs.s)}% L${Math.round(hs.l)}%</span></div>
+        <div class="clx-law-grid">${CLX_HARMONIES.map(x=>`<button type="button" class="clx-law ${x.k===CLX.harmony?'on':''}" data-act="clx-harmony" data-k="${x.k}"><b>${x.t}</b><small>${e(x.d)}</small></button>`).join('')}</div>
+        <div class="clx-derived">
+          <div class="clx-derived-bars">${derived.map(c=>`<i style="background:${shown(c)}" title="${c}"><span>${c}</span></i>`).join('')}</div>
+          <div class="clx-derived-foot"><span>${e(h.t)} · ${e(h.d)}</span><button type="button" class="btn sm primary" data-act="clx-apply-harmony">套用这五色</button></div>
+        </div>
+      </div>
+    </div>`;
+  }
+  function clxRolesPanel(){
+    const opts = idx => CLX.colors.map((c,i)=>`<option value="${i}" ${CLX.roles[idx]===i?'selected':''}>${i+1}. ${c}</option>`).join('');
+    const bg=shown(roleColor(0)), text=shown(roleColor(1)), primary=shown(roleColor(2)),
+          secondary=shown(roleColor(3)), accent=shown(roleColor(4));
+    const rBtn = clRatio(roleColor(2),roleColor(4));
+    const rTxt = clRatio(roleColor(1),roleColor(0));
+    return `<div class="clx-panel-grid">
+      <div class="clx-panel-main">
+        <div class="clx-panel-t"><b>强制角色分工 · 整页模拟预览</b><span>每个角色必须绑定一个色块，一眼看出能否真的拿去做网页</span></div>
+        <div class="clx-role-assign">${CLX_ROLE_NAMES.map((n,k)=>`<label><span>${n}</span><select data-act="clx-role" data-k="${k}">${opts(k)}</select></label>`).join('')}</div>
+        <div class="clx-role-ratios">
+          <span>正文 / 背景 <b>${rTxt==null?'—':rTxt.toFixed(2)+':1'}</b> ${contrastBadge(rTxt)}</span>
+          <span>强调 / 主色 <b>${rBtn==null?'—':rBtn.toFixed(2)+':1'}</b> ${contrastBadge(rBtn)}</span>
+          <button type="button" class="btn xs ghost" data-act="clx-auto-roles">按对比度自动分配</button>
+        </div>
+      </div>
+      <aside class="clx-preview-col">
+        <div class="clx-site" style="background:${bg};color:${text};border-color:${secondary}">
+          <div class="clx-site-nav" style="background:${bg};border-color:${secondary}">
+            <b style="color:${primary}">燕丹学校 · 教学工作台</b>
+            <span>首页　教研　资源　联系</span>
+          </div>
+          <div class="clx-site-hero" style="background:${primary};color:${inkOn(primary)}">
+            <small>三年级 · 科学</small>
+            <h4>《水的三态变化》课堂小结</h4>
+            <p>用一套有角色的配色，把标题、按钮、提示和正文分清主次。</p>
+            <span class="clx-site-cta" style="background:${accent};color:${inkOn(accent)}">保存并发布</span>
+          </div>
+          <div class="clx-site-cards">
+            <div class="clx-site-card" style="background:${bg};border-color:${secondary}">
+              <em style="background:${secondary};color:${inkOn(secondary)}">实验记录</em>
+              <b>观察冰融化</b><small>记录温度与时间的变化</small>
+            </div>
+            <div class="clx-site-card" style="background:${bg};border-color:${secondary}">
+              <em style="background:${accent};color:${inkOn(accent)}">课堂提示</em>
+              <b>安全事项</b><small>加热操作请老师在旁指导</small>
+            </div>
+          </div>
+          <div class="clx-site-form" style="border-color:${secondary}">
+            <span style="background:${bg};color:${text};border-color:${secondary}">输入回帖内容…</span>
+            <b style="background:${primary};color:${inkOn(primary)}">发表</b>
+          </div>
+        </div>
+        <div class="clx-site-note">整页预览用的是「角色色」，不是原始 5 色顺序；换角色即可立即验证主次是否清楚。</div>
+      </aside>
+    </div>`;
+  }
+  function clxInspirePanel(){
+    const list = CLX.tag==='全部' ? CLX_CURATED : CLX_CURATED.filter(x=>x.tags.indexOf(CLX.tag)>-1);
+    return `<div class="clx-panel-t"><b>策展灵感墙 · 点选即套用</b><span>全部色板经 WCAG AA ≥4.5:1、色盲可区分与反 AI 味机械验证</span></div>
+      <div class="clx-tags" role="group" aria-label="灵感墙标签筛选">${CLX_TAGS.map(t=>`<button type="button" class="clx-chip-btn ${CLX.tag===t?'on':''}" data-act="clx-tag" data-t="${t}">${t}</button>`).join('')}</div>
+      <div class="clx-inspire">${list.map((p,i)=>{
+        const c=p.colors;
+        const minAA = Math.min(clRatio(c[4],c[0])||21, clRatio(c[1],c[0])||21, clRatio('#FFFFFF',c[1])||21);
+        return `<article class="clx-insp-card">
+          <div class="clx-insp-bars">${c.map(x=>`<i style="background:${x}" title="${x}"></i>`).join('')}</div>
+          <div class="clx-insp-body">
+            <div class="clx-insp-h"><b>${e(p.name)}</b>${contrastBadge(minAA)}</div>
+            <p>${e(p.note)}</p>
+            <div class="clx-insp-tags">${p.tags.map(t=>`<span>${t}</span>`).join('')}</div>
+            <div class="clx-insp-foot"><code>${c.join(' · ')}</code><button type="button" class="btn xs primary" data-act="clx-curate" data-i="${CLX_CURATED.indexOf(p)}">套用</button></div>
+          </div>
+        </article>`;
+      }).join('')}</div>`;
+  }
+  function clxA11yPanel(){
+    const names = ['背景','主色','辅色','点缀','文字'];
+    const combos = [];
+    for(let i=0;i<5;i++) for(let j=0;j<5;j++) if(i!==j){
+      const r=clRatio(CLX.colors[i],CLX.colors[j]);
+      combos.push({ i, j, r });
+    }
+    const body = combos.map(x=>`<tr><td>${names[x.i]} <code>${CLX.colors[x.i]}</code></td><td>${names[x.j]} <code>${CLX.colors[x.j]}</code></td>
+      <td><b>${x.r==null?'—':x.r.toFixed(2)+':1'}</b></td><td>${contrastBadge(x.r)}</td></tr>`).join('');
+    const aa = combos.filter(x=>x.r>=4.5).length;
+    return `<div class="clx-panel-t"><b>WCAG AA / AAA 对比度矩阵 + 色觉模拟</b><span>正文 ≥4.5:1、大字 ≥3:1；20 组两两组合中 ${aa} 组达到 AA 正文标准</span></div>
+      <div class="clx-blind-row" role="group" aria-label="色觉模拟">${CLX_BLIND.map(([k,t])=>`<button type="button" class="clx-chip-btn ${CLX.blind===k?'on':''}" data-act="clx-blind" data-k="${k}">${t}</button>`).join('')}</div>
+      ${CLX.blind!=='none' ? `<div class="clx-blind-note">当前为「${(CLX_BLIND.find(x=>x[0]===CLX.blind)||[])[1]}」模拟：上方色板与预览已按色觉转换显示；各色仍保留原文案标签，不靠颜色单独传达信息。</div>` : ''}
+      <div class="clx-matrix-wrap"><table class="clx-matrix"><thead><tr><th>前景</th><th>背景</th><th>对比度</th><th>等级</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  }
+  function clxRampPanel(){
+    const ex = clxExports();
+    const tabs = [['css','CSS 变量'],['json','JSON'],['tailwind','Tailwind'],['svg','SVG 色卡']];
+    return `<div class="clx-panel-grid">
+      <div class="clx-panel-main">
+        <div class="clx-panel-t"><b>单主色展开 50–950 色阶</b><span>以「${CLX_ROLE_NAMES[2]}」${roleColor(2)} 为基准，保持色相稳定</span></div>
+        <div class="clx-ramp">${ex.ramp.map(s=>`<div class="clx-ramp-step" style="background:${s.hex};color:${s.ink}">
+          <b>${s.n}</b><small>${s.hex}</small><span>${s.ratio.toFixed(1)}:1</span></div>`).join('')}</div>
+        <div class="clx-tip-row">每格数字是文字色与该色阶的对比度；50–200 用深墨字，700–950 用浅字。</div>
+      </div>
+      <aside class="clx-panel-aside">
+        <b>导出格式</b>
+        <div class="clx-harmony-mini">${tabs.map(([k,t])=>`<button type="button" class="clx-chip-btn ${CLX.exportTab===k?'on':''}" data-act="clx-export-tab" data-k="${k}">${t}</button>`).join('')}</div>
+        <pre class="clx-code">${e(ex[CLX.exportTab||'css'])}</pre>
+        <div class="clx-exp-acts">
+          <button type="button" class="btn sm primary" data-act="clx-copy" data-txt="${e(ex[CLX.exportTab||'css'])}">复制代码</button>
+          <button type="button" class="btn sm" data-act="clx-download" data-k="${CLX.exportTab||'css'}">下载文件</button>
+          <button type="button" class="btn sm ghost" data-act="clx-aco">下载 .aco</button>
+        </div>
+      </aside>
+    </div>`;
+  }
+  function clxSavedPanel(){
+    if(!CLX.savedLoaded && !CLX.savedLoading) clxLoadSaved();
+    const list = CLX.saved || [];
+    return `<div class="clx-panel-t"><b>保存作品 · 载入 / 删除 / 一键发到配色坊讨论区</b><span>作品存学校服务器 KV（${CLX_NS} · ${CLX_KEY} 前缀），离线模式存本机</span></div>
+      <div class="clx-save-form">
+        <label>作品名称<input id="clx-name" maxlength="60" value="${e(CLX.name||'')}" placeholder="给这套配色起个名字，如：三年级科学课件配色"></label>
+        <button type="button" class="btn sm primary" data-act="clx-save">保存当前作品</button>
+        <button type="button" class="btn sm" data-act="clx-publish" data-id="">发到配色坊讨论区</button>
+      </div>
+      ${CLX.savedLoading ? '<div class="empty">正在读取作品…</div>' :
+        list.length ? `<div class="clx-saved-list">${list.map(it=>`<article class="clx-saved-card">
+          <div class="clx-insp-bars">${(it.colors||[]).map(c=>`<i style="background:${c}" title="${c}"></i>`).join('')}</div>
+          <div class="clx-saved-info"><b>${e(it.name)}</b><small>${e(it.author||'')} · ${e(String(it.at||'').slice(0,10))}</small></div>
+          <div class="clx-saved-acts">
+            <button type="button" class="btn xs" data-act="clx-load" data-id="${e(it.id)}">载入</button>
+            <button type="button" class="btn xs ghost" data-act="clx-publish" data-id="${e(it.id)}">发讨论区</button>
+            <button type="button" class="btn xs danger" data-act="clx-del" data-id="${e(it.id)}">删除</button>
+          </div>
+        </article>`).join('')}</div>` : emptyBox('还没有保存的作品', '给当前配色起个名字并保存，之后可随时载入或发到讨论区')}`;
+  }
+  function clxWorkbenchHtml(){
+    const tabs = [['generate','随机与锁色'],['wheel','色轮 7 法则'],['roles','角色与预览'],['inspire','灵感墙'],['a11y','WCAG 与色盲'],['ramp','色阶与导出'],['saved','我的作品']];
+    const panel = {
+      generate:clxGeneratePanel, wheel:clxWheelPanel, roles:clxRolesPanel,
+      inspire:clxInspirePanel, a11y:clxA11yPanel, ramp:clxRampPanel, saved:clxSavedPanel
+    }[CLX.tab] || clxGeneratePanel;
+    return `<section class="clx-lab" id="clx-lab" aria-label="配色工作台">
+      <div class="clx-lab-head">
+        <div>
+          <div class="clx-kicker">COLOR LAB · 配色工作台</div>
+          <h2>从灵感色板到能上线的页面，一站配完</h2>
+          <p>随机锁色 · 色轮七和声 · 角色分工整页预览 · 策展灵感墙 · WCAG 与色盲校验 · 50–950 色阶导出 · 作品沉淀</p>
+        </div>
+        <div class="clx-lab-acts">
+          <button type="button" class="btn sm primary" data-act="clx-random">随机生成</button>
+          <button type="button" class="btn sm" data-act="clx-save-current">保存作品</button>
+          <button type="button" class="btn sm ghost" data-act="clx-publish" data-id="">发到讨论区</button>
+        </div>
+      </div>
+      ${clxSwatchStrip()}
+      <div class="clx-tabs" role="tablist" aria-label="配色工作台功能区">
+        ${tabs.map(([k,t])=>`<button type="button" class="clx-tab ${CLX.tab===k?'on':''}" role="tab" aria-selected="${CLX.tab===k?'true':'false'}" data-act="clx-tab" data-k="${k}">${t}</button>`).join('')}
+      </div>
+      <div class="clx-panel">${panel()}</div>
+    </section>`;
+  }
+
+  /* ---------- 接入 Views.colorlab（保留 dz-bar 与 v29 视觉） ---------- */
+  const _colorlabBase = Views.colorlab;
+  Views.colorlab = function(){
+    const out = _colorlabBase.apply(this, arguments);
+    if(typeof out !== 'string') return out;
+    const marker = '<div class="cl-subnav"';
+    const i = out.indexOf(marker);
+    if(i < 0) return out;
+    return out.slice(0, i) + clxWorkbenchHtml() + out.slice(i);
+  };
+
+  /* ---------- 动作 ---------- */
+  function reRender(){ if(window.App) App.render(); }
+  Actions['clx-random'] = () => clxGenerate();
+  Actions['clx-tab'] = ds => { CLX.tab = ds.k; reRender(); };
+  Actions['clx-lock'] = ds => { CLX.locked[+ds.i] = !CLX.locked[+ds.i]; reRender(); };
+  Actions['clx-copy'] = ds => { if(ds.txt) clCopy(ds.txt); };
+  Actions['clx-auto-roles'] = () => { CLX.autoRoles(); toast('已按对比度与饱和度自动分配五个角色'); reRender(); };
+  Actions['clx-harmony'] = ds => {
+    CLX.harmony = ds.k;
+    CLX.base = clxHarmonyColors(CLX.base, CLX.harmony)[1];
+    reRender();
+  };
+  Actions['clx-wheel'] = ds => {
+    const h = Number(ds.h)||0;
+    const hs = rgbToHsl(...Object.values(c6(CLX.base)));
+    CLX.base = hslToHex(h, Math.max(22,Math.min(80,hs.s)), Math.max(26,Math.min(62,hs.l)));
+    reRender();
+  };
+  Actions['clx-apply-harmony'] = () => {
+    CLX.apply(clxHarmonyColors(CLX.base, CLX.harmony), CLX.name);
+    toast('已套用「' + ((CLX_HARMONIES.find(x=>x.k===CLX.harmony)||[]).t || '和声') + '」组');
+  };
+  Actions['clx-tag'] = ds => { CLX.tag = ds.t; reRender(); };
+  Actions['clx-curate'] = ds => {
+    const p = CLX_CURATED[+ds.i];
+    if(!p) return;
+    CLX.apply(p.colors, p.name);
+    toast('已套用「' + p.name + '」');
+  };
+  Actions['clx-blind'] = ds => { CLX.blind = ds.k; reRender(); };
+  Actions['clx-export-tab'] = ds => { CLX.exportTab = ds.k; reRender(); };
+  Actions['clx-download'] = ds => {
+    const ex = clxExports(), k = ds.k || 'css';
+    const map = { css:['palette.css','text/css'], json:['palette.json','application/json'],
+                  tailwind:['tailwind.palette.js','text/javascript'], svg:['palette.svg','image/svg+xml'] };
+    clxDownload(map[k][0], ex[k], map[k][1]);
+  };
+  Actions['clx-aco'] = () => {
+    try{
+      const entries = CLX.colors.map((hx,i)=>{
+        const c = c6(hx);
+        return { r:c.r, g:c.g, b:c.b, name:(CLX.name||'配色坊') + '·' + (i+1) };
+      });
+      const blob = new Blob([clAcoBytes(entries)], { type:'application/octet-stream' });
+      const url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = (CLX.name||'配色坊') + '.aco';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 1500);
+      toast('已下载当前五色 .aco 色板');
+    }catch(err){ toast('当前浏览器不支持下载'); }
+  };
+  Actions['clx-save'] = () => clxSave();
+  Actions['clx-save-current'] = () => { CLX.tab = 'saved'; reRender(); setTimeout(()=>{ const el=document.getElementById('clx-name'); if(el) el.focus(); }, 30); };
+  Actions['clx-load'] = ds => {
+    const it = (CLX.saved||[]).find(x=>x.id===ds.id);
+    if(!it) return;
+    CLX.apply(it.colors, it.name);
+    if(Array.isArray(it.roles) && it.roles.length===5) CLX.roles = it.roles.slice();
+    reRender(); toast('已载入「' + it.name + '」');
+  };
+  Actions['clx-del'] = ds => clxDelete(ds.id);
+  Actions['clx-publish'] = ds => {
+    const rec = ds && ds.id ? (CLX.saved||[]).find(x=>x.id===ds.id) : null;
+    clxPublish(rec || { name: CLX.name || '当前配色', colors: CLX.colors, roles: CLX.roles });
+  };
+
+  /* 事件绑定一次：颜色输入 / 角色下拉 / 色轮滑块 / 空格键随机 */
+  (function(){
+    if(window.__CLX_BOUND__) return;
+    window.__CLX_BOUND__ = true;
+    document.addEventListener('change', e => {
+      const t = e.target;
+      if(!t || !t.matches || !t.dataset || !t.dataset.act) return;
+      const act = t.dataset.act;
+      if(act === 'clx-set'){
+        const hx = clHex(t.value); if(!hx) return;
+        CLX.colors[+t.dataset.i] = hx;
+        CLX.base = CLX.colors[CLX.roles[2]] || hx;
+        reRender();
+      }else if(act === 'clx-role'){
+        const k = +t.dataset.k, want = +t.value;
+        const old = CLX.roles[k];
+        const other = CLX.roles.indexOf(want);
+        if(other > -1 && other !== k) CLX.roles[other] = old;
+        CLX.roles[k] = want;
+        reRender();
+      }else if(act === 'clx-base'){
+        const hx = clHex(t.value); if(!hx) return;
+        CLX.base = hx; reRender();
+      }else if(act === 'clx-sat' || act === 'clx-light'){
+        const hs = rgbToHsl(...Object.values(c6(CLX.base)));
+        CLX.base = hslToHex(hs.h, act==='clx-sat'?+t.value:hs.s, act==='clx-light'?+t.value:hs.l);
+        reRender();
+      }
+    });
+    document.addEventListener('keydown', e => {
+      if(e.code !== 'Space' || e.repeat) return;
+      if(!window.App || App.route !== 'colorlab') return;
+      const t = e.target;
+      if(t && (t.tagName==='INPUT' || t.tagName==='TEXTAREA' || t.tagName==='SELECT' || t.tagName==='BUTTON' || (t.isContentEditable))) return;
+      e.preventDefault();
+      clxGenerate();
+    });
+  })();
+})();

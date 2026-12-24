@@ -1,0 +1,110 @@
+/* ==========================================================
+   v29-mod.css · 帖子与数据管理台 + 讨论区紧凑管理按钮
+   纯色分层，零渐变；颜色全部沿用站内既有令牌，不新增品牌色系。
+   ========================================================== */
+.mod-overview{
+  background:var(--card);
+  border:1px solid var(--line);
+  border-radius:var(--radius,16px);
+  padding:18px 20px;
+  margin:0 0 16px;
+  box-shadow:var(--sh-1,0 1px 2px rgba(43,58,53,.04));
+}
+.mod-ov-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.mod-kicker{font-size:11px;font-weight:700;letter-spacing:1.6px;color:var(--primary-d);margin-bottom:4px}
+.mod-ov-head h2{font-size:18px;color:var(--ink);line-height:1.4}
+.mod-ov-head p{font-size:12.5px;color:var(--ink-2);margin-top:4px;line-height:1.6}
+.mod-ov-acts{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.mod-ov-kpis{
+  display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:8px;margin-top:14px;
+}
+.mod-kpi{
+  background:var(--bg-soft);
+  border:1px solid var(--line);
+  border-radius:11px;
+  padding:10px 10px 9px;
+  min-width:0;
+}
+.mod-kpi span{display:block;font-size:11.5px;color:var(--ink-2);font-weight:600}
+.mod-kpi b{display:block;font-size:21px;line-height:1.3;color:var(--ink);margin-top:2px;font-variant-numeric:tabular-nums}
+.mod-kpi small{display:block;font-size:10.5px;color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mod-kpi[data-mod-kpi="locked"] b{color:var(--warn-d)}
+.mod-kpi[data-mod-kpi="deleted"] b,.mod-kpi[data-mod-kpi="orphans"] b{color:var(--danger-d)}
+.mod-kpi[data-mod-kpi="pending"] b{color:var(--primary-d)}
+.mod-byzone{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;
+  padding-top:10px;border-top:1px solid var(--line-soft);
+  font-size:11.5px;color:var(--ink-2);
+}
+.mod-byzone b{color:var(--ink);font-weight:650}
+.mod-zone-chip{
+  display:inline-block;padding:2px 8px;border-radius:999px;
+  background:var(--primary-soft);color:var(--primary-d);border:1px solid var(--line);
+}
+.mod-card{padding-bottom:14px}
+.mod-filters{
+  display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;
+  padding:10px 14px;margin-bottom:10px;
+  background:var(--bg-soft);border:1px solid var(--line);border-radius:11px;
+}
+.mod-filters label{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:var(--ink-2)}
+.mod-filters select,.mod-filters input{
+  min-height:34px;padding:5px 9px;border:1px solid var(--line);border-radius:8px;
+  background:var(--card);color:var(--ink);font:inherit;font-size:12.5px;
+}
+.mod-filters .mod-search{flex:1 1 190px;max-width:280px}
+.mod-filters .mod-search input{width:100%}
+.mod-filters select:focus,.mod-filters input:focus{outline:2px solid var(--primary-l);outline-offset:1px}
+.mod-table-wrap{overflow-x:auto}
+.mod-tb{width:100%;font-size:12.5px}
+.mod-tb td,.mod-tb th{padding:9px 10px;vertical-align:middle}
+.mod-tb tr.is-del{opacity:.72}
+.mod-ops{display:flex;gap:4px;flex-wrap:wrap;align-items:center}
+.mod-flag{
+  display:inline-block;font-size:10.5px;font-weight:650;padding:1px 6px;border-radius:6px;margin:1px 3px 1px 0;
+  white-space:nowrap;
+}
+.mod-flag.lock{background:var(--warn-soft);color:var(--warn-d);border:1px solid var(--line)}
+.mod-flag.pin{background:var(--good-soft);color:var(--good-d);border:1px solid var(--line)}
+.mod-flag.del{background:var(--danger-soft);color:var(--danger-d);border:1px solid var(--line)}
+.mod-flag.pend{background:var(--primary-soft);color:var(--primary-d);border:1px solid var(--line)}
+.mod-pager{display:flex;gap:10px;align-items:center;justify-content:center;margin-top:10px;font-size:12px;color:var(--ink-2)}
+.mod-cleanup-sum{
+  display:flex;gap:10px;flex-wrap:wrap;padding:10px 14px;margin-bottom:10px;
+  background:var(--warn-soft);border:1px solid var(--line);border-radius:10px;
+  font-size:12.5px;color:var(--ink);
+}
+.mod-cleanup-sum b{color:var(--ink);font-variant-numeric:tabular-nums}
+@media (max-width:900px){
+  .mod-ov-kpis{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
+@media (max-width:560px){
+  .mod-ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .mod-ov-acts{width:100%}
+}
+
+/* ---------- 讨论区话题卡片：管理员紧凑管理按钮 ---------- */
+.dz-row{display:flex;align-items:stretch;border-bottom:1px solid var(--line-soft)}
+.dz-row:last-child{border-bottom:0}
+.dz-row .dz-item{flex:1;min-width:0;border-bottom:0}
+.dz-admin-mini{
+  display:flex;align-items:center;gap:4px;flex:0 0 auto;
+  padding:0 8px;border-left:1px solid var(--line-soft);
+}
+.dz-mini-btn{
+  min-width:38px;min-height:44px;padding:4px 6px;
+  border:1px solid var(--line);border-radius:7px;
+  background:var(--bg-soft);color:var(--primary-d);
+  font-size:11px;font-weight:650;cursor:pointer;white-space:nowrap;
+}
+.dz-mini-btn:hover{background:var(--primary-soft)}
+.dz-mini-btn.danger{color:var(--danger-d)}
+.dz-mini-btn.danger:hover{background:var(--danger-soft)}
+.dz-mini-btn:focus-visible{outline:2px solid var(--primary-l);outline-offset:1px}
+.dz-tag.lock{background:var(--warn-soft);color:var(--warn-d);border:1px solid var(--line)}
+.cm-c-form.is-locked{background:var(--bg-soft);border-radius:10px}
+.cm-c-locked-tip{
+  margin:0 0 8px;padding:8px 10px;border:1px solid var(--line);border-radius:8px;
+  background:var(--warn-soft);color:var(--warn-d);font-size:12.5px;font-weight:600;
+}
+.cm-c-form.is-locked textarea{background:var(--bg-soft);color:var(--ink-2);cursor:not-allowed}
