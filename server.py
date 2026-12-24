@@ -29,6 +29,7 @@
   GET  /api/posts/<id>                 帖子详情 + 回复
   POST /api/posts/<id>/reply           回帖
   POST /api/posts/<id>/op              置顶 / 锁帖 / 解锁 / 软删除 / 恢复 / 删回复
+  POST /api/social/self-op             作者本人编辑/删除自己的话题（服务端强校验）
   POST /api/social/op                  管理员统一操作 social 话题/评论（锁定/删除/恢复/置顶）
   GET  /api/mod/trash                  管理员回收站（legacy + social 软删除项）
   GET  /api/mod/overview               管理员数据健康度总览
@@ -6253,6 +6254,8 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_user_op(B, me)
         if p == "/mod/act":
             return h_mod_act(B, me)
+        if p == "/social/self-op":
+            return h_social_self_op(B, me)
         if p == "/social/op":
             return h_social_op(B, me)
         if p == "/admin/cleanup":
@@ -11847,7 +11850,13 @@ def _mod_stamp_post(v, me, pid):
             v["modAt"] = ""
     else:
         pst = str((prev or {}).get("status") or "approved") if isinstance(prev, dict) else "approved"
-        if pst == "approved" and not _mod_exempt(me, "posts"):
+        is_owner = bool(me and isinstance(prev, dict)
+                        and str(prev.get("author") or "") == str(me.get("name") or ""))
+        if is_owner:
+            # v31.1：作者本人编辑保持原审核状态，不把已通过的帖子打回待审核
+            v["status"] = pst
+            v.pop("modReason", None)
+        elif pst == "approved" and not _mod_exempt(me, "posts"):
             v["status"] = "pending"
             v["modReason"] = ""
             v["modBy"] = ""
@@ -11967,13 +11976,31 @@ def _social_perm_gate(k, v, me):
     if not isinstance(k, str):
         return None
     if k.startswith("post_"):
-        exists = False
+        prev = None
         try:
             with _DB_LOCK, conn() as c:
-                exists = bool(c.execute("SELECT 1 FROM kv WHERE ns='social' AND k=?", (k,)).fetchone())
+                row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (k,)).fetchone()
+            if row:
+                try:
+                    prev = json.loads(row["v"] or "null")
+                except Exception:
+                    prev = None
         except Exception:
-            exists = False
-        if exists:
+            prev = None
+        if isinstance(prev, dict):
+            # v31.1：已存在话题仅允许管理员或作者本人编辑/删除，杜绝越权改他人帖子
+            if _is_mod(me):
+                return None
+            name = str((me or {}).get("name") or "")
+            if str(prev.get("author") or "") != name:
+                return "只能编辑或删除自己发布的话题，如需处理请联系管理员"
+            if isinstance(v, dict):
+                for _f in ("locked", "pinned", "essence", "status", "modBy", "modAt",
+                           "modReason", "modStatus", "deleteReason", "deletedAt"):
+                    if _f in v and v.get(_f) != prev.get(_f):
+                        return "仅管理员可更改锁定、置顶、精华或审核状态"
+            if prev.get("locked"):
+                return "该话题已锁定，如需编辑或删除请联系管理员"
             return None
         if not can(me, "post"):
             return need_cap(me, "post") or "当前身份不能发帖"
@@ -12886,6 +12913,73 @@ def _mod_save_kv(c, key, val, who):
               "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
               "updated_at=excluded.updated_at, by_name=excluded.by_name",
               (key, json.dumps(val, ensure_ascii=False), now_iso(), who))
+
+
+def h_social_self_op(body, me):
+    """POST /api/social/self-op：作者本人编辑 / 删除自己发布的话题（服务端强校验身份）。
+
+    body {id, op:'edit'|'delete', title?, body?, tags?}
+    编辑保留原审核状态、写入编辑历史与审计；删除为软删除，管理员可在回收站恢复。
+    """
+    if not me:
+        return {"ok": False, "error": "请先登录再编辑或删除话题"}, 403
+    iid = str(body.get("id") or "").strip()
+    op = str(body.get("op") or "").strip()
+    if not iid or len(iid) > 80:
+        return {"ok": False, "error": "缺少或非法编号"}, 400
+    if op not in ("edit", "delete"):
+        return {"ok": False, "error": "只支持 edit / delete"}, 400
+    key = "post_" + iid
+    now = now_iso()
+    with _DB_LOCK, conn() as c:
+        row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (key,)).fetchone()
+        if not row:
+            return {"ok": False, "error": "话题不存在或已删除"}, 404
+        try:
+            val = json.loads(row["v"] or "null")
+        except Exception:
+            val = None
+        if not isinstance(val, dict):
+            return {"ok": False, "error": "话题数据格式不正确"}, 400
+        is_admin = _is_mod(me)
+        if not is_admin and str(val.get("author") or "") != str(me.get("name") or ""):
+            return {"ok": False, "error": "只能编辑或删除自己发布的话题"}, 403
+        if val.get("deleted"):
+            return {"ok": False, "error": "该话题已删除，可在回收站恢复后编辑"}, 400
+        if val.get("locked") and not is_admin:
+            return {"ok": False, "error": "该话题已锁定，如需编辑或删除请联系管理员"}, 403
+        if op == "edit":
+            title = str(body.get("title") or "").strip()[:120]
+            text = str(body.get("body") or "")
+            if len(title) < 4:
+                return {"ok": False, "error": "标题至少写 4 个字"}, 400
+            if len(text) > 20000:
+                return {"ok": False, "error": "正文过长"}, 400
+            hist = val.get("history")
+            if not isinstance(hist, list):
+                hist = []
+            hist = hist[-9:] + [{"at": val.get("updatedAt") or val.get("at") or now,
+                                 "title": val.get("title") or "", "body": val.get("body") or ""}]
+            val["history"] = hist
+            val["title"] = title
+            val["body"] = text
+            if "tags" in body and isinstance(body.get("tags"), list):
+                val["tags"] = [str(t)[:24] for t in body["tags"][:8]]
+            val["updatedAt"] = now
+        else:
+            val["deleted"] = True
+            val["deletedAt"] = now
+            val["deleteReason"] = "作者自行删除"
+        _mod_save_kv(c, key, val, me["name"])
+        item = _mod_social_post_item(val, iid)
+        audit(c, me["name"], me["role"], "作者" + ("编辑话题" if op == "edit" else "删除话题"),
+              "social#" + key, str(val.get("title") or "")[:120])
+        c.commit()
+    try:
+        realtime_notice("kv", ns="social", k=key, by=me["name"], act="self:" + op)
+    except Exception:
+        pass
+    return {"ok": True, "id": iid, "op": op, "item": item}, 200
 
 
 def h_social_op(body, me):

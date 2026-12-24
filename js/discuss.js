@@ -246,13 +246,21 @@
       + '</span>'
       + '<span class="dz-nums">' + countHtml(p, zone) + '</span>'
       + '</button>';
-    /* 管理员紧凑管理按钮：仅附加在行尾，不改 dz-bar 与正文前入口条 */
-    if(!dzIsAdmin()) return main;
-    return '<div class="dz-row">' + main
-      + '<span class="dz-admin-mini" role="group" aria-label="话题管理">'
-      +   '<button type="button" class="dz-mini-btn" data-act="dz-mod-lock" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="' + (p.locked ? '解锁话题' : '锁定话题') + '">' + (p.locked ? '解锁' : '锁定') + '</button>'
-      +   '<button type="button" class="dz-mini-btn danger" data-act="dz-mod-del" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="删除话题">删除</button>'
-      + '</span></div>';
+    /* v31.1：行尾直接给出「作者编辑/删除 + 管理员锁定/置顶/删除」，不必钻进详情弹窗 */
+    var admin = dzIsAdmin();
+    var mine = !!(meName() && p.author === meName());
+    if(!admin && !mine) return main;
+    var ops = '<span class="dz-admin-mini" role="group" aria-label="话题操作">';
+    if(mine){
+      ops += '<button type="button" class="dz-mini-btn edit" data-act="dz-self-edit" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="编辑我发布的话题">编辑</button>'
+          +  '<button type="button" class="dz-mini-btn danger" data-act="dz-self-del" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="删除我发布的话题（进回收站）">删除</button>';
+    }
+    if(admin){
+      ops += '<button type="button" class="dz-mini-btn" data-act="dz-mod-lock" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="' + (p.locked ? '解锁话题' : '锁定话题（禁止回帖）') + '">' + (p.locked ? '解锁' : '锁定') + '</button>'
+          +  '<button type="button" class="dz-mini-btn" data-act="dz-mod-pin" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="' + (p.pinned ? '取消置顶' : '置顶话题') + '">' + (p.pinned ? '取消置顶' : '置顶') + '</button>';
+      if(!mine) ops += '<button type="button" class="dz-mini-btn danger" data-act="dz-mod-del" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="删除话题（进回收站）">删除</button>';
+    }
+    return '<div class="dz-row">' + main + ops + '</span></div>';
   }
 
   /* 从 D.bar(zone) 复用「发起话题」按钮，避免空状态里重复定义 action / id */
@@ -486,7 +494,76 @@
   Actions['dz-open'] = function(ds){
     if(Actions['cm-open']) Actions['cm-open']({ id: ds.id });
   };
+  /* v31.1：作者本人编辑 / 删除自己的话题（服务端强校验，走 /api/social/self-op） */
+  Actions['dz-self-edit'] = function(ds){
+    if(!requireLogin()) return;
+    var p = window.Social && Social.posts && Social.posts[ds.id];
+    if(!p){ toast('话题数据尚未就绪'); return; }
+    if(p.author !== meName() && !dzIsAdmin()){ toast('只能编辑自己发布的话题'); return; }
+    if(p.locked && !dzIsAdmin()){ toast('该话题已锁定，如需编辑请联系管理员'); return; }
+    var h = '<div class="modal-head"><h3 class="dz-title">' + ico('edit') + ' 编辑话题</h3>'
+      + '<button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="dz-form">'
+      +   '<label for="dz-e-title">话题标题</label>'
+      +   '<input id="dz-e-title" maxlength="120" value="' + esc(p.title || '') + '">'
+      +   '<label for="dz-e-body">正文</label>'
+      +   '<textarea id="dz-e-body" rows="8" maxlength="20000">' + esc(p.body || '') + '</textarea>'
+      +   '<p class="dz-tip">编辑会保留原附件、审核状态与编辑历史，不会让帖子消失。</p>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      +   '<button class="btn primary" data-act="dz-self-save" data-id="' + esc(p.id) + '">保存修改</button></div>';
+    if(typeof openModal === 'function') openModal(h, true);
+  };
+  Actions['dz-self-save'] = async function(ds){
+    var title = String((document.getElementById('dz-e-title') || {}).value || '').trim();
+    var body = String((document.getElementById('dz-e-body') || {}).value || '').trim();
+    if(title.length < 4){ toast('标题至少写 4 个字，说清楚要讨论什么'); return; }
+    var btn = document.querySelector('[data-act="dz-self-save"]');
+    if(btn) btn.disabled = true;
+    try{
+      var d = await Net.req('social/self-op', { method: 'POST', body: {
+        id: ds.id, op: 'edit', title: title, body: body
+      }});
+      if(!d || !d.ok){ toast((d && d.error) || '保存失败'); if(btn) btn.disabled = false; return; }
+      var p = window.Social && Social.posts && Social.posts[ds.id];
+      if(p){
+        p.title = title; p.body = body;
+        p.updatedAt = (d.item && d.item.updatedAt) || nowIso();
+        p.history = (d.item && d.item.history) || p.history;
+      }
+      toast('修改已保存');
+      if(typeof closeModal === 'function') closeModal();
+      D.refresh();
+    }catch(err){ toast('保存失败：' + (err.message || '网络错误')); if(btn) btn.disabled = false; }
+  };
+  Actions['dz-self-del'] = async function(ds){
+    if(!requireLogin()) return;
+    if(!window.confirm('确定删除话题「' + (ds.title || ds.id) + '」？\n删除后进入回收站，管理员可一键恢复。')) return;
+    try{
+      var d = await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'delete' }});
+      if(!d || !d.ok){ toast((d && d.error) || '删除失败'); return; }
+      if(window.Social && Social.posts && Social.posts[ds.id]) Social.posts[ds.id].deleted = true;
+      if(typeof closeModal === 'function') closeModal();
+      toast('已删除，管理员可在回收站恢复');
+      D.refresh();
+    }catch(err){ toast('删除失败：' + (err.message || '网络错误')); }
+  };
   /* 管理员紧凑管理：走统一 /api/social/op，并立即刷新讨论区与社区缓存 */
+  Actions['dz-mod-pin'] = async function(ds){
+    if(!dzIsAdmin()){ toast('只有管理员可以置顶话题'); return; }
+    var p = window.Social && Social.posts && Social.posts[ds.id];
+    if(!p) return;
+    var op = p.pinned ? 'unpin' : 'pin';
+    try{
+      var d = await Net.req('social/op', { method: 'POST', body: {
+        kind: 'post', id: ds.id, op: op, reason: '管理员在讨论区列表' + (op === 'pin' ? '置顶' : '取消置顶')
+      }});
+      if(!d || !d.ok){ toast((d && d.error) || '操作失败'); return; }
+      p.pinned = (op === 'pin');
+      toast(op === 'pin' ? '已置顶' : '已取消置顶');
+      D.refresh();
+    }catch(err){ toast('操作失败：' + (err.message || '网络错误')); }
+  };
   Actions['dz-mod-lock'] = async function(ds){
     if(!dzIsAdmin()){ toast('只有管理员可以锁定话题'); return; }
     var p = window.Social && Social.posts && Social.posts[ds.id];

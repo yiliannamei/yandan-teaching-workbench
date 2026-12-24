@@ -28,5 +28,7 @@ jobs:
         run: python tests/test_v30_moderation.py
       - name: 运行 v31 封闭论坛全链路闭环测试（82 项）
         run: python tests/test_v31_closed_loop.py
+      - name: 运行 v31.1 作者编辑/删除与管理员锁帖/删帖权限闭环测试
+        run: python tests/test_v31_self_mod.py
       - name: 前端 JS 语法检查
         run: for f in js/*.js; do node --check "$f" || exit 1; done

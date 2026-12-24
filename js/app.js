@@ -53,6 +53,7 @@ const NAV = [
   { r: 'collabdocs',  t: '协作文档',   i: 'edit',   g: '校园管理' },
   { r: 'datacenter',  t: '数据中台',   i: 'chart',  g: '校园管理' },
   { r: 'attachments', t: '附件管理',   i: 'folder', g: '校园管理' },
+  { r: 'mod',         t: '帖子与数据管理', i: 'shield', g: '校园管理' },
   { r: 'adminhub',    t: '校务管理',   i: 'shield', g: '校园管理' }
 ];
 /* 移动端底栏：只留最常用的四个 + 更多 */
@@ -123,6 +124,9 @@ const App = {
     });
   },
   sideMeta(){
+    /* v31.1：管理员身份变化后刷新侧栏，让「帖子与数据管理」入口准确出现 */
+    const adm = isModNav();
+    if(window.__navIsAdmin !== adm){ window.__navIsAdmin = adm; renderNav(); this.markNav(); }
     const s = Store.db.settings;
     const role = (typeof currentRole === 'function') ? currentRole() : 'admin';
     document.body.classList.toggle('is-guest', role === 'guest');
@@ -217,10 +221,14 @@ function animateCounts(){
 }
 
 /* ---------- 导航渲染 ---------- */
+function isModNav(){
+  return !(window.Net && Net.mode === 'server')
+    || !!(window.Net && typeof Net.isAdmin === 'function' && Net.isAdmin());
+}
 function renderNav(){
   const nav = $('#nav');
   let html = '', lastG = '';
-  NAV.forEach(n => {
+  NAV.filter(n => n.r !== 'mod' || isModNav()).forEach(n => {
     if(n.g !== lastG){ html += `<div class="nav-g">${esc(n.g)}</div>`; lastG = n.g; }
     html += `<button class="nav-item" data-act="route" data-route="${n.r}">${badgeIcon(n.i)}<span>${n.t}</span></button>`;
   });
@@ -235,7 +243,7 @@ function renderNav(){
 /* ---------- 路由动作 ---------- */
 Actions['route'] = ds => { closeModal(); App.go(ds.route); };
 Actions['more'] = () => {
-  const rest = NAV.filter(n => !TABBAR.includes(n.r));
+  const rest = NAV.filter(n => !TABBAR.includes(n.r) && (n.r !== 'mod' || isModNav()));
   let list = '', lastG = '';
   rest.forEach(n => {
     if(n.g !== lastG){ list += `<div class="sheet-g">${esc(n.g)}</div>`; lastG = n.g; }

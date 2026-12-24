@@ -98,8 +98,15 @@
   font-size:11px;font-weight:650;cursor:pointer;white-space:nowrap;
 }
 .dz-mini-btn:hover{background:var(--primary-soft)}
+.dz-mini-btn.edit{color:var(--primary-d);border-color:var(--primary-l);background:var(--primary-soft)}
+.dz-mini-btn.edit:hover{background:var(--primary-l);color:#fff}
 .dz-mini-btn.danger{color:var(--danger-d)}
 .dz-mini-btn.danger:hover{background:var(--danger-soft)}
+@media (max-width:640px){
+  .dz-row{flex-wrap:wrap}
+  .dz-admin-mini{width:100%;justify-content:flex-end;border-left:0;border-top:1px solid var(--line-soft);padding:6px 8px}
+  .dz-mini-btn{min-height:36px}
+}
 .dz-mini-btn:focus-visible{outline:2px solid var(--primary-l);outline-offset:1px}
 .dz-tag.lock{background:var(--warn-soft);color:var(--warn-d);border:1px solid var(--line)}
 .cm-c-form.is-locked{background:var(--bg-soft);border-radius:10px}
