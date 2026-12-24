@@ -42,9 +42,17 @@ def post_json(url, body, headers=None, timeout=20):
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
+def ver_ok(v):
+    try:
+        parts = [int(x) for x in str(v or "").split(".")[:2]]
+        return len(parts) == 2 and tuple(parts) >= (29, 0)
+    except Exception:
+        return False
+
+
 def check_local(p):
     d = get_json("http://127.0.0.1:%d/api/health" % p)
-    assert d.get("ok") and d.get("ver") == "29.0", ("BAD_LOCAL_HEALTH", d)
+    assert d.get("ok") and ver_ok(d.get("ver")), ("BAD_LOCAL_HEALTH", d)
     print("[OK] Local service: http://127.0.0.1:%d  ver=%s" % (p, d.get("ver")))
     return d
 
@@ -63,7 +71,7 @@ def check_tunnel(p):
     url = tunnels[0]["public_url"]
     try:
         h = get_json(url + "/api/health", SKIP_HEADER, timeout=15)
-        assert h.get("ok") and h.get("ver") == "29.0", ("BAD_PUBLIC_HEALTH", h)
+        assert h.get("ok") and ver_ok(h.get("ver")), ("BAD_PUBLIC_HEALTH", h)
         print("[OK] Public tunnel: %s  ver=%s" % (url, h.get("ver")))
         return url
     except Exception as e:

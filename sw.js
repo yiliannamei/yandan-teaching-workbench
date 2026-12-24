@@ -1,17 +1,18 @@
 /* ==========================================================
-   sw.js · v29.0 评审就绪版 Service Worker（PWA 离线外壳）
+   sw.js · v31.0 封闭论坛完善版 Service Worker（PWA 离线外壳）
    ----------------------------------------------------------
    策略：
      · /api/* 一律走网络，绝不缓存（数据必须实时）
      · 页面导航：网络优先，断网回落到缓存的 index.html
      · 静态资源（js/css/svg/png）：先给缓存，同时后台更新（stale-while-revalidate）
    ========================================================== */
-var CACHE = 'yandan-v29.0-292';
+var CACHE = 'yandan-v31.0-293';
 var CORE = [
-  './', './index.html', './manifest.webmanifest?v=290', './icon.svg?v=290',
-  './app.css?v=290', './css/v15.css?v=290', './css/v23.css?v=290',
-  './css/ai-tech.css?v=290', './css/ai-dashboard.css?v=290', './css/ai-compose.css?v=290', './css/edu-studio.css?v=290',
-  './js/ai-dashboard.js?v=290', './js/ai-tech.js?v=290', './js/ai-compose.js?v=290', './js/edu-studio.js?v=290'
+  './', './index.html', './manifest.webmanifest?v=293', './icon.svg?v=293',
+  './app.css?v=293', './css/v15.css?v=293', './css/v23.css?v=293',
+  './css/ai-tech.css?v=293', './css/ai-dashboard.css?v=293', './css/ai-compose.css?v=293', './css/edu-studio.css?v=293',
+  './css/v31-live.css?v=293', './js/v31-live.js?v=293',
+  './js/ai-dashboard.js?v=293', './js/ai-tech.js?v=293', './js/ai-compose.js?v=293', './js/edu-studio.js?v=293'
 ];
 
 self.addEventListener('install', function (e) {

@@ -109,7 +109,7 @@
       + statCard('注册用户', (ping.users != null ? ping.users : '—'), '账号总数')
       + statCard('论坛帖子', (ping.forum && ping.forum.topics != null ? ping.forum.topics : (ping.posts != null ? ping.posts : '—')), '话题总数')
       + statCard('评测题目', total || '—', '离线可复现')
-      + statCard('服务端版本', 'v' + (ping.version || '—'), '后端接口 · 前端 v29.0 评审就绪版')
+      + statCard('服务端版本', 'v' + (ping.version || '—'), '后端接口 · 前端 v31.0 封闭论坛完善版')
       + '  </div>'
 
       + '  <div class="ad-cols">'

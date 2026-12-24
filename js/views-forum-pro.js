@@ -40,7 +40,7 @@
         <div class="demo-emblem">燕</div>
         <div class="demo-b-txt">
           <div class="demo-kicker">北京市 · 昌平区 · 燕丹学校（中小学一体化 / 九年一贯制）</div>
-          <h2>全学科教学与校务协同工作台 <span class="demo-ver">v29.0 评审就绪版 · 示范工程</span></h2>
+          <h2>全学科教学与校务协同工作台 <span class="demo-ver">v31.0 封闭论坛完善版 · 示范工程</span></h2>
           <div class="demo-desc">以《义务教育科学课程标准（2022年版）》四维核心素养为纲，
             贯通小学 1–6 年级与初中 7–9 年级，构建「教研共同体 + 校务协同」一体化平台。</div>
         </div>

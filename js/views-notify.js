@@ -93,6 +93,8 @@ NT.load = async function(kind, page){
     NT.loaded = true;
   }
   if(typeof ntPaintBadge === 'function') ntPaintBadge();
+  /* v31：提醒读完后立刻用轻量接口对齐 /notices/unread，避免角标滞后到下一轮 30 秒轮询 */
+  NT.badge();
   App.render();
 };
 
@@ -362,3 +364,20 @@ window.__afterRender = window.__afterRender || [];
 window.__afterRender.push(ntPaintBadge);
 window.__afterRender.push(ntDeepLink);
 window.__afterRender.push(ntAuto);
+
+/* v31：实时通道来新帖 / 回帖 / @提及广播时，立刻复核未读角标（游客态 NT.badge 内部有 token 守卫，不报 403） */
+(function(){
+  var badgeTimer = null;
+  function scheduleBadge(){
+    if(Net.mode !== 'server' || !Net.token) return;
+    clearTimeout(badgeTimer);
+    badgeTimer = setTimeout(function(){
+      NT.badge();
+      /* 正在看消息中心时，同步刷新提醒列表 */
+      if(/^#\/notify|^#\/inbox/.test(location.hash)) NT.load(NT.kind, NT.page);
+    }, 260);
+  }
+  ['kv', 'forum', 'attach'].forEach(function(t){
+    window.addEventListener('rt:' + t, scheduleBadge);
+  });
+})();

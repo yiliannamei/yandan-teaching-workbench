@@ -141,7 +141,7 @@ MAX_ATTACH_PER_POST = 9             # v26.0：单帖 / 单条回帖附件数量�
 _CHUNK_UP = {}                      # v25.2 分片上传会话：id -> {uid,name,size,n,next,got,part,at}
 _CHUNK_LOCK = threading.Lock()      # 分片会话并发保护（防会话劫持 / 并发重建残片）
 SESSION_DAYS = 30
-VERSION = "29.0"
+VERSION = "31.0"
 SCHEMA_VER = 10                     # 数据结构版本：每次加表/加列 +1（v27 新增影音/学习/任务 5 表）
 AUTO_BACKUP_HOURS = 6               # 自动备份间隔（小时）
 AUTO_BACKUP_KEEP = 14               # 自动备份保留份数（约 3.5 天 × 14 ≈ 两周）
@@ -2545,7 +2545,17 @@ def notify_mentions(c, text, me, link):
                 label = "「%s」" % str(row["title"])[:26]
         except Exception:
             label = ""
-    where = ("在帖子%s里 @ 了你" % label) if label else "在某个帖子里 @ 了你"
+    if not label and pid:
+        # v31.0：封闭论坛话题存在 kv(ns='social')，提醒文案同样要带可读标题
+        try:
+            row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", ("post_" + pid,)).fetchone()
+            if row:
+                sv = json.loads(row["v"] or "null")
+                if isinstance(sv, dict) and sv.get("title"):
+                    label = "「%s」" % str(sv["title"])[:26]
+        except Exception:
+            label = ""
+    where = ("在话题%s里 @ 了你" % label) if label else "在某个话题里 @ 了你"
     for n in names:
         if not n or (me and n == me["name"]):
             continue
@@ -2821,6 +2831,16 @@ def h_notices(q, me):
             for r2 in c.execute("SELECT id, title FROM posts WHERE id IN (" + marks + ")",
                                 pids).fetchall():
                 titles[r2["id"]] = r2["title"]
+            # v31.0：封闭论坛话题（social KV）标题同样回填到提醒列表
+            smarks = ",".join("?" * len(pids))
+            for r3 in c.execute("SELECT k,v FROM kv WHERE ns='social' AND k IN (" + smarks + ")",
+                                ["post_" + p for p in pids]).fetchall():
+                try:
+                    sv = json.loads(r3["v"] or "null")
+                except Exception:
+                    continue
+                if isinstance(sv, dict) and sv.get("title"):
+                    titles[str(r3["k"])[5:]] = str(sv["title"])
     out = []
     for r in rows:
         d = dict(r)
@@ -2856,6 +2876,39 @@ def h_notice_read(body, me):
     return {"ok": True, "unread": un}, 200
 
 
+# v31.0：封闭论坛（kv ns='social'）的板块标签映射到旧版 10 个订阅版块，
+# 使 /api/notices/unread 与 /api/subs 的新帖计数同时覆盖两套帖子存储。
+SOCIAL_TO_LEGACY_BOARD = {
+    "edu": "教学研讨", "study": "教学研讨", "media": "资源共享",
+    "tech": "电脑技术与信息化", "wb": "电脑技术与信息化",
+}
+
+
+def _social_board_counts(c, my_name, seen=None):
+    """返回 (total, new)：按旧版版块名汇总 social 话题总数与 seen 之后的新帖数。"""
+    seen = seen or {}
+    total, new = {}, {}
+    for r in c.execute("SELECT k,v FROM kv WHERE ns='social' AND k LIKE 'post_%'").fetchall():
+        try:
+            d = json.loads(r["v"] or "null")
+        except Exception:
+            continue
+        if not isinstance(d, dict) or d.get("deleted"):
+            continue
+        author = str(d.get("author") or "")
+        if str(d.get("status") or "approved") != "approved" and author != my_name:
+            continue
+        b = SOCIAL_TO_LEGACY_BOARD.get(str(d.get("board") or ""), "")
+        if not b:
+            continue
+        total[b] = total.get(b, 0) + 1
+        at = str(d.get("at") or "")[:19]
+        st = seen.get(b)
+        if st and author != my_name and at >= st:
+            new[b] = new.get(b, 0) + 1
+    return total, new
+
+
 def h_notices_unread(q, me):
     """给顶部铃铛轮询的轻量接口：一次拿到提醒未读 + 各版块新帖数。
 
@@ -2875,6 +2928,7 @@ def h_notices_unread(q, me):
                         (me["id"], "mention")).fetchone()["n"]
         seen = {r["board"]: r["at"] for r in c.execute(
             "SELECT board, at FROM board_seen WHERE uid=?", (me["id"],)).fetchall()}
+        _stotal, _snew = _social_board_counts(c, me["name"], seen)
         boards = {}
         for b in board_names:
             at = seen.get(b)
@@ -2885,6 +2939,7 @@ def h_notices_unread(q, me):
             n = c.execute(
                 "SELECT COUNT(*) n FROM posts WHERE deleted=0 AND board=? "
                 "AND uid<>? AND created_at>=?", (b, me["id"], at)).fetchone()["n"]
+            n += _snew.get(b, 0)
             if n:
                 boards[b] = n
     return {"ok": True, "user": me["name"], "notices": un, "mention": men,
@@ -2903,6 +2958,7 @@ def h_subs(q, me):
             "SELECT board, at FROM board_seen WHERE uid=?", (me["id"],)).fetchall()}
         total = {r["board"]: r["n"] for r in c.execute(
             "SELECT board, COUNT(*) n FROM posts WHERE deleted=0 GROUP BY board").fetchall()}
+        _stotal, _snew = _social_board_counts(c, me["name"], seen)
         boards = []
         for b in board_names:
             at = seen.get(b)
@@ -2911,8 +2967,9 @@ def h_subs(q, me):
                 new = c.execute(
                     "SELECT COUNT(*) n FROM posts WHERE deleted=0 AND board=? "
                     "AND uid<>? AND created_at>=?", (b, me["id"], at)).fetchone()["n"]
-            boards.append({"name": b, "n": total.get(b, 0), "new": new,
-                           "sub": b in subs})
+            new += _snew.get(b, 0)
+            boards.append({"name": b, "n": total.get(b, 0) + _stotal.get(b, 0),
+                           "new": new, "sub": b in subs})
     return {"ok": True, "subs": subs, "boards": boards,
             "new": sum(x["new"] for x in boards)}, 200
 
@@ -5152,7 +5209,7 @@ def export_meta(me):
             args = (me["name"],)
         sql += " ORDER BY at DESC LIMIT 8"
         recent = [dict(r) for r in c.execute(sql, args).fetchall()]
-    return {"ok": True, "sets": sets, "recent": recent, "scope": scope,
+    return {"ok": True, "version": VERSION, "sets": sets, "recent": recent, "scope": scope,
             "school": SCHOOL_NAME, "canDump": scope == "admin",
             "me": {"name": me["name"], "group": gname}}, 200
 
@@ -6200,6 +6257,8 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_social_op(B, me)
         if p == "/admin/cleanup":
             return h_admin_cleanup(B, me)
+        if p == "/mod/backfill-zones":
+            return h_mod_backfill_zones(B, me)
         if p == "/mod/policy":
             err = need(me)
             if err:
@@ -11955,6 +12014,43 @@ def _social_perm_gate(k, v, me):
     return None
 
 
+def _social_notify(c, k, v, prev, me):
+    """v31.0 封闭论坛提醒闭环：新话题 / 新评论 → @提及 + 话题作者被回复提醒。
+    在 h_kv_set 的事务锁内调用，失败绝不影响主业务写入。
+    """
+    try:
+        if k.startswith("post_") and isinstance(v, dict) and prev is None:
+            notify_mentions(c, "%s %s" % (v.get("title") or "", v.get("body") or ""),
+                            me, "posts#" + k[5:])
+        elif k.startswith("cmt_") and isinstance(v, list):
+            prev_ids = {str(x.get("id")) for x in (prev or [])
+                        if isinstance(x, dict) and x.get("id")} if isinstance(prev, list) else set()
+            pid = k[4:]
+            prow = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?",
+                             ("post_" + pid,)).fetchone()
+            pval = None
+            if prow:
+                try:
+                    pval = json.loads(prow["v"] or "null")
+                except Exception:
+                    pval = None
+            ptitle = str(pval.get("title") or "")[:30] if isinstance(pval, dict) else ""
+            pauthor = str(pval.get("author") or "") if isinstance(pval, dict) else ""
+            for x in v:
+                if not isinstance(x, dict) or str(x.get("id") or "") in prev_ids:
+                    continue
+                who = str(x.get("author") or (me["name"] if me else "访客"))
+                notify_mentions(c, str(x.get("text") or ""), me, "posts#" + pid)
+                if pauthor and pauthor != who:
+                    u = c.execute("SELECT id FROM users WHERE name=? AND active=1",
+                                  (pauthor,)).fetchone()
+                    if u:
+                        notify(c, u["id"], "reply",
+                               "%s 回复了你的话题「%s」" % (who, ptitle), "posts#" + pid)
+    except Exception:
+        pass
+
+
 def h_mod_queue(q, me):
     """待审队列：帖子 / 评论 / 影音 / 旧版帖子与回复 / 共享工具。仅超级管理员与学校管理员可读。"""
     err = need(me, SCHOOL_ADMIN_ROLES)
@@ -12280,6 +12376,15 @@ def h_kv_set(body, me):
             v_raw = _mod_stamp_comments(v_raw, me, k[4:])
     elif ns == "multimedia" and k.startswith("item_") and isinstance(v_raw, dict):
         v_raw = _mod_stamp_media(v_raw, me)
+    # v31.0：新建 social post 无 zone 时按 board 映射默认讨论区，杜绝空归属；
+    # 已存在的话题保持原值（历史数据由管理员 /api/mod/backfill-zones 决定）
+    if ns == "social" and k.startswith("post_") and isinstance(v_raw, dict) \
+            and not str(v_raw.get("zone") or "").strip():
+        with _DB_LOCK, conn() as _zc:
+            _exists = bool(_zc.execute("SELECT 1 FROM kv WHERE ns='social' AND k=?", (k,)).fetchone())
+        if not _exists:
+            v_raw = dict(v_raw)
+            v_raw["zone"] = _social_zone_default(v_raw.get("board"))
     v = json.dumps(v_raw, ensure_ascii=False)
     if len(v) > 200000:
         return {"ok": False, "error": "单条数据过大"}, 400
@@ -12320,6 +12425,7 @@ def h_kv_set(body, me):
             err, code = _social_check(k, v_raw, me, prev, c)
             if err:
                 return {"ok": False, "error": err}, code
+            _social_notify(c, k, v_raw, prev, me)
         c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
                   "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
                   "updated_at=excluded.updated_at, by_name=excluded.by_name",
@@ -12496,6 +12602,154 @@ SOCIAL_ZONE_CN = {
     "edu": "教育教学", "media": "影音分享", "tech": "电脑技术",
     "study": "学习互助", "wb": "WorkBuddy",
 }
+
+# v31.0 讨论区归属补齐：zone 取值与前端 js/discuss.js 的 ZONES 45 个叶子分区一致，
+# 绝不凭空发明分区名。以下常量同时服务「入口默认归属」与「管理员历史数据补齐」。
+SOCIAL_ZONES = {
+    "overview": "今日校园", "teaching": "教学工作", "toolbox": "教学百宝箱",
+    "resourcehub": "资源库", "colorlab": "配色坊", "familyhub": "家校共育",
+    "growth": "成长学院", "officehub": "协同办公", "adminhub": "校务管理",
+    "inbox": "消息中心", "impact": "效果看板", "evidence": "使用证据",
+    "roles": "身份门户", "teacherspace": "教师发展中心", "leaderdesk": "管理驾驶舱",
+    "familyzone": "家长通道", "visitorguide": "访客导览", "studentzone": "学生频道",
+    "tasks": "教学任务", "moral": "德育与校园活动", "attachments": "附件管理",
+    "ai": "AI 助教小丹", "aidash": "AI 能力大屏", "agreement": "服务与安全协议",
+    "notices": "通知中心", "lessonai": "AI 备课讲评", "poetry": "古诗词 · 成语",
+    "aiwork": "AI 工作台", "collabdocs": "协作文档", "datacenter": "数据中台",
+    "subjecttools": "学科工具", "classrank": "班级评比", "stuexpo": "学生展评",
+    "canteen": "食堂菜谱", "survey": "问卷调研", "copyright": "版权登记",
+    "modqueue": "审核与申诉", "trust": "信任等级", "apidocs": "开放接口",
+    "govconfig": "治理设置", "search": "站内搜索", "me": "我的主页",
+    "todos": "全部待办", "multimedia": "多媒体技术专区", "edustudio": "教学工坊",
+}
+
+# 新建 social post 无 zone 时的板块默认归属（粗粒度但确定，不留空）
+SOCIAL_ZONE_BOARD_DEFAULT = {
+    "edu": "teaching", "media": "multimedia", "tech": "toolbox",
+    "study": "teaching", "wb": "aiwork",
+}
+
+# 强特征规则：标题前缀 > 板块内关键词 > 通用关键词 > board 默认；
+# 命中即写入并附 reason，未命中任何强特征时才退到 board 默认值。
+SOCIAL_ZONE_PREFIX = (
+    ("【教学工坊】", "edustudio", "标题前缀【教学工坊】"),
+    ("【AI 工作台】", "aiwork", "标题前缀【AI 工作台】"),
+    ("【古诗词 · 成语】", "poetry", "标题前缀【古诗词 · 成语】"),
+)
+SOCIAL_ZONE_BOARD_RULES = {
+    "media": (
+        (("可商用", "音效", "配乐", "素材", "模板站"), "resourcehub", "影音板块·素材/可商用资源关键词"),
+        (("微课", "剪映", "短视频", "拍摄", "纪录片", "镜头"), "multimedia", "影音板块·影音制作关键词"),
+    ),
+    "tech": (
+        (("AI", "WorkBuddy", "提示词", "出题", "评语", "插图", "纪要"), "aiwork", "技术板块·AI/WorkBuddy 关键词"),
+        (("协同办公", "在线文档", "协同编辑"), "officehub", "技术板块·协同办公关键词"),
+        (("一体机", "故障", "自查", "排查", "字体", "投屏", "打印机",
+          "办公小工具", "数据备份", "Excel", "成绩统计"), "toolbox", "技术板块·设备运维/办公工具关键词"),
+    ),
+}
+SOCIAL_ZONE_COMMON_RULES = (
+    (("使用规范", "发帖指引"), "agreement", "标题含使用规范/发帖指引"),
+    (("家长会", "家校共育", "家校联系", "家长群", "家长沟通"), "familyhub", "标题含家长会/家校关键词"),
+    (("班级日常", "迟到早退", "班规", "德育", "班会"), "moral", "标题含班级管理/德育关键词"),
+    (("跨学科项目", "PBL", "校园测量"), "edustudio", "标题含跨学科项目/PBL 关键词"),
+    (("听评课", "磨课", "教师复盘", "专业成长"), "growth", "标题含听评课/磨课/教师成长关键词"),
+    (("单元测评", "得分率", "错题", "诊断", "分数应用题", "可视化"), "edustudio", "标题含教学诊断/测评关键词"),
+    (("工作台怎么用", "使用指南"), "overview", "标题含工作台使用指引"),
+)
+
+
+def _social_zone_default(board):
+    """board -> 规范 zone；未知板块回落到教学工作，保证新建话题不出现空 zone。"""
+    return SOCIAL_ZONE_BOARD_DEFAULT.get(str(board or ""), "teaching")
+
+
+def _infer_social_zone(val):
+    """按标题/关键词/board 推断 zone。返回 (zone, reason, confidence)。
+    只输出 SOCIAL_ZONES 内的合法分区；无法判定时返回 (None, "", "")，
+    由调用方保留原值，绝不瞎猜。
+    """
+    if not isinstance(val, dict):
+        return None, "", ""
+    title = str(val.get("title") or "")
+    board = str(val.get("board") or "")
+    for pfx, zone, reason in SOCIAL_ZONE_PREFIX:
+        if title.startswith(pfx) and zone in SOCIAL_ZONES:
+            return zone, reason, "high"
+    for kws, zone, reason in SOCIAL_ZONE_BOARD_RULES.get(board, ()):
+        if any(k in title for k in kws) and zone in SOCIAL_ZONES:
+            return zone, reason, "high"
+    for kws, zone, reason in SOCIAL_ZONE_COMMON_RULES:
+        if any(k in title for k in kws) and zone in SOCIAL_ZONES:
+            return zone, reason, "high"
+    d = _social_zone_default(board)
+    if d in SOCIAL_ZONES:
+        return d, "board=%s 默认归属（%s）" % (board or "空", SOCIAL_ZONES[d]), "board"
+    return None, "", ""
+
+
+def h_mod_backfill_zones(body, me):
+    """POST /api/mod/backfill-zones：管理员补齐 social 话题缺失的 zone 字段。
+
+    body {dry_run: true|false}，默认 dry_run=true；仅 role=admin，写操作写 audit。
+    只补 zone，不改标题/正文/作者/附件，不删数据；dry_run 不写任何库表。
+    返回 {ok, dry_run, plan:[{id,title,from,to,reason,confidence}], updated:[...], counts:{...}}。
+    """
+    err = need(me, ("admin",))
+    if err:
+        return {"ok": False, "error": err}, 403
+    dry_run = body.get("dry_run", True) is not False
+    plan, updated, skipped = [], [], 0
+    with _DB_LOCK, conn() as c:
+        rows = c.execute("SELECT k,v FROM kv WHERE ns='social' AND k LIKE 'post_%' "
+                         "ORDER BY k").fetchall()
+        scanned = len(rows)
+        for r in rows:
+            k = str(r["k"] or "")
+            try:
+                val = json.loads(r["v"] or "null")
+            except Exception:
+                skipped += 1
+                continue
+            if not isinstance(val, dict) or str(val.get("zone") or "").strip():
+                skipped += 1
+                continue
+            zone, reason, conf = _infer_social_zone(val)
+            if not zone:
+                skipped += 1
+                continue
+            item = {"id": k[5:], "key": k, "title": str(val.get("title") or ""),
+                    "board": str(val.get("board") or ""), "from": "",
+                    "to": zone, "reason": reason, "confidence": conf}
+            plan.append(item)
+            if not dry_run:
+                # 幂等：执行时重新读当前值，若已被补齐则跳过，避免覆盖并发修改
+                cur = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (k,)).fetchone()
+                if not cur:
+                    continue
+                try:
+                    cv = json.loads(cur["v"] or "null")
+                except Exception:
+                    continue
+                if not isinstance(cv, dict) or str(cv.get("zone") or "").strip():
+                    continue
+                cv["zone"] = zone
+                _mod_save_kv(c, k, cv, me["name"])
+                updated.append(item)
+        if not dry_run and updated:
+            audit(c, me["name"], me["role"], "话题归属补齐", "social#post_*",
+                  "补齐 zone 共 %d 条（仅补 zone，不改正文）" % len(updated))
+            c.commit()
+    counts = {
+        "scanned": scanned, "missing_zone": len(plan), "planned": len(plan),
+        "updated": len(updated), "skipped": skipped,
+        "high_confidence": sum(1 for x in plan if x["confidence"] == "high"),
+        "board_default": sum(1 for x in plan if x["confidence"] == "board"),
+        "byzone": {z: sum(1 for x in (updated if not dry_run else plan) if x["to"] == z)
+                   for z in sorted({x["to"] for x in (updated if not dry_run else plan)})},
+    }
+    return {"ok": True, "dry_run": dry_run, "plan": plan, "updated": updated,
+            "counts": counts}, 200
 
 
 def _mod_scan(c):

@@ -1,4 +1,4 @@
-name: v27 full regression
+name: v31 full regression
 
 on:
   push:
@@ -22,5 +22,11 @@ jobs:
         run: python tests/test_v26_1_features.py
       - name: 运行 v27 契约回归测试
         run: python tests/test_v27_contract.py
+      - name: 运行 v29 媒体审核联动回归测试
+        run: python tests/test_v29_media_audit_sync.py
+      - name: 运行 v30 帖子治理回归测试
+        run: python tests/test_v30_moderation.py
+      - name: 运行 v31 封闭论坛全链路闭环测试（82 项）
+        run: python tests/test_v31_closed_loop.py
       - name: 前端 JS 语法检查
         run: for f in js/*.js; do node --check "$f" || exit 1; done

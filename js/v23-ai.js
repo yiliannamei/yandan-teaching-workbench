@@ -908,7 +908,7 @@
       + '<span class="aw-hint">' + (AW.out.revSaved ? '已保存教师修订 · 发帖将包含修订内容' : '未修订 · 可直接发布或先保存修订') + '</span>'
       + '</div></div></div>' : '';
     return '<div class="aw-page">'
-      + '<section class="aw-hero"><h1>AI 工作台 <span class="aw-badge-ai">v29.0 评审就绪版</span></h1>'
+      + '<section class="aw-hero"><h1>AI 工作台 <span class="aw-badge-ai">v31.0 封闭论坛完善版</span></h1>'
       + '<p>22 个教师 / 家长真正用得上的 AI 工具：备课、出题、评语、家长沟通、班会、听课、教研、成长报告、配色、Photoshop、音视频合规……'
       + '全部本地规则运算，<b>断网可用、数据不出校</b>；结果只作草稿，请教师把关后使用。</p>'
       + '<div class="aw-hero-stats">'
@@ -1057,7 +1057,7 @@
     w.document.write('<!doctype html><html><head><meta charset="utf-8"><title>' + esc2(AW.out.name) + ' · 燕丹学校 AI 工作台</title>'
       + '<style>body{font:15px/1.9 "Microsoft YaHei",sans-serif;color:#221A20;max-width:760px;margin:32px auto;padding:0 20px}h4{margin:16px 0 4px;color:#8C2E50}ul{padding-left:20px}.aw-quote{border-left:3px solid #93CBD5;background:#E0F3F6;padding:8px 12px;border-radius:0 8px 8px 0}footer{margin-top:28px;color:#7C6A76;font-size:12px;border-top:1px solid #eee;padding-top:10px}</style></head><body>'
       + '<h3>' + esc2(AW.out.name) + '</h3>' + AW.out.html
-      + '<footer>燕丹学校 · 教学工作台 v29.0 评审就绪版 · AI 工作台 · 生成时间 ' + esc2(AW.out.at) + ' · 本地规则引擎，请教师复核后使用</footer></body></html>');
+      + '<footer>燕丹学校 · 教学工作台 v31.0 封闭论坛完善版 · AI 工作台 · 生成时间 ' + esc2(AW.out.at) + ' · 本地规则引擎，请教师复核后使用</footer></body></html>');
     w.document.close();
     setTimeout(function () { w.print(); }, 350);
   };

@@ -216,7 +216,7 @@ Views.overview = () => {
     <div class="demo-route-acts">
       <button type="button" class="btn sm primary" data-act="demo-route-start">查看 6 站路线</button>
       <button type="button" class="btn sm" data-act="demo-route-next">下一站 →</button>
-      <span class="demo-route-tip">公网首访提示：首次打开点 Visit to continue，之后 7 天免打扰</span>
+      <span class="demo-route-tip">公网首访提示：首次打开点 Visit Site，之后 7 天免打扰</span>
     </div>
   </section>`;
 
@@ -782,7 +782,7 @@ Actions['demo-route-start'] = () => {
       <button type="button" class="btn xs primary" data-act="dr-go" data-r="${esc(s.r)}">前往</button>
     </div>`).join('')}
     <p style="margin:12px 0 0;padding:8px 10px;border-radius:8px;background:var(--bg-soft);font-size:12px">
-      <b>公网首访提示：</b>首次打开点 Visit to continue，之后 7 天免打扰（ngrok 免费域名浏览器提示页）。
+      <b>公网首访提示：</b>首次打开点 Visit Site，之后 7 天免打扰（ngrok 免费域名浏览器提示页）。
     </p>
   </div>`;
   textModal({ title: '领导演示路线 · 6 站导览', html, wide: true });

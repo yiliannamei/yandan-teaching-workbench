@@ -1,8 +1,16 @@
-# 燕丹学校 · nhj 与全学科教学工作台 v30 帖子管理与配色坊（附件中心 · 德育活动 · AI 工作台 · 教学工坊 · 离线可用）
+# 燕丹学校 · nhj 与全学科教学工作台 v31.0 封闭论坛完善版（附件中心 · 德育活动 · AI 工作台 · 教学工坊 · 离线可用）
 
-> **当前交付版本 v30 帖子管理与配色坊（2026-12-24）**：现网公网固定地址 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；**不主推 Cloudflare 隧道**，`cloudflared.exe` 仅作备用工具）。首访浏览器若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」写入 7 天 Cookie 免打扰；校内日常与领导演示建议用零警告固定地址 `http://10.130.50.92:5173`；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清代理后恢复。前端静态资源统一 `?v=292`，`sw.js` 缓存键 `yandan-v29.0-292`，`/api/health` 仍返回 `ver=29.0`（健康口径不变）。关机重启后需双击 `公网访问.bat` 一次（可选一键服务化方案见 `docs/v29-开机自启与看门狗方案.md`）。
+> **当前交付版本 v31.0 封闭论坛完善版（2026-12-24）**：三端地址——**校内日常 / 领导演示主推零警告固定地址 `http://10.130.50.92:5173`**（限校内同一网络 / WiFi）；本机调试 `http://127.0.0.1:5173`；校外评审 / 手机临时查看 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；**不主推 Cloudflare 隧道**，`cloudflared.exe` 仅作备用工具）。公网首访若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」写入 7 天 Cookie 免打扰，站内 API 自带 `ngrok-skip-browser-warning` 跳过头；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清代理后恢复。前端静态资源统一 `?v=293`，`sw.js` 缓存键 `yandan-v31.0-293`，`/api/health` 返回 `ver=31.0`（所有对外 version 常量统一驱动，含 `/api/export/meta`）。
 >
-> **v30 本轮重点**：管理员入口 `#/leaderdesk` 顶部「帖子与数据管理」卡 → `#/mod` 管理台（按区筛选、锁定/解锁/置顶/删除/恢复、回收站、dry_run 维护清理；45 区卡片行尾紧凑「锁定/删除」；锁定后评论框 disabled 且服务端 403）；配色坊 `#/colorlab` 离线全功能增强（Coolors 空格随机+锁色、Adobe Color 36 扇区色轮+7 和声、Realtime Colors 5 角色整页预览、Color Hunt 10 套策展灵感墙、WebAIM WCAG 20 组矩阵+色盲模拟、UI Colors 50–950 色阶与多格式导出、作品保存与一键发帖）。详见 `docs/v30-帖子管理与配色坊说明.md`；速查见 `地址与账号速查.txt`、`发布说明.txt`。下方 v29.0 / v26.1 及更早章节为历史版本更新记录。
+> **v31 本轮重点**：首页实时在线人数 + 论坛最新动态流（`js/v31-live.js` / `css/v31-live.css`，广播增量局部重绘）；后端 `VERSION 31.0` 口径统一、新增 `POST /api/mod/backfill-zones`（默认 dry_run、仅管理员、写 audit）、`h_kv_set` 新建 social post 默认 zone 映射、修复 `/api/notices/unread` 与 `/api/subs` 仅统计 legacy posts 缺陷、`_social_notify` 补齐 social 话题/评论 @提及与回复提醒；全站零渐变、WCAG AA。生产数据基线：posts 13 / replies 12 / social_topics 75 / social_comments 152 / locked 0 / deleted 0 / pending_audit 0 / orphan_attachments 0 / demo.enabled=false / media assets approved 5 / `PRAGMA integrity_check=ok`；`test_public` 20/20、`test_v31_closed_loop` 82/82、全量回归 527+ 全绿。演示前 1 分钟三步：**「演示前预检 → 一键就绪 → 结束清理」**（依次双击 `tools/演示前预检.bat`、`tools/领导演示一键就绪.bat`、`tools/领导演示结束清理.bat`；预检只读、不打印任何口令 / token）。**开机自启需用户在本机双击 `tools/安装开机自启与看门狗.bat` 自行安装**（受管终端沙箱拦截 `schtasks.exe`，无法代为注册；支持 `/uninstall` 与 `/check`，未安装前重启后手动双击 `公网访问.bat`）。详见 `docs/v31-封闭论坛运行与推广说明.md`；本地留存速查见 `地址与账号速查.txt`（不入公开仓库）、`发布说明.txt`。下方 v30 / v29.0 / v26.1 及更早章节为历史版本更新记录。
+
+### v31 更新 · 封闭论坛闭环、实时在线与最新动态流
+
+> 诉求：把「发帖—审核—提醒—统计—治理」链路补齐为封闭闭环，并让首页即时呈现在线人数与论坛最新动态。
+
+- **后端**（`server.py`）：`VERSION 31.0` 统一所有对外 version 常量（补 `/api/export/meta` 的 `version`）；新增 `POST /api/mod/backfill-zones`（默认 `dry_run`，仅管理员，写 `audit` 留痕），修复历史 social 话题 zone 缺失；`h_kv_set` 新建 social post 时写入默认 zone 映射；修复 `/api/notices/unread` 与 `/api/subs` 仅统计 legacy posts 的缺陷；`_social_notify` 补齐 social 话题/评论 @提及与回复提醒，提醒文案回填 social 标题。
+- **前端**（16 文件）：新增 `js/v31-live.js`、`css/v31-live.css`（首页实时在线 + 论坛最新动态流，广播增量局部重绘，不整页刷新）；改 `index.html`、`sw.js`、`js/views-notify.js`、`js/discuss.js`、`js/app.js`、`js/ai-dashboard.js`、`js/edu-studio.js`、`js/v23-ai.js`、`js/v23-collab.js`、`js/v23-datacenter.js`、`js/views-agreement.js`、`js/views-forum-pro.js`、`js/views-home.js`、`js/views-help.js`；全站 `?v=293`、缓存键 `yandan-v31.0-293`、零渐变、WCAG AA。
+- **运维与测试**：新增 `tools/watchdog.py`、`tools/demo_ready.py`、`tools/安装开机自启与看门狗.bat`、`tools/演示前预检.py`、`tools/演示前预检.bat`；CI 升级为 `v31 full regression`，追加 v29 媒体审核联动 / v30 帖子治理 / v31 封闭论坛闭环 3 个隔离测试步骤；`tests/test_v22.py`、`tests/test_public.py` 断言同步 31.0 / `yandan-v31.0-293`，新增 `tests/test_v31_closed_loop.py`（82 项全链路闭环，隔离 DB / 临时端口）。运行与推广口径详见 `docs/v31-封闭论坛运行与推广说明.md`。
 
 ### v30 更新 · 帖子与数据管理台 + 配色坊深度增强
 
@@ -128,7 +136,7 @@ git push -u origin master
 | 需求 | 入口 |
 |---|---|
 | 审核待审帖 / 评论 / 影音，退回填原因，下架 / 置顶 / 加精 / 删除 | 校园管理 → 审核中心 `#/modqueue`「待审内容」 |
-| **v30 帖子统一治理：按区筛选、锁定/解锁/置顶/删除/恢复、回收站、dry_run 维护清理** | 管理驾驶舱 `#/leaderdesk` 顶部「帖子与数据管理」卡 → `#/mod`；45 区卡片行尾紧凑「锁定/删除」 |
+| **v30/v31 帖子统一治理：按区筛选、锁定/解锁/置顶/删除/恢复、回收站、dry_run 维护清理、zone 归属补齐** | 管理驾驶舱 `#/leaderdesk` 顶部「帖子与数据管理」卡 → `#/mod`；45 区卡片行尾紧凑「锁定/删除」；`POST /api/mod/backfill-zones` 默认 dry_run、仅管理员、写 audit |
 | 筛选 / 脱敏 / 导出数据（CSV·Excel·JSON·打印） | 校园管理 → 数据中台 `#/datacenter` |
 | 账号角色、岗位权限组、能力矩阵 | 校园管理 → 用户与权限 / 角色与权限 `#/roles` |
 | 整库备份 / 下载 / 恢复、自动备份（每 6 小时） | 校务管理 → 维护备份 |
@@ -1045,9 +1053,9 @@ git push -u origin master
 
 ## 四、快速开始
 
-### 公网访问（v30 现网 · ngrok 免费固定域名）
+### 公网访问（v31.0 现网 · ngrok 免费固定域名）
 
-> **现状纠偏**：现网实际使用 ngrok 免费固定域名 `https://stainless-underfoot-sift.ngrok-free.dev`，由 `tools/ngrok.exe` 与 `data/ngrok_token.txt` 驱动，全程 ¥0、地址永久不变；**不主推 Cloudflare 隧道**，`tools/cloudflared.exe` 仅作备用工具，`--check` 中出现的 cloudflared 行只是工具存在性检查。校内日常与领导演示建议用零警告固定地址 `http://10.130.50.92:5173`。以下 Cloudflare 步骤属于可选的未启用方案，勿按现网说明操作。
+> **现状纠偏**：现网实际使用 ngrok 免费固定域名 `https://stainless-underfoot-sift.ngrok-free.dev`，由 `tools/ngrok.exe` 与 `data/ngrok_token.txt` 驱动，全程 ¥0、地址永久不变；**不主推 Cloudflare 隧道**，`tools/cloudflared.exe` 仅作备用工具，`--check` 中出现的 cloudflared 行只是工具存在性检查。校内日常与领导演示主推零警告固定地址 `http://10.130.50.92:5173`。关机重启后如需开机自启，请在本机双击 `tools/安装开机自启与看门狗.bat` 安装（受管终端沙箱拦截 `schtasks.exe`，无法代为注册）；未安装前手动双击 `公网访问.bat` 一次。演示前 1 分钟三步：`tools/演示前预检.bat` → `tools/领导演示一键就绪.bat` → `tools/领导演示结束清理.bat`。以下 Cloudflare 步骤属于可选的未启用方案，勿按现网说明操作。
 
 数据仍然存在你自己的电脑里（`data/workbench.db`），通过 ngrok 把本机 5173 端口映射到永久不变的 https 固定域名：
 

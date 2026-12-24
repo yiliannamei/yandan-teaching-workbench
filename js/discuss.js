@@ -152,11 +152,18 @@
       return r;
     };
   }
+  function settleLoaded(){
+    /* v31：重试耗尽后不再停在「正在加载讨论内容…」，转为空态并给出发起首帖引导 */
+    D._serverLoaded = true;
+    D._loading = false;
+    if(window.App) try{ App.render(); }catch(e){}
+  }
   function scheduleRetry(){
     if(D._retryTimer) return;
     D._retryTimer = setTimeout(function(){
       D._retryTimer = null;
       D._loading = false;
+      if(D._loadTries >= 3){ settleLoaded(); return; }
       kickLoad();
     }, 650);
   }
@@ -175,7 +182,8 @@
     }
     /* 外部（如 net.js 登录）将 Social.loaded 置回 false：作废上一轮确认，允许重新拉取 */
     if(!S.loaded){ D._serverLoaded = false; D._loadTries = 0; }
-    if(D._serverLoaded || D._loadTries >= 3) return;
+    if(D._serverLoaded) return;
+    if(D._loadTries >= 3){ settleLoaded(); return; }
     D._loadTries++;
     /* 本地种子态（S._seeded && !D._serverLoaded）或首次加载失败：重置后强制重拉 */
     S.loaded = false;
@@ -292,7 +300,7 @@
       var arr = postsOf(zone);
       list = arr.length
         ? arr.slice(0, 30).map(function(p){ return itemHtml(p, zone); }).join('')
-        : '<div class="dz-empty"><span>这里还没有话题，第一帖由你来开。</span>' + newTopicBtn(zone) + '</div>';
+        : '<div class="dz-empty"><span>本区暂无话题 · 发起本区首个话题，把讨论开起来。</span>' + newTopicBtn(zone) + '</div>';
       foot = '<div class="dz-foot">共 ' + arr.length + ' 个话题 · 点击话题可查看详情、回帖、点赞；话题同时出现在 nhj</div>';
     }
     return '<section class="dz-box" id="dz-box" data-dz-zone="' + esc(zone) + '">'

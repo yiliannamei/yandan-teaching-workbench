@@ -220,7 +220,7 @@ Views.help = () => {
       <div class="demo-route-acts">
         <button type="button" class="btn sm primary" data-act="demo-route-start">查看 6 站路线</button>
         <button type="button" class="btn sm" data-act="demo-route-next">下一站 →</button>
-        <span class="demo-route-tip">公网首访提示：首次打开点 Visit to continue，之后 7 天免打扰</span>
+        <span class="demo-route-tip">公网首访提示：首次打开点 Visit Site，之后 7 天免打扰</span>
       </div>
     </section>` : ''}
 

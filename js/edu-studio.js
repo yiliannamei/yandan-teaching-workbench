@@ -1095,7 +1095,7 @@
     var main=(RENDER[S.mod]||viewViz)();
     return '<div class="es-wrap" id="es-root">'+
       '<a class="es-skip" href="#es-main">跳到主内容</a>'+
-      '<div class="es-head"><div><p class="es-kicker">YANDAN · EDU STUDIO / v29.0 评审就绪版</p>'+
+      '<div class="es-head"><div><p class="es-kicker">YANDAN · EDU STUDIO / v31.0 封闭论坛完善版</p>'+
       '<h1 class="es-title">教学工坊</h1><p class="es-decl">把教学工具做成案头活页手册：11 类可亲手操作的资源，一键出实物、可下载、可发到本页讨论区一起研讨。</p></div>'+
       '<div class="es-head-meta"><div class="es-stat"><b>11</b><span>互动模块</span></div><div class="es-stat"><b>'+S.arts.length+'</b><span>我的作品</span></div></div></div>'+
       '<div class="es-body"><nav class="es-nav" aria-label="教学工坊模块">'+
