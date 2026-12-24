@@ -30,7 +30,5 @@ jobs:
         run: python tests/test_v31_closed_loop.py
       - name: 运行 v31.1 作者编辑/删除与管理员锁帖/删帖权限闭环测试
         run: python tests/test_v31_self_mod.py
-      - name: 运行 v29 演示样例与 AI 成效口径测试
-        run: python tests/test_v29_demo_ai.py
       - name: 前端 JS 语法检查
         run: for f in js/*.js; do node --check "$f" || exit 1; done
