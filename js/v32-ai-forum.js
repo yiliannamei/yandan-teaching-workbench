@@ -106,7 +106,7 @@
     '  padding:12px;border-radius:10px;background:var(--side-bg,#FFF9FC);border:1px solid var(--line,#F4DFE8);',
     '  max-height:46vh;overflow:auto;text-align:left}',
     '.v32-fav{border:1px solid var(--line,#F4DFE8);background:var(--card,#fff);color:var(--muted,#7C6674);',
-    '  border-radius:8px;padding:2px 7px;font-size:11px;font-weight:700;cursor:pointer;flex:0 0 auto;line-height:1.5}',
+    '  border-radius:8px;padding:2px 7px;font-size:11px;font-weight:700;cursor:pointer;flex:0 0 auto;line-height:1.5;white-space:nowrap}',
     '.v32-fav.on{background:var(--primary-soft,#FFE4EE);border-color:var(--primary-l,#F5A6C3);color:var(--primary,#B84570)}',
     '.v32-fav:hover{border-color:var(--primary-l,#F5A6C3);color:var(--primary,#B84570)}',
     '.v32-fav-entry.on{background:var(--primary-soft,#FFE4EE);color:var(--primary,#B84570)}',

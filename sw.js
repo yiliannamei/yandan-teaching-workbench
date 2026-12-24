@@ -6,13 +6,13 @@
      · 页面导航：网络优先，断网回落到缓存的 index.html
      · 静态资源（js/css/svg/png）：先给缓存，同时后台更新（stale-while-revalidate）
    ========================================================== */
-var CACHE = 'yandan-v32.0-296';
+var CACHE = 'yandan-v32.0-297';
 var CORE = [
-  './', './index.html', './manifest.webmanifest?v=296', './icon.svg?v=296',
-  './app.css?v=296', './css/v15.css?v=296', './css/v23.css?v=296',
-  './css/ai-tech.css?v=296', './css/ai-dashboard.css?v=296', './css/ai-compose.css?v=296', './css/edu-studio.css?v=296',
-  './css/v31-live.css?v=296', './css/v32-polish.css?v=296', './js/v31-live.js?v=296', './js/v32-ai-forum.js?v=296', './js/v32-polish.js?v=296',
-  './js/ai-dashboard.js?v=296', './js/ai-tech.js?v=296', './js/ai-compose.js?v=296', './js/edu-studio.js?v=296'
+  './', './index.html', './manifest.webmanifest?v=297', './icon.svg?v=297',
+  './app.css?v=297', './css/v15.css?v=297', './css/v23.css?v=297',
+  './css/ai-tech.css?v=297', './css/ai-dashboard.css?v=297', './css/ai-compose.css?v=297', './css/edu-studio.css?v=297',
+  './css/v31-live.css?v=297', './css/v32-polish.css?v=297', './js/v31-live.js?v=297', './js/v32-ai-forum.js?v=297', './js/v32-polish.js?v=297',
+  './js/ai-dashboard.js?v=297', './js/ai-tech.js?v=297', './js/ai-compose.js?v=297', './js/edu-studio.js?v=297'
 ];
 
 self.addEventListener('install', function (e) {
