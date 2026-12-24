@@ -2,50 +2,53 @@
    css/v32-polish.css · v32 精品版视觉美工与主题系统
    ----------------------------------------------------------
    美学宣言：纸墨教室 —— 纸白底 60 / 白面 30 / 主色点缀 ≤10；
-   R1 纯平淡粉：干净色阶分层 + 清晰低饱和细边 + 零人工高光；
+   淡粉校园定板：1:1 复刻用户最爱「校园业务」胶囊（#FFE7E6 / #F2A3C0 / #831D48）
+   + 近白微粉底 #FFFCFD + 纯白卡片 + 薄荷 #DDF6EC/#196A57 图标点睛 + 11 色多彩图标；
+   干净色阶分层 + 清晰低饱和细边 + 零人工高光；
    纯色分层，零亮边、零光带、零内影、零渐变，零紫蓝 AI 味；所有正文与 UI 对 WCAG 2.2 AA。
    仅覆盖既有真实变量（v23.css / v15.css / blush.css），不新增 DOM 依赖。
    ========================================================== */
 
 /* ----------------------------------------------------------
    1. 六套主题令牌
-   默认「R1 纯平淡粉」（纸白底 + 纯白卡 + 珊瑚细边 + 低饱和点缀），
+   默认「淡粉校园」（用户最爱「校园业务」胶囊精确取色：淡粉底 + 樱粉描边 +
+   莓红文字 + 薄荷小图标 + 近白微粉底 + 纯白卡 + 11 色多彩图标），
    保留「玫瑰珠光 / 樱粉素雅 / 青瓷 / 墨蓝 / 暖杏」可一键切回；
    不干扰 data-theme="dark" 暗色模式。
-   配色比例 60/30/10：纸白底 60% / 纯白卡片 30% / 低饱和多彩点缀 ≤10%。
+   配色比例 60/30/10：近白微粉底 60% / 纯白卡片 30% / 低饱和多彩点缀 ≤10%。
    ---------------------------------------------------------- */
 :root,
 html[data-v32-theme="pastel"]:not([data-theme="dark"]){
-  /* R1 · 纯平淡粉（默认）：纸白底 + 纯白卡 + #F0C6BE 珊瑚细边 + 中性深字 */
-  --canvas:#FFF9F7;
+  /* 淡粉校园 · 默认：1:1 复刻「校园业务」胶囊，R1 零高光结构不变 */
+  --canvas:#FFFCFD;
   --paper:#FFFFFF;
   --card:#FFFFFF;
-  --side-bg:#FFF9F7;
-  --surface:#FFF4EF;
-  --surface-2:#FFE4E4;
-  --line:#F0C6BE;
-  --line-2:#F2D2D2;
-  --line-soft:#F5E3DE;
-  --ink:#3A2B33;
-  --ink2:#6E6068;
-  --ink-2:#6E6068;
-  --mute:#6E6068;
-  --muted:#6E6068;
-  --side-ink:#6E6068;
-  --primary:#B84368;
-  --primary-d:#93304F;
-  --primary-l:#E9A3B8;
-  --primary-soft:#FFF3F8;
-  --berry:#B84368;
-  --fill:#B84368;
-  --btn-a:#FFE4E4;
-  --btn-b:#F2D2D2;
+  --side-bg:#FFFCFD;
+  --surface:#FFE7E6;
+  --surface-2:#FFE7E6;
+  --line:#F2C9DA;
+  --line-2:#F2A3C0;
+  --line-soft:#F8DCE8;
+  --ink:#831D48;
+  --ink2:#8E4562;
+  --ink-2:#8E4562;
+  --mute:#8E4562;
+  --muted:#8E4562;
+  --side-ink:#8E4562;
+  --primary:#B0356E;
+  --primary-d:#831D48;
+  --primary-l:#F2A3C0;
+  --primary-soft:#FFE7E6;
+  --berry:#B0356E;
+  --fill:#B0356E;
+  --btn-a:#FFE7E6;
+  --btn-b:#F8DCE8;
   --btn-c:#DDF6EC;
-  --btn-ink:#A63A3A;
-  --btn-line:#F2D2D2;
-  --tag-bg:#FCECE9;
-  --tag-ink:#802B33;
-  --tag-edge:#F3D6D0;
+  --btn-ink:#831D48;
+  --btn-line:#F2A3C0;
+  --tag-bg:#FFE7E6;
+  --tag-ink:#831D48;
+  --tag-edge:#F2A3C0;
   --ai:#176277;
   --ai-soft:#E0F3F6;
   --ai-line:#A6D6DE;
@@ -73,12 +76,12 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]){
   --accent:#176277;
   --accent-d:#176277;
   --accent-soft:#E0F3F6;
-  --bg:#FFF9F7;
-  --bg-soft:#FFE4E4;
-  --rose:#E4897A;
+  --bg:#FFFCFD;
+  --bg-soft:#FFE7E6;
+  --rose:#F2A3C0;
   --radius:15px;
   --radius-s:10px;
-  --ring:0 0 0 3px rgba(184,67,104,.25);
+  --ring:0 0 0 3px rgba(176,53,110,.25);
   --shadow:none;
   --shadow-lift:none;
   --sh-1:none;
@@ -86,18 +89,18 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]){
   --sh-3:none;
   --glow-rose:transparent;
   --glow-soft:transparent;
-  --v32-accent:#B84368;
-  --v32-accent-soft:#FFF3F8;
-  --v32-accent-line:#E4897A;
+  --v32-accent:#B0356E;
+  --v32-accent-soft:#FFE7E6;
+  --v32-accent-line:#F2A3C0;
   --v32-hero-bg:#FFFFFF;
-  --v32-hero-surface:#FFF4EF;
-  --v32-hero-line:#F0C6BE;
-  --v32-hero-h1:#3A2B33;
-  --v32-hero-sub:#6E6068;
+  --v32-hero-surface:#FFE7E6;
+  --v32-hero-line:#F2C9DA;
+  --v32-hero-h1:#831D48;
+  --v32-hero-sub:#8E4562;
   --v32-card-shadow:none;
   --v32-card-shadow-h:none;
-  --v32-focus:#B84368;
-  --v32-tint-a:#FFE4E4;
+  --v32-focus:#B0356E;
+  --v32-tint-a:#FFE7E6;
   --v32-tint-b:#DDF6EC;
   --v32-tint-c:#FFF3CF;
   --v32-tint-d:#EFE7FF;
@@ -105,7 +108,7 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]){
   --v32-gloss-sheen:transparent;
   --v32-gloss-bottom:transparent;
   --v32-glow:transparent;
-  --v32-rail:#E4897A;
+  --v32-rail:#F2A3C0;
 }
 
 html[data-v32-theme="rosepearl"]:not([data-theme="dark"]){
@@ -567,7 +570,7 @@ html[data-theme="dark"] .tb15{background:var(--paper);border-bottom-color:var(--
 .tb15-ava{background:var(--primary-soft);border:1px solid var(--v32-accent-line);color:var(--primary-d)}
 .tb15-live{background:var(--mint-soft);color:var(--mint);border:1px solid var(--line)}
 .tb15-live i{background:var(--mint);animation:none}
-/* R1：侧栏选中态 —— 纯色浅粉底 + 3px 珊瑚细脊，零亮边零内影 */
+/* 淡粉校园：侧栏选中态 —— 纯色淡粉底 + 3px 樱粉细脊，零亮边零内影 */
 .nav-item.on{
   background:var(--primary-soft);
   border-color:var(--v32-accent-line);
@@ -585,6 +588,8 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]) .nav-item.on .ni{
 html[data-v32-theme="pastel"]:not([data-theme="dark"]) .nav-item.on,
 html[data-v32-theme="pastel"]:not([data-theme="dark"]) .nav-item.on svg{color:var(--primary-d)}
 html[data-v32-theme="pastel"]:not([data-theme="dark"]) .nav-item.on .ni svg{color:var(--ni-fg,var(--primary-d))}
+/* 覆盖 v15.css 尾部渐变光脊，确保 3px 樱粉纯色细脊、零渐变 */
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .nav-item.on::before{background:#F2A3C0;opacity:1}
 .side-foot .btn:hover{background:var(--primary-soft);color:var(--primary-d);border-color:var(--v32-accent-line)}
 
 /* R1 零高光底线：默认浅色路径全面移除人工高光、渐变、内影、文字阴影；
@@ -1021,9 +1026,9 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]) .ac-bar{
 }
 
 /* ----------------------------------------------------------
-   10. R1 纯平分区胶囊：11 色实色 + 同色相低饱和细边
+   10. 非默认浅色主题的 11 色分区胶囊：实色 + 同色相低饱和细边
    全部 ≥5.28:1 WCAG AA；零渐变、零亮边、零内影、零彩影。
-   60% 纸白底 + 30% 纯白卡片 + ≤10% 低饱和点缀。
+   pastel 默认主题在第 11 节统一换成「校园业务」粉底粉边莓红字胶囊。
    ---------------------------------------------------------- */
 html:not([data-theme="dark"]) [data-tone="rose"]{--zone-bg:#FFE4E4;--zone-fg:#A63A3A;--zone-edge:#F2D2D2;--zone-glow:transparent}
 html:not([data-theme="dark"]) [data-tone="coral"]{--zone-bg:var(--t-coral-bg);--zone-fg:var(--t-coral-fg);--zone-edge:#F2D2D2;--zone-glow:transparent}
@@ -1065,3 +1070,46 @@ html:not([data-theme="dark"]) .dz-box[data-tone] .dz-head-ico{
 html:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-ico svg,
 html:not([data-theme="dark"]) .dz-box[data-tone] .dz-head-ico svg{color:var(--zone-fg)}
 html:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-t{color:var(--zone-fg);font-weight:700}
+
+/* ----------------------------------------------------------
+   11. 淡粉校园定板：1:1 复刻用户最爱「校园业务」胶囊
+   胶囊本体 淡粉底 #FFE7E6 + 樱粉描边 #F2A3C0 + 莓红文字 #831D48（7.98:1 AAA）；
+   图标块保留 11 色实色（薄荷 #DDF6EC/#196A57 领衔），与侧栏 .ni 多彩图标呼应；
+   零渐变、零亮边、零内影、零文字阴影，hover 不浮动不加影。
+   ---------------------------------------------------------- */
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone],
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-box[data-tone] .dz-head,
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .cm-bchip[class*="tone-"]{
+  background:#FFE7E6;
+  background-image:none;
+  color:#831D48;
+  border:1px solid #F2A3C0;
+  box-shadow:none;
+}
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-box[data-tone] .dz-head{
+  border-bottom:1px solid #F2A3C0;
+}
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-t,
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-n,
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-s,
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-box[data-tone] .dz-head h2{
+  color:#831D48;
+}
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-box[data-tone] .dz-head p{color:#8E4562}
+/* 薄荷领衔的 11 色图标块：纯色无影、无渐变，与胶囊淡粉底形成经典粉 + 薄荷解腻组合 */
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-ico{
+  display:inline-flex;align-items:center;justify-content:center;
+  width:26px;height:26px;flex:0 0 26px;border-radius:7px;border:0;
+  background:var(--zone-bg,var(--t-mint-bg));
+  background-image:none;
+  color:var(--zone-fg,var(--t-mint-fg));
+  box-shadow:none;
+}
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-box[data-tone] .dz-head-ico{
+  background:var(--zone-bg,var(--t-mint-bg));
+  background-image:none;
+  color:var(--zone-fg,var(--t-mint-fg));
+  border:1px solid var(--zone-edge,transparent);
+  box-shadow:none;
+}
+html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-ico svg{color:var(--zone-fg,var(--t-mint-fg))}
