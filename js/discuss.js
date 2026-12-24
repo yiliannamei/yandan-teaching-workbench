@@ -256,6 +256,8 @@
           +  '<button type="button" class="dz-mini-btn danger" data-act="dz-self-del" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="删除我发布的话题（进回收站）">删除</button>';
     }
     if(admin){
+      /* v31.2：管理员编辑他人话题；自己的帖已有 dz-self-edit，不重复渲染 */
+      if(!mine) ops += '<button type="button" class="dz-mini-btn edit" data-act="dz-mod-edit" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="编辑他人话题">编辑</button>';
       ops += '<button type="button" class="dz-mini-btn" data-act="dz-mod-lock" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="' + (p.locked ? '解锁话题' : '锁定话题（禁止回帖）') + '">' + (p.locked ? '解锁' : '锁定') + '</button>'
           +  '<button type="button" class="dz-mini-btn" data-act="dz-mod-pin" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="' + (p.pinned ? '取消置顶' : '置顶话题') + '">' + (p.pinned ? '取消置顶' : '置顶') + '</button>';
       if(!mine) ops += '<button type="button" class="dz-mini-btn danger" data-act="dz-mod-del" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '" title="删除话题（进回收站）">删除</button>';
@@ -547,6 +549,21 @@
       toast('已删除，管理员可在回收站恢复');
       D.refresh();
     }catch(err){ toast('删除失败：' + (err.message || '网络错误')); }
+  };
+  /* v31.2：管理员编辑他人话题 —— 复用社区编辑闭环（写 history / 保留审核状态 / 写审计 / 实时通知），
+     保存后停留在当前讨论区页，刷新讨论区与社区缓存，不跳去 nhj 论坛。 */
+  Actions['dz-mod-edit'] = function(ds){
+    if(!dzIsAdmin()){ toast('只有管理员可以编辑他人话题'); return; }
+    if(!requireLogin()) return;
+    var p = window.Social && Social.posts && Social.posts[ds.id];
+    if(!p){ toast('话题数据尚未就绪，请稍后再试'); return; }
+    if(p.author === meName()){ Actions['dz-self-edit'](ds); return; }
+    if(p.deleted){ toast('该话题已删除，请先在回收站恢复后再编辑'); return; }
+    if(!Actions['cm-edit']){ toast('编辑表单暂不可用'); return; }
+    Actions['cm-edit']({ id: p.id }, function(){
+      D.refresh();
+      if(window.Social && Social.load) Social.load(true);
+    });
   };
   /* 管理员紧凑管理：走统一 /api/social/op，并立即刷新讨论区与社区缓存 */
   Actions['dz-mod-pin'] = async function(ds){

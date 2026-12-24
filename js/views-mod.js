@@ -311,7 +311,7 @@
       </div>
       ${show.length ? `<div class="mod-table-wrap">
         <table class="adm-tb mod-tb">
-          <thead><tr><th>内容</th><th style="width:120px">讨论区</th><th style="width:84px">作者</th><th style="width:90px">状态</th><th style="width:260px">操作</th></tr></thead>
+          <thead><tr><th>内容</th><th style="width:120px">讨论区</th><th style="width:84px">作者</th><th style="width:90px">状态</th><th style="width:300px">操作</th></tr></thead>
           <tbody>${show.map(r => `<tr class="${r.deleted ? 'is-del' : ''}" data-mod-row="${e(r.kind + ':' + r.src + ':' + r.id)}">
             <td><div class="adm-tt">${e(r.title)}</div>
               <div class="adm-sub">${e(r.kind === 'comment' ? '评论' : (r.src === 'social' ? '话题' : '旧版帖'))} · ${e(shortId(r.id))} · ${e(fmtDate(r.at))}${r.pid ? ' · 话题 ' + e(shortId(r.pid)) : ''}</div></td>
@@ -322,7 +322,8 @@
               ${/pending|待审/.test(String(r.status)) ? '<span class="mod-flag pend">待审</span>' : ''}
               ${!r.locked && !r.pinned && !r.deleted && !/pending|待审/.test(String(r.status)) ? '<span class="adm-dim">正常</span>' : ''}</td>
             <td class="mod-ops">
-              ${r.kind === 'post' ? `<button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="${r.locked ? 'unlock' : 'lock'}" data-title="${e(r.title)}">${r.locked ? '解锁' : '锁定'}</button>
+              ${r.kind === 'post' ? `<button type="button" class="btn xs ghost" data-act="mod-edit" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-title="${e(r.title)}" title="编辑该话题">编辑</button>
+              <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="${r.locked ? 'unlock' : 'lock'}" data-title="${e(r.title)}">${r.locked ? '解锁' : '锁定'}</button>
               <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="pin" data-title="${e(r.title)}">${r.pinned ? '取消置顶' : '置顶'}</button>` : ''}
               ${r.deleted
                 ? `<button type="button" class="btn xs" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="restore" data-title="${e(r.title)}">恢复</button>`
@@ -480,6 +481,36 @@
     searchTimer = setTimeout(() => { MOD.q = val; render(); }, 260);
   });
 
+  /* v31.2：帖子管理台编辑入口 —— 复用社区编辑闭环（history / 保留审核状态 / 审计 / 实时通知）；
+     行数据不在 Social.posts 时按需从 /api/kv?ns=social 加载后再调用 cm-edit，避免「点了没反应」。 */
+  Actions['mod-edit'] = async ds => {
+    if(!isAdmin()){ toast('仅管理员可执行'); return; }
+    if(!ds || !ds.id) return;
+    let p = window.Social && Social.posts && Social.posts[ds.id];
+    if(!p && isServer() && window.Net && typeof Net.req === 'function'){
+      try{
+        const d = await Net.req('kv?ns=social');
+        if(d && d.ok && d.data && window.Social){
+          if(!Social.posts) Social.posts = {};
+          Object.keys(d.data).forEach(k => {
+            if(k.indexOf('post_') === 0) Social.posts[k.slice(5)] = d.data[k];
+          });
+          Social.loaded = true;
+          p = Social.posts[ds.id];
+        }
+      }catch(err){ /* 加载失败时再由 Social.load(true) 兜底 */ }
+    }
+    if(!p && window.Social && typeof Social.load === 'function'){
+      try{ await Social.load(true); p = Social.posts[ds.id]; }catch(err){}
+    }
+    if(!p){ toast('未找到该话题数据（旧版归档帖暂不支持编辑），请点击「刷新数据」后重试'); return; }
+    if(p.deleted){ toast('该话题已删除，请先在回收站恢复后再编辑'); return; }
+    if(!Actions['cm-edit']){ toast('编辑表单暂不可用'); return; }
+    Actions['cm-edit']({ id: p.id }, function(){
+      if(window.Social && typeof Social.load === 'function') Social.load(true);
+      refreshAll();
+    });
+  };
   Actions['mod-op'] = async ds => {
     const label = { lock: '锁定', unlock: '解锁', pin: '置顶', delete: '删除', restore: '恢复' }[ds.op] || ds.op;
     if(ds.op === 'delete' && !confirmDo(`确定删除「${ds.title || ds.id}」？\n删除后进入回收站，可在回收站一键恢复。`)) return;

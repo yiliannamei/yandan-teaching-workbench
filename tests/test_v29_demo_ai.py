@@ -120,6 +120,15 @@ def main():
         tok = r.get("token") if st == 200 and r.get("ok") else None
         check("管理员登录成功", bool(tok), st)
 
+        # 归一化隔离副本：snapshot_real_db 复制的是当前生产库，若生产库已按演示口径载入样例
+        # （demo.enabled=true），后续「初始 demo.enabled=false」等基线断言会失败；
+        # 此处只在 tmp 隔离库上调用 /api/demo/clear，绝不触碰生产库。
+        st, st_init = req(base, "/demo/status", token=tok)
+        if st == 200 and st_init.get("enabled") is True:
+            cs, cleared = req(base, "/demo/clear", "POST", {}, tok)
+            if cs != 200 or not cleared.get("ok"):
+                raise RuntimeError("隔离副本归一化失败：" + str((cs, cleared)))
+
         # 1) 权限与初始口径
         check("匿名访问 /api/demo/status 拒绝", req(base, "/demo/status")[0] == 403)
         check("匿名访问 /api/ai/usage 拒绝", req(base, "/ai/usage")[0] == 403)

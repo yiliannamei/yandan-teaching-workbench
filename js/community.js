@@ -783,7 +783,7 @@
     board: 'all', tag: '', sort: 'new', q: '', page: 1, techSub: 'all',
     openId: null, reply: null, collapse: {},
     pollPick: {}, pollDraft: {},
-    form: null, editing: null, _deep: ''
+    form: null, editing: null, _afterEdit: null, _deep: ''
   };
   window.CM = C;
 
@@ -1682,7 +1682,7 @@
       + '<p class="cm-rules-p"><b>版主做什么：</b>置顶好帖、加精推荐、维护本版秩序、及时答疑；版主身份会在话题卡片、详情、回帖与最佳答案旁显示「版主」徽章（当前所在板块）。跨板块治理仍由管理员负责。</p></div>'
       + '<div class="modal-foot"><button class="btn primary" data-act="close-modal">知道了</button></div>');
   };
-  Actions['cm-form-cancel'] = function(){ C.form = null; C.editing = null; C._draftRestored = false; if(window.CMOCR) CMOCR.reset(); if(window.FA) FA.clear('post'); closeModal(); };
+  Actions['cm-form-cancel'] = function(){ C.form = null; C.editing = null; C._afterEdit = null; C._draftRestored = false; if(window.CMOCR) CMOCR.reset(); if(window.FA) FA.clear('post'); closeModal(); };
   Actions['cm-ocr-copy'] = function(ds){
     var p = findPost(ds.id);
     var t = '';
@@ -1726,12 +1726,15 @@
       toast('图片已插入正文');
     }, function(){ toast('图片上传失败，请稍后再试'); });
   };
-  Actions['cm-edit'] = function(ds){
+  /* v31.2：afterEdit 回调供讨论区 / 帖子管理台复用社区编辑闭环后原地刷新，
+     不改变社区页原有的「保存后打开详情」行为。 */
+  Actions['cm-edit'] = function(ds, afterEdit){
     var p = findPost(ds.id);
     if(!p) return;
     if(p.author !== meName() && !isAdmin()){ toast('只能编辑自己的话题'); return; }
     C.editing = p.id;
     C._draftRestored = false;
+    C._afterEdit = (typeof afterEdit === 'function') ? afterEdit : null;
     C.form = { board: p.board, sub: p.board === 'tech' ? techSubOf(p) : '', title: p.title, body: p.body, tags: (p.tags || []).join(', '), hasPoll: false };
     openModal('<div class="modal-head"><h3>' + (window.icon ? icon('doc') : '') + '编辑话题</h3><button class="x" data-act="cm-form-cancel">×</button></div>' + formHtml(), true);
   };
@@ -1793,9 +1796,11 @@
         if(window.FA) FA.clear('post');
         C._draftRestored = false;
         C.form = null; C.editing = null;
-        C.openId = p.id;
+        var afterEdit = C._afterEdit; C._afterEdit = null;
+        C.openId = afterEdit ? null : p.id;
         closeModal();
         C.page = 1;
+        if(afterEdit){ afterEdit(p); return; }
         if(App.route !== 'community' && App.route !== 'wbcommunity') location.hash = '#/community';
         else App.render();
         /* 发布后直接打开话题，看到自己的帖子与投票 */
