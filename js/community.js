@@ -2556,6 +2556,7 @@
       + '<div class="head-acts">'
       +   '<button type="button" class="btn sm ghost" data-act="route" data-route="community">返回社区</button>'
       +   (isMe ? '<button type="button" class="btn sm ghost" data-act="sm-edit">编辑简介</button>'
+              + (isServer() && Net.me ? '<button type="button" class="btn sm danger" data-act="net-logout" title="退出当前账号，换其他教师登录">退出 / 切换账号</button>' : '')
               : '<button type="button" class="btn sm primary" data-act="sm-dm" data-u="' + esc(who) + '">发私信</button>'
               + '<button type="button" class="btn sm ghost" data-act="sm-block" data-u="' + esc(who) + '">' + (blockedThis ? '取消屏蔽' : '屏蔽') + '</button>')
       + '</div></div>'

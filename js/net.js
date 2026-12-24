@@ -437,7 +437,7 @@ Actions['net-logout'] = async () => {
   App.render();
   Social && (Social.loaded = false, Social.members = null);
   if(window.Realtime && Realtime.identify) Realtime.identify();
-  toast('已退出登录');
+  toast('已退出登录，可换其他教师账号登录');
   LoginPanel.open('login');
 };
 Actions['net-help'] = () => {

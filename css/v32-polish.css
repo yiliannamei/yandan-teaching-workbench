@@ -1113,3 +1113,17 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-box[data-tone] .dz-he
   box-shadow:none;
 }
 html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-ico svg{color:var(--zone-fg,var(--t-mint-fg))}
+/* v32.2：窄屏（≤860px）侧栏隐藏时，顶栏必须给出可见的「退出 / 切换账号」按钮 */
+.tb15-logout{
+  border:1px solid var(--line-2,var(--line));
+  background:var(--primary-soft,var(--card));
+  color:var(--primary-d,var(--ink));
+  border-radius:999px;padding:6px 10px;font-size:12px;font-weight:700;
+  line-height:1;white-space:nowrap;cursor:pointer;flex:0 0 auto;
+}
+.tb15-logout:hover{background:var(--surface-2,var(--primary-soft))}
+@media(max-width:560px){
+  .tb15-right{gap:4px}
+  .tb15-ai,.tb15-right [data-route="inbox"]{display:none}
+  .tb15-logout{padding:6px 8px;font-size:11.5px}
+}

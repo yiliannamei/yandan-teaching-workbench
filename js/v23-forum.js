@@ -168,7 +168,19 @@
     document.head.appendChild(l);
     var tc = document.createElement('meta'); tc.name = 'theme-color'; tc.content = '#A83B63'; document.head.appendChild(tc);
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-      navigator.serviceWorker.register('sw.js').catch(function () {});
+      navigator.serviceWorker.register('sw.js').then(function (reg) {
+        /* v32.2：主动检查更新，避免旧 SW 长期驻留导致公网浏览器一直跑旧缓存脚本 */
+        try { reg.update(); } catch (e) {}
+        if (reg.waiting) try { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+      }).catch(function () {});
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        /* 新 SW 接管后只自动重载一次，让页面立刻用上新版本脚本与缓存键 */
+        try {
+          if (sessionStorage.getItem('__sw_reloaded') === '1') return;
+          sessionStorage.setItem('__sw_reloaded', '1');
+          location.reload();
+        } catch (e) {}
+      });
     }
   }
 

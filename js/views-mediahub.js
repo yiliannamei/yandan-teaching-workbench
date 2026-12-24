@@ -191,7 +191,30 @@
     localWriteCmt();
     return true;
   }
+  /* v32.2：服务器模式下若首屏接口被网关拦截页 / 瞬时 502 打断，会落到离线种子。
+     此处自动重拉真实数据并替换种子，且绝不把种子回写服务器，避免「上传后音乐不见了」。 */
+  var _resyncTimer = null, _resyncTries = 0;
+  function resyncFromServer(){
+    if(_resyncTimer || _resyncTries >= 3) return;
+    _resyncTries++;
+    _resyncTimer = setTimeout(async function(){
+      _resyncTimer = null;
+      try{
+        var r = await remoteReadAll();
+        var list = (r && r.items) || [];
+        if(!list.length){ resyncFromServer(); return; }
+        MH.items = list;
+        MH.comments = r.comments || {};
+        MH.reactions = r.reactions || {};
+        MH.bookmarks = r.bookmarks || {};
+        if(window.Media27 && Media27.mergeItems) MH.items = Media27.mergeItems(MH.items, []);
+        MH.items.sort(function(a,b){ return (b.at || '').localeCompare(a.at || ''); });
+        if(window.App && App.route === 'mediahub') try{ App.render(); }catch(e){}
+      }catch(e){ resyncFromServer(); }
+    }, 1200 * _resyncTries);
+  }
   async function load(){
+    var usedSeed = false;
     if(isServer()){
       var r = await remoteReadAll();
       MH.items = r.items;
@@ -205,7 +228,6 @@
       MH.reactions = kv.reactions;
       MH.bookmarks = kv.bookmarks;
     }
-    var usedSeed = false;
     if(!MH.items.length){ MH.items = seed(); usedSeed = true; }
     /* 同名 _1 副本去重：只针对 /share_files/ 本机文件，外链与种子条目不受影响 */
     if(window.Media27 && Media27.mergeItems) MH.items = Media27.mergeItems(MH.items, []);
@@ -216,7 +238,8 @@
       Object.keys(MH.reactions).forEach(function(id){ saveKV('react_' + id, MH.reactions[id]); });
     }
     MH.loaded = true;
-    if(usedSeed) persist();
+    if(usedSeed && !isServer()) persist();
+    if(usedSeed && isServer()) resyncFromServer();
     /* v27：合并 /api/media/assets 课次影音（失败静默降级，不覆盖本地数据）
        按 id + 文件名去重，确保审核通过后 KV 与影音资产两来源不重复、不遗漏 */
     if(window.Media27 && Media27.loadAssets){

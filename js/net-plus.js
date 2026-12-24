@@ -561,7 +561,10 @@ Views.me = () => {
           <div class="row-t">${p.pinned ? tag('置顶', 'g') : ''}${p.essence ? tag('精华', 'g') : ''}${esc(p.title)}</div>
           <div class="row-s">${esc(p.board)} · ${p.replies || 0} 回复 · ${p.likes || 0} 赞 · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))}</div>
         </div>
-        <div class="row-act"><button class="btn sm" data-act="me-post" data-id="${esc(p.id)}">打开</button></div>
+        <div class="row-act">
+          ${window.Net && Net.mode === 'server' ? `<button class="btn sm ghost" data-act="me-post-edit" data-id="${esc(p.id)}" title="编辑我发布的话题">编辑</button><button class="btn sm danger" data-act="me-post-del" data-id="${esc(p.id)}" data-title="${esc(p.title)}" title="删除我发布的话题（进回收站）">删除</button>` : ''}
+          <button class="btn sm" data-act="me-post" data-id="${esc(p.id)}">打开</button>
+        </div>
       </div>`).join('')}</div>` : emptyBox('还没有发过帖子', '去互动教研提一个问题，或分享一个做法');
   } else if (tab === 'replies') {
     body = d.replies.length ? `<div class="rows">${d.replies.map(r => `
@@ -633,9 +636,37 @@ Views.me = () => {
 async function meLoad() {
   ME.loading = true;
   App.render();
-  const d = await Net.req('me/home');
+  const [d, kv] = await Promise.all([
+    Net.req('me/home'),
+    Net.mode === 'server' ? Net.req('kv?ns=social') : Promise.resolve(null)
+  ]);
   ME.loading = false;
   if (!d.ok) { toast(d.error || '加载失败'); App.render(); return; }
+  /* v32.2：合并 45 区 / 社区话题（kv ns=social），让「我的主页」真正列出教师本人全部帖子，
+     否则只显示旧版 posts 表 5 条种子帖，作者会误以为自己发的帖子找不到、删不了。 */
+  if (kv && kv.ok && kv.data && Net.me && Net.me.name) {
+    const data = kv.data;
+    const mine = Object.keys(data)
+      .filter(k => k.indexOf('post_') === 0)
+      .map(k => Object.assign({ id: k.slice(5) }, data[k]))
+      .filter(p => p && !p.deleted && p.author === Net.me.name)
+      .map(p => ({
+        id: p.id, title: p.title || '', body: p.body || '',
+        board: p.zone || p.board || '', tags: p.tags || [], author: p.author,
+        views: p.views || 0, pinned: !!p.pinned, locked: !!p.locked,
+        createdAt: p.at || p.updatedAt || '', updatedAt: p.updatedAt || p.at || '',
+        essence: !!p.essence, solved: false, accepted: '',
+        likes: (p.likes || []).length, liked: false, marked: false,
+        modStatus: p.status || 'approved', modReason: p.modReason || '',
+        deleted: false, deletedAt: '', attach: [], replies: (data['cmt_' + p.id] || []).length,
+        src: 'social'
+      }));
+    const seen = {};
+    const merged = (d.posts || []).map(p => { seen[p.id] = 1; return Object.assign({ src: 'legacy' }, p); });
+    mine.filter(p => !seen[p.id]).forEach(p => merged.push(p));
+    merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    d.posts = merged;
+  }
   ME.data = d;
   await notiLoad(true);
   if (ME.tab === 'noti') ME.data.unread = NOTI.unread;
@@ -649,8 +680,57 @@ Actions['me-tab'] = ds => {
 };
 Actions['me-refresh'] = () => { ME.data = null; meLoad(); toast('已刷新'); };
 Actions['me-post'] = ds => {
+  const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
+  if ((p && p.src === 'social') || (window.Social && Social.posts && Social.posts[ds.id])) {
+    location.hash = '#/community';
+    setTimeout(() => { if (typeof Actions['cm-open'] === 'function') Actions['cm-open']({ id: ds.id }); }, 80);
+    return;
+  }
   location.hash = '#/forum';
   setTimeout(() => { if (typeof SF !== 'undefined') SF.open(ds.id); }, 60);
+};
+/* 我的主页：作者本人编辑 / 删除自己的话题（走 /api/social/self-op，服务端强校验） */
+Actions['me-post-edit'] = ds => {
+  const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
+  if (!p) return toast('帖子数据尚未就绪，请刷新后重试');
+  const h = '<div class="modal-head"><h3>编辑话题</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+    + '<div class="dz-form">'
+    +   '<label for="me-e-title">话题标题</label>'
+    +   '<input id="me-e-title" maxlength="120" value="' + esc(p.title || '') + '">'
+    +   '<label for="me-e-body">正文</label>'
+    +   '<textarea id="me-e-body" rows="8" maxlength="20000">' + esc(p.body || '') + '</textarea>'
+    +   '<p class="dz-tip">编辑会保留原附件、审核状态与编辑历史，不会让帖子消失。</p>'
+    + '</div>'
+    + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+    +   '<button class="btn primary" data-act="me-post-save" data-id="' + esc(p.id) + '">保存修改</button></div>';
+  if (typeof openModal === 'function') openModal(h, true);
+};
+Actions['me-post-save'] = async ds => {
+  const title = String((document.getElementById('me-e-title') || {}).value || '').trim();
+  const body = String((document.getElementById('me-e-body') || {}).value || '');
+  if (title.length < 4) return toast('标题至少写 4 个字，说清楚要讨论什么');
+  const d = await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'edit', title, body } });
+  if (!d || !d.ok) return toast((d && d.error) || '保存失败');
+  if (window.Social && Social.posts && Social.posts[ds.id]) {
+    Social.posts[ds.id].title = title;
+    Social.posts[ds.id].body = body;
+    if (d.item && d.item.history) Social.posts[ds.id].history = d.item.history;
+  }
+  if (typeof closeModal === 'function') closeModal();
+  toast('修改已保存');
+  ME.data = null;
+  await meLoad();
+  if (window.Discuss && Discuss.refresh) Discuss.refresh();
+};
+Actions['me-post-del'] = async ds => {
+  if (!window.confirm('确定删除话题「' + (ds.title || ds.id) + '」？\n删除后进入回收站，管理员可一键恢复。')) return;
+  const d = await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'delete' } });
+  if (!d || !d.ok) return toast((d && d.error) || '删除失败');
+  if (window.Social && Social.posts && Social.posts[ds.id]) Social.posts[ds.id].deleted = true;
+  toast('已删除，管理员可在回收站恢复');
+  ME.data = null;
+  await meLoad();
+  if (window.Discuss && Discuss.refresh) Discuss.refresh();
 };
 Actions['me-unmark'] = async ds => {
   const d = await Net.req('posts/' + ds.id + '/bookmark', { method: 'POST', body: {} });

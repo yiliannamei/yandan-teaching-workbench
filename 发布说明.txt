@@ -1,7 +1,7 @@
 燕丹学校 · 教学工作台 v32.0 精品智能论坛版 — 发布说明
 ================================================================
 纯 Python 标准库 + SQLite，无需安装第三方依赖，单机 / 局域网 / 公网均可。
-前端静态资源 ?v=301 / sw.js 缓存键 yandan-v32.0-301 / /api/health ver=32.0。
+前端静态资源 ?v=304 / sw.js 缓存键 yandan-v32.0-304 / /api/health ver=32.0。
 
 【一、访问地址与论坛链接】
 ----------------------------------------------------------------
@@ -69,7 +69,7 @@
 
 【五、v32.0 精品智能论坛版功能速览】
 ----------------------------------------------------------------
-版本标识：前端静态资源 ?v=301、Service Worker 缓存键 yandan-v32.0-301，
+版本标识：前端静态资源 ?v=304、Service Worker 缓存键 yandan-v32.0-304，
           /api/health ver=32.0（所有对外 version 常量统一驱动，含 /api/export/meta）。
 · 首页实时在线 + 论坛最新动态流（js/v31-live.js / css/v31-live.css）：
   广播增量局部重绘，不整页刷新；全站零渐变、WCAG AA。
@@ -77,10 +77,11 @@
   仅管理员、写 audit），h_kv_set 新建 social post 默认 zone 映射；修复
   /api/notices/unread 与 /api/subs 仅统计 legacy posts 缺陷；_social_notify
   补齐 social 话题/评论 @提及与回复提醒，提醒文案回填 social 标题。
-· 生产数据基线：posts 13 / replies 12 / social_topics 75 / social_comments 152 /
-  locked 0 / deleted 0 / pending_audit 0 / orphan_attachments 0 /
+· 生产数据基线（2026-12-24 下午复核）：posts 13 / replies 12 /
+  social_topics 110 / social_comments 187 / pending_audit 8 /
+  locked 0 / deleted 0 / orphan_attachments 0 /
   demo.enabled=false / media assets approved 5 / integrity_check=ok；
-  test_public 20/20、test_v31_closed_loop 82/82、全量回归 527+ 全绿。
+  test_public 20/20、test_v31_closed_loop 82/82、test_v32_fullchain 304 PASS / 0 FAIL。
 · 以下 v30 帖子管理与配色坊能力全部保留：
 · 帖子与数据管理 #/mod（仅管理员）：从 #/leaderdesk 顶部「帖子与数据管理」
   卡进入；按区筛选、锁定/解锁/置顶/删除/恢复、回收站、dry_run 维护清理；
@@ -122,6 +123,32 @@
    超过 30 天的过期回收站项与孤儿附件登记，且绝不删除 share_files 物理文件。
 6. v31 新增 POST /api/mod/backfill-zones（默认 dry_run、仅管理员、写 audit），
    用于补齐历史 social 话题 zone 归属；新建 social post 已自动写默认 zone 映射。
+
+【七、v32.0 修订 302–304（2026-12-24 下午）】
+----------------------------------------------------------------
+1. ?v=302 影音列表种子态自动恢复（js/views-mediahub.js、js/v23-forum.js）：
+   公网首访若被 ngrok 网关拦截页打断 /api/kv?ns=multimedia，旧版会降级显示
+   14 条内置示例且不再重拉；现新增 resyncFromServer()（最多 3 次递增重试，
+   成功后替换种子并重绘），服务器模式禁止把种子回写服务器；Service Worker
+   主动 reg.update() + controllerchange 一次性重载，避免旧缓存驻留。
+   模拟拦截实测：第 2 秒 0 首 → 第 6 秒自动恢复 4 首。
+2. ?v=303「我的主页」合并本人全量话题 + 编辑/删除（js/net-plus.js）：
+   原 #/me 只读旧版 posts 表 5 条演示帖，不含 45 区/社区本人话题，行尾
+   只有「打开」按钮；现并行读取 /api/kv?ns=social，按时间倒序列出本人
+   全部未删话题，每行提供「编辑」「删除」「打开」，编辑/删除走
+   /api/social/self-op（保留审核状态与编辑历史，删除进回收站可恢复）。
+3. ?v=304 窄屏与「我的成长」页退出/切换账号（js/v15.js、js/community.js、
+   js/net.js、css/v32-polish.css）：≤860px 隐藏侧栏后原「退出」一并消失，
+   现移动端顶栏新增「退出」按钮、「我的成长」页右上角新增「退出 / 切换账号」，
+   退出后自动弹登录框，可直接换另一位教师登录；≤560px 收起次要图标防溢出。
+4. 数据运维：已审核放行张丽娟 5 条待审文字帖、补齐 1 首音乐 status=approved；
+   其余作者 8 条待审帖未动。本机与公网 /api/kv?ns=multimedia 逐字节一致
+   （9880 B，SHA256 bc3d9c2e0f85…），张丽娟 4 首 Dj elynzoo 音乐双端可见可播。
+5. 验证：390px 张丽娟→退出→李伟登录、我的主页编辑→保存→删除闭环、公网
+   影音自动恢复全部实测通过；全链路 tests/test_v32_fullchain.py
+   304 PASS / 0 FAIL；全站 ?v=304 / 缓存键 yandan-v32.0-304。
+6. 使用提醒：换浏览器或旧标签页按一次 Ctrl+Shift+R 硬刷新，让新版本与
+   新 Service Worker 生效后再操作。
 
 ================================================================
 燕丹学校 · 教学工作台 v32.0 精品智能论坛版 — 本地完整包

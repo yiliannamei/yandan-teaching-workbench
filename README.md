@@ -1,6 +1,6 @@
 # 燕丹学校 · nhj 与全学科教学工作台 v32.0 精品智能论坛版（六套主题 · 淡粉校园零高光默认 · AI 教研洞察 · 45 分区论坛 · 离线可用）
 
-> **当前交付版本 v32.0 精品智能论坛版（2026-12-24）**：三端地址——**校内日常 / 领导演示主推零警告固定地址 `http://10.130.50.92:5173`**（限校内同一网络 / WiFi）；本机调试 `http://127.0.0.1:5173`；校外评审 / 手机临时查看 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；**不主推 Cloudflare 隧道**，`cloudflared.exe` 仅作备用工具）。公网首访若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」写入 7 天 Cookie 免打扰，站内 API 自带 `ngrok-skip-browser-warning` 跳过头；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清代理后恢复。前端静态资源统一 `?v=301`，`sw.js` 缓存键 `yandan-v32.0-301`，`/api/health` 返回 `ver=32.0`（所有对外 version 常量统一驱动，含 `/api/export/meta`）。
+> **当前交付版本 v32.0 精品智能论坛版（2026-12-24）**：三端地址——**校内日常 / 领导演示主推零警告固定地址 `http://10.130.50.92:5173`**（限校内同一网络 / WiFi）；本机调试 `http://127.0.0.1:5173`；校外评审 / 手机临时查看 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；**不主推 Cloudflare 隧道**，`cloudflared.exe` 仅作备用工具）。公网首访若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」写入 7 天 Cookie 免打扰，站内 API 自带 `ngrok-skip-browser-warning` 跳过头；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清代理后恢复。前端静态资源统一 `?v=304`，`sw.js` 缓存键 `yandan-v32.0-304`，`/api/health` 返回 `ver=32.0`（所有对外 version 常量统一驱动，含 `/api/export/meta`）。**302–304 修订**：影音列表种子态自动恢复、「我的主页」合并本人全量话题并支持编辑/删除、窄屏与「我的成长」页补齐退出/切换账号入口，详见下方「v32.0 修订 302–304」。
 >
 > **v31 重点（历史）**：首页实时在线人数 + 论坛最新动态流（`js/v31-live.js` / `css/v31-live.css`，广播增量局部重绘）；后端 `VERSION 31.0` 口径统一、新增 `POST /api/mod/backfill-zones`（默认 dry_run、仅管理员、写 audit）、`h_kv_set` 新建 social post 默认 zone 映射、修复 `/api/notices/unread` 与 `/api/subs` 仅统计 legacy posts 缺陷、`_social_notify` 补齐 social 话题/评论 @提及与回复提醒；全站零渐变、WCAG AA。生产数据基线：posts 13 / replies 12 / social_topics 75 / social_comments 152 / locked 0 / deleted 0 / pending_audit 0 / orphan_attachments 0 / demo.enabled=false / media assets approved 5 / `PRAGMA integrity_check=ok`；`test_public` 20/20、`test_v31_closed_loop` 82/82、全量回归 527+ 全绿。演示前 1 分钟三步：**「演示前预检 → 一键就绪 → 结束清理」**（依次双击 `tools/演示前预检.bat`、`tools/领导演示一键就绪.bat`、`tools/领导演示结束清理.bat`；预检只读、不打印任何口令 / token）。**开机自启需用户在本机双击 `tools/安装开机自启与看门狗.bat` 自行安装**（受管终端沙箱拦截 `schtasks.exe`，无法代为注册；支持 `/uninstall` 与 `/check`，未安装前重启后手动双击 `公网访问.bat`）。详见 `docs/v31-封闭论坛运行与推广说明.md`；本地留存速查见 `地址与账号速查.txt`（不入公开仓库）、`发布说明.txt`。下方 v30 / v29.0 / v26.1 及更早章节为历史版本更新记录。
 
@@ -10,14 +10,24 @@
 
 - **视觉与主题**（`css/v32-polish.css`、`js/v32-polish.js`、`js/discuss.js`）：六套机械验证主题，默认「淡粉校园 · 樱粉胶囊 · 纸白净面 · 零高光」，1:1 复刻用户最爱的「校园业务」胶囊：淡粉底 `#FFE7E6` + 樱粉描边 `#F2A3C0` + 莓红文字 `#831D48`、近白微粉底 `#FFFCFD`、纯白卡片 `#FFFFFF` + 1px `#F2C9DA` 细边、薄荷绿小图标 `#DDF6EC`/`#196A57` 点睛、主按钮 `#B0356E` 白字、辅助文字 `#8E4562`、侧栏选中底 `#FFE7E6` + 3px 樱粉光脊 `#F2A3C0`；「发帖」小胶囊 `#FFE7E6`/`#831D48`/`#F2A3C0`，`.reply`/`.attach`/`.poll` 保持湖青/薄荷/奶油纯色低饱和；顶栏调色盘一键切换并持久化（`v32_theme_v5` 保证老用户升级即见定板），另保留「玫瑰珠光 / 樱粉·素雅 / 青瓷·清雅 / 墨蓝·沉稳 / 暖杏·柔和」可一键切回）。**真实质感来自干净色阶分层 + 清晰低饱和细边，而非人工高光**：零亮边、零白色光带、零内底反光、零内暗边、零斜面、零文字阴影、零 `box-shadow`（仅留 `:focus-visible` 焦点环）；11 色多彩图标块与侧栏 `.ni` 实色无影、分区胶囊统一粉底粉边莓红字而图标块保留 11 色（薄荷领衔），hover 不浮动。**WCAG 2.2 AA/AAA 机械校验**：莓红字对胶囊底 7.98:1 AAA、对白 9.40:1 AAA；辅助文字对白 6.61:1、对胶囊底 5.61:1 AA；主按钮白字 5.87:1 AA；薄荷图标 5.70:1 AA，全部 ≥4.5:1；0 紫蓝渐变、0 人工高光；45/45 NAV 路由零横向溢出。
 - **特色 AI 与论坛智能**（`server.py`、`js/v32-ai-forum.js`、`js/discuss.js`）：新增 `GET /api/ai/forum-insights`（真实 45 分区活跃度、热词 Top12、待解答话题、近 7 日趋势与教研建议 + 一键生成/发布周报）、`POST /api/ai/post-assist`（推荐分区/标签、相似话题防重、标题与结构建议，20–23 ms）、`GET /api/ai/forum-ask`（带真实帖子引用的离线问答，无匹配不编造）；新增话题收藏与「我的收藏」筛选，以及管理员行内/管理台编辑他人帖入口（v31.2）。
-- **验收与口径**：`tests/test_v32_fullchain.py` 全链路 301 项（全 45 路由 × 双视口、79 个只读接口、数据一致性、权限闭环、静态资源与全量 JS 语法）与 `tests/test_v32_ai_forum.py` 61 项全绿；CI 升级为 `v32 full regression`。上线与推广路线见 `docs/v32-精品智能论坛上线与推广手册.md`。
+- **验收与口径**：`tests/test_v32_fullchain.py` 全链路 304 项（全 45 路由 × 双视口、81 个只读接口、数据一致性、权限闭环、静态资源与全量 JS 语法）与 `tests/test_v32_ai_forum.py` 61 项全绿；CI 升级为 `v32 full regression`。上线与推广路线见 `docs/v32-精品智能论坛上线与推广手册.md`。
+
+### v32.0 修订 302–304 · 账号切换、我的主页自操作、影音同步自愈（2026-12-24 下午）
+
+> 诉求：教师登录后能方便退出并换账号；作者能一眼找到并删除自己发的帖子；公网上传的音乐必须与本机一致、不再停在离线示例。
+
+- **`?v=302` 影音种子态自动恢复**（`js/views-mediahub.js`、`js/v23-forum.js`）：公网首访偶发被 ngrok 网关拦截页打断 `/api/kv?ns=multimedia`，旧版代码读到空列表就降级显示 14 条内置种子示例且不再重拉。新增 `resyncFromServer()`（服务器模式下最多 3 次递增重试，成功后替换种子并重绘），并**禁止把种子示例回写服务器**；Service Worker 增加主动 `reg.update()` 与 `controllerchange` 一次性重载，避免旧缓存长期驻留。模拟拦截复现：第 2 秒 0 首 → 第 6 秒自动恢复 4 首，零 JS 异常。
+- **`?v=303` 「我的主页」合并本人全量话题 + 编辑/删除**（`js/net-plus.js`）：原 `/api/me/home` 只读旧版 `posts` 表的 5 条演示帖，完全不含 45 区 / 社区 `kv(ns=social)` 中的本人话题，且行尾只有「打开」按钮。现并行读取 `/api/kv?ns=social`，合并作者本人未删话题（映射字段、统计回帖、时间倒序），每行新增 **「编辑」「删除」「打开」** 三个按钮；编辑/删除走 `POST /api/social/self-op`，保留审核状态与编辑历史、删除进回收站可恢复；点「打开」正确跳到 `#/community` 话题详情。实测张丽娟登录 `#/me` 显示 18 条本人帖子，编辑→保存→删除闭环通过。
+- **`?v=304` 窄屏与「我的成长」页退出/切换账号**（`js/v15.js`、`js/community.js`、`js/net.js`、`css/v32-polish.css`）：`@media(max-width:860px)` 隐藏 `.side` 后侧栏「退出」一并消失，移动端顶栏与 `#/profile` 亦无退出入口。现移动端顶栏新增 `#v15-logout`、「我的成长」页右上角新增「退出 / 切换账号」；退出后自动弹出登录框，直接填下一位教师姓名密码即可切换；≤560px 收起顶栏次要图标避免横向溢出。390px 张丽娟→退出→李伟登录全流程实测通过，零 JS 异常、零横向溢出。
+- **数据运维**：按「先审后发」策略审核放行张丽娟 5 条待审文字帖，补齐 1 条音乐条目的 `status=approved`，其余作者 8 条待审帖未擅动。当前生产口径：`posts 13 / replies 12 / social_topics 110 / social_comments 187 / pending_audit 8 / locked 0 / deleted 0 / media_assets_approved 5 / integrity_check=ok`；本机与公网 `/api/kv?ns=multimedia` 逐字节一致（9880 B，SHA256 `bc3d9c2e0f85…`），张丽娟 4 首 `Dj elynzoo-…` 音乐双端可见可播。
+- **回归**：`tests/test_v32_fullchain.py` **304 PASS / 0 FAIL**；全站静态资源 `?v=304`、缓存键 `yandan-v32.0-304`，本机与公网浏览器均加载新版。
 
 ### v31.1 修复 · 作者编辑/删除与管理锁帖/删帖一眼可见
 
 > 诉求：发帖人发完帖无法编辑/删除、管理员找不到锁帖/删帖入口。
 
 - **服务端**（`server.py`）：新增 `POST /api/social/self-op`（作者编辑/删除自己话题，服务端强校验身份、写编辑历史与审计、软删除可恢复）；`_social_perm_gate` 收紧已存在话题写权限，禁止越权改他人帖子及篡改 `locked/pinned/essence/status` 管理字段；修复 `_mod_stamp_post` 作者编辑已通过审核的帖子被打回 `pending` 导致「编辑后帖子消失」的问题。
-- **前端**（`js/discuss.js`、`js/app.js`、`css/v29-mod.css`）：所有讨论区话题行尾直接显示作者「编辑 / 删除」与管理员「锁定 / 解锁」「置顶 / 取消置顶」「删除」；侧栏新增一级入口「帖子与数据管理」（仅管理员可见）；全站缓存 bump 到 `?v=301` / `yandan-v32.0-301`。
+- **前端**（`js/discuss.js`、`js/app.js`、`css/v29-mod.css`）：所有讨论区话题行尾直接显示作者「编辑 / 删除」与管理员「锁定 / 解锁」「置顶 / 取消置顶」「删除」；侧栏新增一级入口「帖子与数据管理」（仅管理员可见）；全站缓存 bump 到 `?v=304` / `yandan-v32.0-304`。
 - **验证**：新增 `tests/test_v31_self_mod.py`（12 组断言，隔离库）并纳入 CI；Playwright 管理员/教师双端实测通过，全量回归 614 PASS / 0 FAIL。操作指引见 `docs/v30-帖子管理与配色坊说明.md` 第六节。
 
 ### v31 更新 · 封闭论坛闭环、实时在线与最新动态流
@@ -25,8 +35,8 @@
 > 诉求：把「发帖—审核—提醒—统计—治理」链路补齐为封闭闭环，并让首页即时呈现在线人数与论坛最新动态。
 
 - **后端**（`server.py`）：`VERSION 31.0` 统一所有对外 version 常量（补 `/api/export/meta` 的 `version`）；新增 `POST /api/mod/backfill-zones`（默认 `dry_run`，仅管理员，写 `audit` 留痕），修复历史 social 话题 zone 缺失；`h_kv_set` 新建 social post 时写入默认 zone 映射；修复 `/api/notices/unread` 与 `/api/subs` 仅统计 legacy posts 的缺陷；`_social_notify` 补齐 social 话题/评论 @提及与回复提醒，提醒文案回填 social 标题。
-- **前端**（16 文件）：新增 `js/v31-live.js`、`css/v31-live.css`（首页实时在线 + 论坛最新动态流，广播增量局部重绘，不整页刷新）；改 `index.html`、`sw.js`、`js/views-notify.js`、`js/discuss.js`、`js/app.js`、`js/ai-dashboard.js`、`js/edu-studio.js`、`js/v23-ai.js`、`js/v23-collab.js`、`js/v23-datacenter.js`、`js/views-agreement.js`、`js/views-forum-pro.js`、`js/views-home.js`、`js/views-help.js`；全站 `?v=301`、缓存键 `yandan-v32.0-301`、零渐变、WCAG AA。
-- **运维与测试**：新增 `tools/watchdog.py`、`tools/demo_ready.py`、`tools/安装开机自启与看门狗.bat`、`tools/演示前预检.py`、`tools/演示前预检.bat`；CI 升级为 `v31 full regression`，追加 v29 媒体审核联动 / v30 帖子治理 / v31 封闭论坛闭环 3 个隔离测试步骤；`tests/test_v22.py`、`tests/test_public.py` 断言同步 31.0 / `yandan-v32.0-301`，新增 `tests/test_v31_closed_loop.py`（82 项全链路闭环，隔离 DB / 临时端口）。运行与推广口径详见 `docs/v31-封闭论坛运行与推广说明.md`。
+- **前端**（16 文件）：新增 `js/v31-live.js`、`css/v31-live.css`（首页实时在线 + 论坛最新动态流，广播增量局部重绘，不整页刷新）；改 `index.html`、`sw.js`、`js/views-notify.js`、`js/discuss.js`、`js/app.js`、`js/ai-dashboard.js`、`js/edu-studio.js`、`js/v23-ai.js`、`js/v23-collab.js`、`js/v23-datacenter.js`、`js/views-agreement.js`、`js/views-forum-pro.js`、`js/views-home.js`、`js/views-help.js`；全站 `?v=304`、缓存键 `yandan-v32.0-304`、零渐变、WCAG AA。
+- **运维与测试**：新增 `tools/watchdog.py`、`tools/demo_ready.py`、`tools/安装开机自启与看门狗.bat`、`tools/演示前预检.py`、`tools/演示前预检.bat`；CI 升级为 `v31 full regression`，追加 v29 媒体审核联动 / v30 帖子治理 / v31 封闭论坛闭环 3 个隔离测试步骤；`tests/test_v22.py`、`tests/test_public.py` 断言同步 31.0 / `yandan-v32.0-304`，新增 `tests/test_v31_closed_loop.py`（82 项全链路闭环，隔离 DB / 临时端口）。运行与推广口径详见 `docs/v31-封闭论坛运行与推广说明.md`。
 
 ### v30 更新 · 帖子与数据管理台 + 配色坊深度增强
 

@@ -78,6 +78,7 @@
       +   '<button type="button" class="tb15-ico" data-act="route" data-route="inbox" title="消息中心" aria-label="消息中心">'
       +     '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2H5z"/><path d="M10 20.5h4"/></svg>'
       +   '</button>'
+      +   '<button type="button" class="tb15-logout" id="v15-logout" data-act="net-logout" style="display:none" title="退出登录，换其他教师账号">退出</button>'
       +   '<button type="button" class="tb15-user" id="v15-user" aria-label="我的账号"></button>'
       + '</div>';
     main.insertBefore(bar, main.firstChild);
@@ -101,6 +102,9 @@
       try{ n = (window.Realtime && Realtime.presence) ? Realtime.presence().length : 0; }catch(e){}
       live.innerHTML = '<i></i><span>' + (n > 0 ? n + ' 人在线' : '实时在线') + '</span>';
     }
+    /* 窄屏侧栏隐藏，顶栏必须提供可见的「退出」，否则教师无法切换账号 */
+    var lo = $('#v15-logout');
+    if(lo) lo.style.display = (window.Net && Net.mode === 'server' && Net.me) ? '' : 'none';
     var u = $('#v15-user');
     if(u){
       var me = window.Net && Net.me;
