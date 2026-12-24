@@ -1,14 +1,14 @@
-# 燕丹学校 · nhj 与全学科教学工作台 v32.0 精品智能论坛版（六套主题 · 粉彩马卡龙釉光默认 · AI 教研洞察 · 45 分区论坛 · 离线可用）
+# 燕丹学校 · nhj 与全学科教学工作台 v32.0 精品智能论坛版（六套主题 · R1 纯平淡粉零高光默认 · AI 教研洞察 · 45 分区论坛 · 离线可用）
 
-> **当前交付版本 v32.0 精品智能论坛版（2026-12-24）**：三端地址——**校内日常 / 领导演示主推零警告固定地址 `http://10.130.50.92:5173`**（限校内同一网络 / WiFi）；本机调试 `http://127.0.0.1:5173`；校外评审 / 手机临时查看 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；**不主推 Cloudflare 隧道**，`cloudflared.exe` 仅作备用工具）。公网首访若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」写入 7 天 Cookie 免打扰，站内 API 自带 `ngrok-skip-browser-warning` 跳过头；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清代理后恢复。前端静态资源统一 `?v=299`，`sw.js` 缓存键 `yandan-v32.0-299`，`/api/health` 返回 `ver=32.0`（所有对外 version 常量统一驱动，含 `/api/export/meta`）。
+> **当前交付版本 v32.0 精品智能论坛版（2026-12-24）**：三端地址——**校内日常 / 领导演示主推零警告固定地址 `http://10.130.50.92:5173`**（限校内同一网络 / WiFi）；本机调试 `http://127.0.0.1:5173`；校外评审 / 手机临时查看 `https://stainless-underfoot-sift.ngrok-free.dev`（ngrok 免费固定域名，1 GB/月流量、2 万次请求/月，每月 1 号重置；**不主推 Cloudflare 隧道**，`cloudflared.exe` 仅作备用工具）。公网首访若出现 ngrok 提示页 `ERR_NGROK_6024`，点「Visit to continue」写入 7 天 Cookie 免打扰，站内 API 自带 `ngrok-skip-browser-warning` 跳过头；遇 `ERR_NGROK_9009` 多为代理环境变量触发，清代理后恢复。前端静态资源统一 `?v=300`，`sw.js` 缓存键 `yandan-v32.0-300`，`/api/health` 返回 `ver=32.0`（所有对外 version 常量统一驱动，含 `/api/export/meta`）。
 >
 > **v31 重点（历史）**：首页实时在线人数 + 论坛最新动态流（`js/v31-live.js` / `css/v31-live.css`，广播增量局部重绘）；后端 `VERSION 31.0` 口径统一、新增 `POST /api/mod/backfill-zones`（默认 dry_run、仅管理员、写 audit）、`h_kv_set` 新建 social post 默认 zone 映射、修复 `/api/notices/unread` 与 `/api/subs` 仅统计 legacy posts 缺陷、`_social_notify` 补齐 social 话题/评论 @提及与回复提醒；全站零渐变、WCAG AA。生产数据基线：posts 13 / replies 12 / social_topics 75 / social_comments 152 / locked 0 / deleted 0 / pending_audit 0 / orphan_attachments 0 / demo.enabled=false / media assets approved 5 / `PRAGMA integrity_check=ok`；`test_public` 20/20、`test_v31_closed_loop` 82/82、全量回归 527+ 全绿。演示前 1 分钟三步：**「演示前预检 → 一键就绪 → 结束清理」**（依次双击 `tools/演示前预检.bat`、`tools/领导演示一键就绪.bat`、`tools/领导演示结束清理.bat`；预检只读、不打印任何口令 / token）。**开机自启需用户在本机双击 `tools/安装开机自启与看门狗.bat` 自行安装**（受管终端沙箱拦截 `schtasks.exe`，无法代为注册；支持 `/uninstall` 与 `/check`，未安装前重启后手动双击 `公网访问.bat`）。详见 `docs/v31-封闭论坛运行与推广说明.md`；本地留存速查见 `地址与账号速查.txt`（不入公开仓库）、`发布说明.txt`。下方 v30 / v29.0 / v26.1 及更早章节为历史版本更新记录。
 
-### v32.0 精品智能论坛版 · 六套主题（粉彩马卡龙釉光默认）+ 离线 AI 教研洞察 + 全程数据验证
+### v32.0 精品智能论坛版 · 六套主题（R1 纯平淡粉零高光默认）+ 离线 AI 教研洞察 + 全程数据验证
 
 > 诉求：全程数据验证、功能完整无错误、实用好用爱用、有特色智能 AI、配色舒服美工一流、超强论坛、推广部署应用。
 
-- **视觉与主题**（`css/v32-polish.css`、`js/v32-polish.js`、`js/discuss.js`）：六套机械验证主题，默认「S3 粉彩马卡龙」（奶油桃白底 `#FFF9F7`、极浅雾桃选中底 `#FFF5F1` + 3px 珊瑚粉光脊 `#E4897A`、暖玫粉主色 `#B84368`，顶栏调色盘一键切换并持久化；另保留「玫瑰珠光 / 樱粉·素雅 / 青瓷·清雅 / 墨蓝·沉稳 / 暖杏·柔和」）。**五处 UI 精修**：侧栏选中态变浅不压暗、11 色马卡龙图标回归并带自身光泽、45 区分区胶囊按区着色（`Discuss.ZONE_TONE` 统一 11 色色板）、主按钮斜面高光与 AI 浅粉胶囊、卡片与数据胶囊双层釉光（顶部亮边 + 上半部高光带 + 内底柔反光 + 同色柔影）。所有文字对比度 ≥5.20:1（WCAG 2.2 AA，主文字 10.39:1、选中文字 8.55:1），0 紫蓝渐变；45/45 NAV 路由零横向溢出。
+- **视觉与主题**（`css/v32-polish.css`、`js/v32-polish.js`、`js/discuss.js`）：六套机械验证主题，默认「R1 纯平淡粉 · 纸白净面 · 零高光」（纸白底 `#FFF9F7` + 纯白卡片 `#FFFFFF` + `#F0C6BE` 珊瑚细边 + 浅粉胶囊 `#FFE4E4`/`#A63A3A`/`#F2D2D2` + 「发帖」小胶囊 `#FCECE9`/`#802B33` + 中性深字 `#3A2B33`/`#6E6068` + 鼠尾草 `#DDF6EC`/`#196A57`、雾蓝 `#E3EFFF`/`#2B56A0`、奶油 `#FFF3CF`/`#7D5A10`、丁香 `#EFE7FF`/`#5B3A9B` 低饱和点缀；暖玫粉主色 `#B84368`、3px 珊瑚光脊 `#E4897A`；顶栏调色盘一键切换并持久化，`v32_theme_v4` 保证老用户升级即见 R1；另保留「玫瑰珠光 / 樱粉·素雅 / 青瓷·清雅 / 墨蓝·沉稳 / 暖杏·柔和」可一键切回）。**真实质感来自干净色阶分层 + 清晰低饱和细边，而非人工高光**：零亮边、零白色光带、零内底反光、零内暗边、零斜面、零文字阴影、零 `box-shadow`（仅留 `:focus-visible` 焦点环）；11 色图标块与 45 区分区胶囊实色无影、hover 不浮动。**WCAG 2.2 AA 机械校验**：主文字 12.80:1、辅助文字 5.70:1、选中文字 7.00:1、主按钮白字 5.20:1、浅粉胶囊 5.31:1，全部 ≥4.5:1；0 紫蓝渐变、0 人工高光；45/45 NAV 路由零横向溢出。
 - **特色 AI 与论坛智能**（`server.py`、`js/v32-ai-forum.js`、`js/discuss.js`）：新增 `GET /api/ai/forum-insights`（真实 45 分区活跃度、热词 Top12、待解答话题、近 7 日趋势与教研建议 + 一键生成/发布周报）、`POST /api/ai/post-assist`（推荐分区/标签、相似话题防重、标题与结构建议，20–23 ms）、`GET /api/ai/forum-ask`（带真实帖子引用的离线问答，无匹配不编造）；新增话题收藏与「我的收藏」筛选，以及管理员行内/管理台编辑他人帖入口（v31.2）。
 - **验收与口径**：`tests/test_v32_fullchain.py` 全链路 301 项（全 45 路由 × 双视口、79 个只读接口、数据一致性、权限闭环、静态资源与全量 JS 语法）与 `tests/test_v32_ai_forum.py` 61 项全绿；CI 升级为 `v32 full regression`。上线与推广路线见 `docs/v32-精品智能论坛上线与推广手册.md`。
 
@@ -17,7 +17,7 @@
 > 诉求：发帖人发完帖无法编辑/删除、管理员找不到锁帖/删帖入口。
 
 - **服务端**（`server.py`）：新增 `POST /api/social/self-op`（作者编辑/删除自己话题，服务端强校验身份、写编辑历史与审计、软删除可恢复）；`_social_perm_gate` 收紧已存在话题写权限，禁止越权改他人帖子及篡改 `locked/pinned/essence/status` 管理字段；修复 `_mod_stamp_post` 作者编辑已通过审核的帖子被打回 `pending` 导致「编辑后帖子消失」的问题。
-- **前端**（`js/discuss.js`、`js/app.js`、`css/v29-mod.css`）：所有讨论区话题行尾直接显示作者「编辑 / 删除」与管理员「锁定 / 解锁」「置顶 / 取消置顶」「删除」；侧栏新增一级入口「帖子与数据管理」（仅管理员可见）；全站缓存 bump 到 `?v=299` / `yandan-v32.0-299`。
+- **前端**（`js/discuss.js`、`js/app.js`、`css/v29-mod.css`）：所有讨论区话题行尾直接显示作者「编辑 / 删除」与管理员「锁定 / 解锁」「置顶 / 取消置顶」「删除」；侧栏新增一级入口「帖子与数据管理」（仅管理员可见）；全站缓存 bump 到 `?v=300` / `yandan-v32.0-300`。
 - **验证**：新增 `tests/test_v31_self_mod.py`（12 组断言，隔离库）并纳入 CI；Playwright 管理员/教师双端实测通过，全量回归 614 PASS / 0 FAIL。操作指引见 `docs/v30-帖子管理与配色坊说明.md` 第六节。
 
 ### v31 更新 · 封闭论坛闭环、实时在线与最新动态流
@@ -25,8 +25,8 @@
 > 诉求：把「发帖—审核—提醒—统计—治理」链路补齐为封闭闭环，并让首页即时呈现在线人数与论坛最新动态。
 
 - **后端**（`server.py`）：`VERSION 31.0` 统一所有对外 version 常量（补 `/api/export/meta` 的 `version`）；新增 `POST /api/mod/backfill-zones`（默认 `dry_run`，仅管理员，写 `audit` 留痕），修复历史 social 话题 zone 缺失；`h_kv_set` 新建 social post 时写入默认 zone 映射；修复 `/api/notices/unread` 与 `/api/subs` 仅统计 legacy posts 的缺陷；`_social_notify` 补齐 social 话题/评论 @提及与回复提醒，提醒文案回填 social 标题。
-- **前端**（16 文件）：新增 `js/v31-live.js`、`css/v31-live.css`（首页实时在线 + 论坛最新动态流，广播增量局部重绘，不整页刷新）；改 `index.html`、`sw.js`、`js/views-notify.js`、`js/discuss.js`、`js/app.js`、`js/ai-dashboard.js`、`js/edu-studio.js`、`js/v23-ai.js`、`js/v23-collab.js`、`js/v23-datacenter.js`、`js/views-agreement.js`、`js/views-forum-pro.js`、`js/views-home.js`、`js/views-help.js`；全站 `?v=299`、缓存键 `yandan-v32.0-299`、零渐变、WCAG AA。
-- **运维与测试**：新增 `tools/watchdog.py`、`tools/demo_ready.py`、`tools/安装开机自启与看门狗.bat`、`tools/演示前预检.py`、`tools/演示前预检.bat`；CI 升级为 `v31 full regression`，追加 v29 媒体审核联动 / v30 帖子治理 / v31 封闭论坛闭环 3 个隔离测试步骤；`tests/test_v22.py`、`tests/test_public.py` 断言同步 31.0 / `yandan-v32.0-299`，新增 `tests/test_v31_closed_loop.py`（82 项全链路闭环，隔离 DB / 临时端口）。运行与推广口径详见 `docs/v31-封闭论坛运行与推广说明.md`。
+- **前端**（16 文件）：新增 `js/v31-live.js`、`css/v31-live.css`（首页实时在线 + 论坛最新动态流，广播增量局部重绘，不整页刷新）；改 `index.html`、`sw.js`、`js/views-notify.js`、`js/discuss.js`、`js/app.js`、`js/ai-dashboard.js`、`js/edu-studio.js`、`js/v23-ai.js`、`js/v23-collab.js`、`js/v23-datacenter.js`、`js/views-agreement.js`、`js/views-forum-pro.js`、`js/views-home.js`、`js/views-help.js`；全站 `?v=300`、缓存键 `yandan-v32.0-300`、零渐变、WCAG AA。
+- **运维与测试**：新增 `tools/watchdog.py`、`tools/demo_ready.py`、`tools/安装开机自启与看门狗.bat`、`tools/演示前预检.py`、`tools/演示前预检.bat`；CI 升级为 `v31 full regression`，追加 v29 媒体审核联动 / v30 帖子治理 / v31 封闭论坛闭环 3 个隔离测试步骤；`tests/test_v22.py`、`tests/test_public.py` 断言同步 31.0 / `yandan-v32.0-300`，新增 `tests/test_v31_closed_loop.py`（82 项全链路闭环，隔离 DB / 临时端口）。运行与推广口径详见 `docs/v31-封闭论坛运行与推广说明.md`。
 
 ### v30 更新 · 帖子与数据管理台 + 配色坊深度增强
 
