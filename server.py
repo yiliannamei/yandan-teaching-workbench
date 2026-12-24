@@ -142,7 +142,7 @@ MAX_ATTACH_PER_POST = 9             # v26.0：单帖 / 单条回帖附件数量�
 _CHUNK_UP = {}                      # v25.2 分片上传会话：id -> {uid,name,size,n,next,got,part,at}
 _CHUNK_LOCK = threading.Lock()      # 分片会话并发保护（防会话劫持 / 并发重建残片）
 SESSION_DAYS = 30
-VERSION = "31.0"
+VERSION = "32.0"
 SCHEMA_VER = 10                     # 数据结构版本：每次加表/加列 +1（v27 新增影音/学习/任务 5 表）
 AUTO_BACKUP_HOURS = 6               # 自动备份间隔（小时）
 AUTO_BACKUP_KEEP = 14               # 自动备份保留份数（约 3.5 天 × 14 ≈ 两周）
@@ -6196,6 +6196,10 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_ai_eval(me)
         if p == "/ai/usage":
             return h_ai_usage(me)
+        if p == "/ai/forum-insights":
+            return h_v32_forum_insights(me)
+        if p == "/ai/forum-ask":
+            return h_v32_forum_ask(q, me)
         if p == "/demo/status":
             return h_demo_status(me)
         if p == "/ai/provider":
@@ -6350,6 +6354,8 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_ai_summarize(B, me)
         if p == "/ai/classify":
             return h_ai_classify(B, me)
+        if p == "/ai/post-assist":
+            return h_v32_post_assist(B, me)
         m = re.match(r"^/posts/([^/]+)/solve$", p)
         if m:
             return h_solve(m.group(1), B, me)
@@ -17237,6 +17243,675 @@ def h_ai_usage(me):
                  "seeded_at": reg.get("seeded_at") or ""},
         "note": "real 口径直接统计真实 ai/social KV 与帖子表记录；演示样例以【演示样例】标记，"
                 "不计入 sessions/generations/posts/byTool/daily；离线规则自测见 /api/ai/eval 的 scope 字段。",
+    }, 200
+
+
+# ===============================================================
+# v32.0 特色智能 AI · 论坛教研洞察 / 发帖助手 / 带引用问答
+# ---------------------------------------------------------------
+# 纯离线：只读取真实 kv(ns='social') 话题评论与 posts/replies/task 表，
+# 用统计 + 规则引擎 + 中文 n-gram 生成结论，零外网调用、零费用、零写入。
+# 既有接口、权限、审核逻辑一律不动；新增接口均为只读且需登录。
+# ===============================================================
+
+# 与 js/discuss.js 的 45 个规范分区一一对应：zone -> (显示名, 分区关键词提示)
+V32_ZONES = {
+    "overview": ("今日校园", ["校园", "通知", "公告", "今日", "全校"]),
+    "teaching": ("教学工作", ["教学", "教案", "课堂", "单元", "教研", "学科", "课标", "备课"]),
+    "toolbox": ("教学百宝箱", ["百宝箱", "工具", "模板", "效率", "小工具", " charts"]),
+    "resourcehub": ("资源库", ["资源", "素材", "课件库", "教案库", "下载", "共享"]),
+    "colorlab": ("配色坊", ["配色", "色彩", "色卡", "海报", "视觉", "审美"]),
+    "familyhub": ("家校共育", ["家校", "家长", "家长会", "沟通", "回执", "家庭教育"]),
+    "growth": ("成长学院", ["成长", "教师发展", "培训", "研修", "师徒", "基本功"]),
+    "officehub": ("协同办公", ["协同", "办公", "会议", "纪要", "文档", "表格", "通知"]),
+    "adminhub": ("校务管理", ["校务", "管理", "行政", "制度", "流程", "公示"]),
+    "inbox": ("消息中心", ["消息", "私信", "收件", "提醒", "通知"]),
+    "impact": ("效果看板", ["效果", "看板", "数据", "统计", "成效", "评估"]),
+    "evidence": ("使用证据", ["证据", "留痕", "记录", "台账", "佐证", "材料"]),
+    "roles": ("身份门户", ["身份", "角色", "岗位", "权限", "登录"]),
+    "teacherspace": ("教师发展中心", ["教师发展", "专业成长", "研修", "课题", "职称"]),
+    "leaderdesk": ("管理驾驶舱", ["驾驶舱", "管理", "决策", "汇总", "报表"]),
+    "familyzone": ("家长通道", ["家长", "家庭", "接送", "作息", "亲子"]),
+    "visitorguide": ("访客导览", ["访客", "导览", "参观", "介绍", "入校"]),
+    "studentzone": ("学生频道", ["学生", "学习", "作业", "社团", "成长"]),
+    "tasks": ("教学任务", ["任务", "待办", "截止", "安排", "分工", "进度"]),
+    "moral": ("德育与校园活动", ["德育", "活动", "班会", "少先队", "文明", "主题"]),
+    "attachments": ("附件管理", ["附件", "上传", "图片", "文件", "清理"]),
+    "ai": ("AI 助教小丹", ["小丹", "AI", "助教", "问答", "大模型", "人工智能"]),
+    "aidash": ("AI 能力大屏", ["AI", "大屏", "能力", "看板", "统计"]),
+    "agreement": ("服务与安全协议", ["协议", "公约", "安全", "隐私", "规范"]),
+    "notices": ("通知中心", ["通知", "公告", "提醒", "发布"]),
+    "lessonai": ("AI 备课讲评", ["备课", "讲评", "AI", "教案生成", "评课"]),
+    "poetry": ("古诗词 · 成语", ["古诗", "诗词", "成语", "古文", "诵读"]),
+    "aiwork": ("AI 工作台", ["AI", "WorkBuddy", "提示词", "智能体", "大模型", "办公提效", "工具"]),
+    "collabdocs": ("协作文档", ["协作", "文档", "共编", "在线编辑", "版本"]),
+    "datacenter": ("数据中台", ["数据", "中台", "同步", "治理", "统计"]),
+    "subjecttools": ("学科工具", ["学科", "工具", "实验", "计算", "粉笔", "教具"]),
+    "classrank": ("班级评比", ["评比", "班级", "流动红旗", "常规", "评分"]),
+    "stuexpo": ("学生展评", ["展评", "作品", "展示", "学生", "评价"]),
+    "canteen": ("食堂菜谱", ["食堂", "菜谱", "午餐", "食谱", "营养"]),
+    "survey": ("问卷调研", ["问卷", "调研", "调查", "满意度", "投票"]),
+    "copyright": ("版权登记", ["版权", "著作权", "登记", "原创", "授权"]),
+    "modqueue": ("审核与申诉", ["审核", "申诉", "举报", "回收站", "下架"]),
+    "trust": ("信任等级", ["信任", "信誉", "等级", "积分", "徽章"]),
+    "apidocs": ("开放接口", ["接口", "API", "开放", "文档", "对接"]),
+    "govconfig": ("治理设置", ["治理", "设置", "策略", "配置", "权限"]),
+    "search": ("站内搜索", ["搜索", "检索", "查找", "关键词"]),
+    "me": ("我的主页", ["我的", "个人", "主页", "成长档案"]),
+    "todos": ("全部待办", ["待办", "清单", "任务", "计划"]),
+    "multimedia": ("多媒体技术专区", ["多媒体", "影音", "录屏", "剪辑", "音频", "视频", "图片"]),
+    "edustudio": ("教学工坊", ["工坊", "教学设计", "课例", "磨课", "单元设计", "教研"]),
+}
+
+V32_STOPWORDS = set(
+    "我们 这个 那个 可以 怎么 什么 大家 进行 一个 没有 需要 时候 一下 自己 已经 还是 因为 所以 "
+    "但是 就是 这样 那些 这些 然后 以及 对于 通过 一次 一句 直接 具体 是否 怎样 如何 为什么 "
+    "怎么办 能够 应该 主要 部分 比较 非常 可能 如果 展示 应用 记录 时间 情况 问题 方法 方式 "
+    "建议 分享 一起 老师 同学 本次 本次的 里面 之间 之后 之前 同时 另外 首先 其次 最后 以及 "
+    "数的 的初 分的 初步 认识 其实 这样子 一种 一些 不同 有关 关于 为了 或者 并且 不是 不会 "
+    "演示 样例 演示样例 演示样 示样例 示样".split()
+)
+
+V32_LEXICON = [
+    "大单元", "教学设计", "作业设计", "分层作业", "家校沟通", "公开课", "磨课", "小组合作",
+    "提示词", "情境任务", "评价量规", "课堂活动", "实验教学", "课后服务", "家长会", "跨学科",
+    "教研组", "班主任", "教案", "课件", "微课", "听评课", "学情分析", "课堂管理", "分层教学",
+    "科学课", "初步认识", "分数", "计算", "语文", "数学", "英语", "科学", "德育", "人工智能",
+    "大模型", "WorkBuddy", "小组实验", "课堂导入", "拓展阅读", "家长通道", "信息科技", "校本资源",
+]
+
+V32_HELP_RX = re.compile(r"怎么办|如何|求助|请教|怎么|谁能|有没有办法|吗[？?]|什么办法|支招")
+V32_STAGE_RX = re.compile(r"一年级|二年级|三年级|四年级|五年级|六年级|七年级|八年级|九年级|"
+                          r"低年级|中年级|高年级|全学段|小学|初中|学段|语文|数学|英语|科学|"
+                          r"道德与法治|体育|音乐|美术|信息科技|学科")
+V32_CONTEXT_RX = re.compile(r"课时|班级|教材|单元|课堂|活动|作业|家长|学生|课文|实验|试卷|情境")
+V32_TRIED_RX = re.compile(r"试过|尝试|改过|做过|方法|做法|目前|已经|以前|原来|之前")
+V32_ASK_RX = re.compile(r"希望|请教|想问|怎么办|如何|建议|帮忙|大家|支招|讨论")
+
+
+def _v32_iso():
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def _v32_load_corpus(me):
+    """读取真实论坛语料：social KV 话题/评论 + legacy posts/replies + task 表。只读。"""
+    with _DB_LOCK, conn() as c:
+        rows = c.execute(
+            "SELECT k,v FROM kv WHERE ns='social' AND (k LIKE 'post_%' OR k LIKE 'cmt_%')"
+        ).fetchall()
+        raw = {}
+        for r in rows:
+            try:
+                raw[r["k"]] = json.loads(r["v"] or "null")
+            except Exception:
+                continue
+        raw = _mod_filter_social(raw, me)
+        legacy_posts = [dict(r) for r in c.execute(
+            "SELECT id,title,body,board,author,created_at,essence FROM posts "
+            "WHERE deleted=0 AND mod_status='approved'"
+        ).fetchall()]
+        legacy_replies = [dict(r) for r in c.execute(
+            "SELECT id,post_id,body,author,created_at FROM replies "
+            "WHERE deleted=0 AND mod_status='approved'"
+        ).fetchall()]
+        tasks = [dict(r) for r in c.execute(
+            "SELECT id,title,body,board,deadline,status,assignee,created_at FROM task"
+        ).fetchall()]
+
+    cmts = {}
+    for k, v in raw.items():
+        if k.startswith("cmt_") and isinstance(v, list):
+            cmts[k[4:]] = [x for x in v if isinstance(x, dict) and not x.get("deleted")]
+    topics = []
+    for k, v in raw.items():
+        if not k.startswith("post_") or not isinstance(v, dict):
+            continue
+        pid = str(v.get("id") or k[5:])
+        clist = cmts.get(pid, [])
+        topics.append({
+            "id": pid,
+            "title": str(v.get("title") or ""),
+            "body": str(v.get("body") or ""),
+            "tags": [str(t) for t in (v.get("tags") or []) if str(t).strip()],
+            "zone": str(v.get("zone") or ""),
+            "board": str(v.get("board") or ""),
+            "author": str(v.get("author") or ""),
+            "at": str(v.get("at") or ""),
+            "essence": bool(v.get("essence") or v.get("pinned")),
+            "views": int(v.get("views") or 0),
+            "likes": len(v.get("likes") or []),
+            "comments": len(clist),
+            "cmts": clist,
+        })
+    topics.sort(key=lambda x: x["at"], reverse=True)
+    return {
+        "topics": topics,
+        "commentThreads": len([v for v in cmts.values() if v]),
+        "legacy_posts": legacy_posts,
+        "legacy_replies": legacy_replies,
+        "tasks": tasks,
+    }
+
+
+def _v32_keywords(corpus, topn=12):
+    """中文 2-4 gram + 教研词表候选统计；所有频次来自真实正文/标题/标签/评论。"""
+    texts = []
+    for t in corpus["topics"]:
+        texts.append((t["title"] + " " + " ".join(t["tags"]) + " " + t["body"][:1200], 3))
+        for cm in t["cmts"]:
+            texts.append((str(cm.get("text") or "")[:600], 1))
+    for p in corpus["legacy_posts"]:
+        texts.append((str(p.get("title") or "") + " " + str(p.get("body") or "")[:600], 2))
+    for r in corpus["legacy_replies"]:
+        texts.append((str(r.get("body") or "")[:600], 1))
+    for tk in corpus["tasks"]:
+        texts.append((str(tk.get("title") or "") + " " + str(tk.get("body") or "")[:400], 1))
+
+    gram = {}
+    lex = {}
+    for text, w in texts:
+        text = str(text).replace(DEMO_TAG, "").replace("演示样例", "")
+        for kw in V32_LEXICON:
+            n = text.count(kw)
+            if n:
+                lex[kw] = lex.get(kw, 0) + min(n, 4) * w
+        for run in re.findall(r"[\u4e00-\u9fff]+", text):
+            for size in (2, 3, 4):
+                for i in range(len(run) - size + 1):
+                    g = run[i:i + size]
+                    if g in V32_STOPWORDS:
+                        continue
+                    gram[g] = gram.get(g, 0) + w
+    scored = {}
+    for kw, n in lex.items():
+        scored[kw] = int(n * 2.2)
+    for g, n in gram.items():
+        if n >= 8 and g not in V32_STOPWORDS:
+            scored[g] = max(scored.get(g, 0), n)
+    items = sorted(scored.items(), key=lambda kv: (-kv[1], -len(kv[0]), kv[0]))
+    kept = []
+    for word, n in items:
+        if len(kept) >= topn:
+            break
+        # 子串去重：若已被更长的同频/高频短语覆盖，则不再单独占位
+        if any(word != other and word in other and m >= n * 0.85 for other, m in kept):
+            continue
+        kept.append((word, n))
+    return [{"word": w, "count": n} for w, n in kept]
+
+
+def _v32_unanswered(topics, limit=8):
+    out = []
+    for t in topics:
+        if t["comments"] == 0:
+            reason = "0 回帖"
+        elif V32_HELP_RX.search(t["title"]):
+            reason = "标题含求助/疑问词"
+        else:
+            continue
+        out.append({
+            "id": t["id"], "title": t["title"], "zone": t["zone"],
+            "zoneName": V32_ZONES.get(t["zone"], (t["zone"] or "未分区",))[0],
+            "author": t["author"], "at": t["at"],
+            "comments": t["comments"], "reason": reason,
+        })
+    # 先按时间倒序，再按「0 回帖优先」稳定排序
+    out.sort(key=lambda x: x["at"], reverse=True)
+    out.sort(key=lambda x: x["comments"] > 0)
+    return out[:limit]
+
+
+def _v32_weekly(corpus):
+    today = datetime.date.today()
+    start = today - datetime.timedelta(days=6)
+    prev_start = start - datetime.timedelta(days=7)
+    days = [(start + datetime.timedelta(days=i)).isoformat() for i in range(7)]
+    daily = {d: {"date": d, "topics": 0, "comments": 0} for d in days}
+    prev_topics = 0
+    for t in corpus["topics"]:
+        day = t["at"][:10]
+        if day in daily:
+            daily[day]["topics"] += 1
+        elif prev_start.isoformat() <= day < start.isoformat():
+            prev_topics += 1
+        for cm in t["cmts"]:
+            cday = str(cm.get("at") or "")[:10]
+            if cday in daily:
+                daily[cday]["comments"] += 1
+    series = [daily[d] for d in days]
+    legacy = sum(1 for p in corpus["legacy_posts"] if str(p.get("created_at") or "")[:10] in daily)
+    tasks = sum(1 for tk in corpus["tasks"] if str(tk.get("created_at") or "")[:10] in daily)
+    total_topics = sum(x["topics"] for x in series)
+    total_comments = sum(x["comments"] for x in series)
+    peak = max(series, key=lambda x: x["topics"] + x["comments"])
+    return {
+        "from": days[0], "to": days[-1], "days": 7,
+        "topics": total_topics, "comments": total_comments,
+        "legacyPosts": legacy, "tasks": tasks,
+        "prevWeekTopics": prev_topics,
+        "deltaTopics": total_topics - prev_topics,
+        "daily": series,
+        "peakDay": peak["date"] if (peak["topics"] + peak["comments"]) else "",
+    }
+
+
+def _v32_insights_data(me, corpus=None):
+    corpus = corpus if corpus is not None else _v32_load_corpus(me)
+    topics = corpus["topics"]
+    total_topics = len(topics)
+    zone_stat = {}
+    for t in topics:
+        z = t["zone"] or "未分区"
+        s = zone_stat.setdefault(z, {"zone": z, "name": V32_ZONES.get(z, (z,))[0],
+                                     "topics": 0, "comments": 0, "views": 0, "essence": 0})
+        s["topics"] += 1
+        s["comments"] += t["comments"]
+        s["views"] += t["views"]
+        s["essence"] += 1 if t["essence"] else 0
+    total_comments = sum(x["comments"] for x in zone_stat.values())
+    top_zones = sorted(zone_stat.values(), key=lambda x: (x["topics"], x["comments"]), reverse=True)[:5]
+    for z in top_zones:
+        z["topicShare"] = round(100.0 * z["topics"] / total_topics, 1) if total_topics else 0.0
+        z["commentShare"] = round(100.0 * z["comments"] / total_comments, 1) if total_comments else 0.0
+    keywords = _v32_keywords(corpus, 12)
+    unanswered = _v32_unanswered(topics, 8)
+    weekly = _v32_weekly(corpus)
+    open_tasks = [tk for tk in corpus["tasks"] if str(tk.get("status") or "") in ("open", "doing", "进行中")]
+    active_days = len({t["at"][:10] for t in topics if t["at"][:10]})
+
+    suggestions = []
+    if top_zones:
+        z = top_zones[0]
+        suggestions.append({
+            "title": "深耕「%s」高活跃话题群" % z["name"],
+            "detail": "该分区承载 %d 个话题、%d 条讨论（占全站话题 %.1f%%），建议在本周内整理一份可复用的校本做法清单，并邀请 %d 位精华帖作者做一次 15 分钟经验分享。"
+                      % (z["topics"], z["comments"], z["topicShare"], z["essence"]),
+            "basis": "基于 social 话题/评论按 zone 统计",
+        })
+    zero_reply = sum(1 for x in unanswered if x["comments"] == 0)
+    if unanswered:
+        first = unanswered[0]
+        suggestions.append({
+            "title": "认领 %d 个待解答话题" % len(unanswered),
+            "detail": "其中 %d 个为 0 回帖；建议优先回应「%s」（%s，%s），并在 48 小时内给出可操作建议，避免提问沉底。"
+                      % (zero_reply, first["title"][:34], first["zoneName"], first["reason"]),
+            "basis": "基于 0 回帖与标题疑问词规则扫描",
+        })
+    if keywords:
+        kws = "、".join(k["word"] for k in keywords[:4])
+        suggestions.append({
+            "title": "围绕高频词组织专题教研",
+            "detail": "真实语料高频词为「%s」；建议以「%s」为主题，把已有 %d 篇相关讨论按「做法—困惑—证据」三栏汇总成一份教研简报。"
+                      % (kws, keywords[0]["word"], keywords[0]["count"]),
+            "basis": "基于标题/标签/正文/评论的中文 n-gram 与教研词表统计",
+        })
+    if weekly["prevWeekTopics"]:
+        trend = "上升" if weekly["deltaTopics"] >= 0 else "回落"
+        suggestions.append({
+            "title": "本周活跃度%s，补足薄弱分区" % trend,
+            "detail": "%s～%s 共新增 %d 个话题、%d 条讨论，较前 7 日%s %d 条话题；峰值在 %s。建议对近 7 日零话题的分区主动发起 1 个引导话题。"
+                      % (weekly["from"], weekly["to"], weekly["topics"], weekly["comments"],
+                         trend, abs(weekly["deltaTopics"]), weekly["peakDay"] or "—"),
+            "basis": "基于近 7 日与前 7 日话题/评论时间分布对比",
+        })
+    if open_tasks:
+        suggestions.append({
+            "title": "联动 %d 项未完成任务与论坛讨论" % len(open_tasks),
+            "detail": "教学任务表中「%s」等任务仍在进行；建议把对应任务说明同步到讨论区，让教研讨论直接沉淀为可交付成果。"
+                      % open_tasks[0]["title"][:28],
+            "basis": "基于 SQLite task 表状态统计",
+        })
+    suggestions = suggestions[:5]
+
+    return {
+        "ok": True,
+        "scope": "social_kv(post_/cmt_) + posts + replies + task（只读离线统计）",
+        "generatedAt": _v32_iso(),
+        "disclaimer": "离线统计与规则引擎生成，未调用外网大模型",
+        "samples": {
+            "socialTopics": total_topics,
+            "socialComments": total_comments,
+            "socialCommentThreads": corpus["commentThreads"],
+            "legacyPosts": len(corpus["legacy_posts"]),
+            "legacyReplies": len(corpus["legacy_replies"]),
+            "tasks": len(corpus["tasks"]),
+            "zonesCovered": len(zone_stat),
+            "activeDays": active_days,
+        },
+        "topZones": top_zones,
+        "keywords": keywords,
+        "unanswered": unanswered,
+        "weeklyActivity": weekly,
+        "suggestions": suggestions,
+    }
+
+
+def h_v32_forum_insights(me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    return _v32_insights_data(me), 200
+
+
+def _v32_bigrams(text):
+    runs = re.findall(r"[\u4e00-\u9fff]+|[A-Za-z0-9+#.-]{2,}", str(text or "").lower())
+    out = set()
+    for run in runs:
+        if len(run) == 1:
+            out.add(run)
+        for i in range(len(run) - 1):
+            out.add(run[i:i + 2])
+    return out
+
+
+def h_v32_post_assist(B, me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    B = B if isinstance(B, dict) else {}
+    title = str(B.get("title") or "").strip()[:200]
+    body = str(B.get("body") or "").strip()[:6000]
+    zone = str(B.get("zone") or "").strip()
+    if not title and not body:
+        return {"ok": False, "error": "请填写标题或正文后再使用 AI 助手"}, 400
+    corpus = _v32_load_corpus(me)
+    topics = corpus["topics"]
+    head = title + " " + body[:1200]
+    tag_counter = {}
+    for t in topics:
+        for tg in t["tags"]:
+            if tg == "演示样例" or DEMO_TAG in tg:
+                continue
+            tag_counter[tg] = tag_counter.get(tg, 0) + 1
+    zone_topic_count = {}
+    for t in topics:
+        if t["zone"]:
+            zone_topic_count[t["zone"]] = zone_topic_count.get(t["zone"], 0) + 1
+
+    # 1) 推荐分区 Top3（按 45 区名称 + 分区关键词与标题/正文匹配）
+    zones = []
+    for zkey, (zname, hints) in V32_ZONES.items():
+        score = 0
+        hits = []
+        if zname in title:
+            score += 7
+            hits.append("标题含「%s」" % zname)
+        elif zname in body[:1500]:
+            score += 3
+            hits.append("正文含「%s」" % zname)
+        for h in hints:
+            if h in title:
+                score += 4
+                hits.append(h)
+            elif h in body[:2000]:
+                score += 2
+                hits.append(h)
+        if zone == zkey:
+            score += 5
+            hits.append("与当前页面分区一致")
+        zones.append({"zone": zkey, "name": zname, "score": score, "hits": hits,
+                      "existing": zone_topic_count.get(zkey, 0)})
+    zones.sort(key=lambda x: (-x["score"], -x["existing"], x["zone"]))
+    top3 = []
+    for z in zones[:3]:
+        conf = min(94, round(100.0 * z["score"] / (z["score"] + 8.0))) if z["score"] else 18
+        if z["hits"]:
+            reason = "命中 %s" % "、".join(dict.fromkeys(z["hits"][:4]))
+        else:
+            reason = "未命中明确关键词，参考该分区已有 %d 个话题" % z["existing"]
+        top3.append({"zone": z["zone"], "name": z["name"], "confidence": conf,
+                     "reason": reason, "existingTopics": z["existing"]})
+
+    # 2) 推荐标签 Top4：已有话题标签权重 + 标题/正文命中
+    tag_scores = {}
+    for tg, n in tag_counter.items():
+        s = min(n, 12) + (5 if tg in title else 0) + (2 if tg in body[:2000] else 0)
+        if s > 2:
+            tag_scores[tg] = s
+    for kw in V32_LEXICON:
+        if kw in title or kw in body[:2000]:
+            s = 6 if kw in title else 3
+            tag_scores[kw] = tag_scores.get(kw, 0) + s
+    tags = [{"tag": k, "source": "命中已有话题标签" if k in tag_counter else "来自标题/正文关键词"}
+            for k, _ in sorted(tag_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:4]]
+    fallback_kw = _v32_keywords({"topics": [
+        {"title": title, "body": body, "tags": [], "cmts": []}
+    ], "legacy_posts": [], "legacy_replies": [], "tasks": []}, 4)
+    for kw in fallback_kw:
+        if len(tags) >= 4:
+            break
+        if kw["word"] not in [x["tag"] for x in tags]:
+            tags.append({"tag": kw["word"], "source": "标题/正文关键词"})
+
+    # 3) 相似话题 Top3（字符二元组 Jaccard + 重合度，用于去重与关联阅读）
+    qbig = _v32_bigrams(title + " " + body[:1200])
+    qhead = _v32_bigrams(title or body[:120])
+    sims = []
+    for t in topics:
+        tbig = _v32_bigrams(t["title"] + " " + " ".join(t["tags"]) + " " + t["body"][:1200])
+        if not qbig or not tbig:
+            continue
+        inter = len(qbig & tbig)
+        union = len(qbig | tbig)
+        jac = inter / union if union else 0.0
+        overlap = inter / min(len(qbig), len(tbig)) if min(len(qbig), len(tbig)) else 0.0
+        themed = _v32_bigrams(t["title"])
+        head_hit = len(qhead & themed) / min(len(qhead), len(themed)) if (qhead and themed) else 0.0
+        sim = 0.55 * jac + 0.30 * overlap + 0.15 * head_hit
+        if sim > 0.02:
+            sims.append({
+                "id": t["id"], "title": t["title"], "zone": t["zone"],
+                "zoneName": V32_ZONES.get(t["zone"], (t["zone"] or "未分区",))[0],
+                "author": t["author"], "similarity": round(sim, 3),
+                "similarityPct": min(99, int(round(sim * 100))),
+            })
+    sims.sort(key=lambda x: (-x["similarity"], x["id"]))
+    similar = sims[:3]
+
+    # 4) 标题与正文结构建议（基于真实输入检查）
+    title_tips = []
+    if len(title) < 8:
+        title_tips.append("标题偏短（%d 字），建议写清「教学场景 + 具体问题」，例如「三年级分数初步认识，怎么设计分层练习？」" % len(title))
+    elif len(title) > 42:
+        title_tips.append("标题偏长（%d 字），建议压缩到 12～30 字，把背景细节移到正文" % len(title))
+    if not re.search(r"怎么|如何|为什么|怎么办|哪些|建议|经验|分享|做法|清单|吗[？?]", title):
+        title_tips.append("标题可补上讨论焦点（怎么 / 如何 / 经验分享），让同事一眼看出想讨论什么")
+    if not V32_STAGE_RX.search(title):
+        title_tips.append("标题未体现学段或学科，建议加上「四年级语文」「三年级科学」等信息，提高被同事检索到的概率")
+    if not title_tips:
+        title_tips.append("标题已包含场景与讨论焦点，可考虑补一个具体课时或教材版本，进一步提升回帖率")
+
+    struct_tips = []
+    if len(body) < 60:
+        struct_tips.append("正文偏短（%d 字），建议补充背景、已尝试的做法和希望获得的帮助" % len(body))
+    if not V32_STAGE_RX.search(body):
+        struct_tips.append("建议补充学段 / 学科信息（如「四年级语文」「全学段科学」）")
+    if not V32_CONTEXT_RX.search(body):
+        struct_tips.append("建议补充具体情境（课时长度、班级情况、教材版本或真实案例）")
+    if not V32_TRIED_RX.search(body):
+        struct_tips.append("建议列出已尝试的做法与效果，便于同事针对性支招")
+    if not V32_ASK_RX.search(body):
+        struct_tips.append("建议明确希望同事提供的帮助（教学设计 / 评价量规 / 资源清单）")
+    if len(body) > 120 and "\n" not in body:
+        struct_tips.append("正文较长但未分段，建议用「背景 / 尝试 / 困惑」小标题或列表组织")
+    if not struct_tips:
+        struct_tips.append("正文结构较完整，发布前可再附一份学生作品或课堂记录作为佐证")
+
+    return {
+        "ok": True,
+        "scope": "social_kv(post_/cmt_) + posts + replies + task（只读离线规则匹配）",
+        "generatedAt": _v32_iso(),
+        "disclaimer": "离线统计与规则引擎生成，未调用外网大模型",
+        "input": {"title": title, "zone": zone, "bodyLength": len(body)},
+        "recommendedZones": top3,
+        "recommendedTags": tags,
+        "similarTopics": similar,
+        "titleTips": title_tips[:4],
+        "structureTips": struct_tips[:5],
+    }, 200
+
+
+def h_v32_forum_ask(q, me):
+    if not me:
+        return {"ok": False, "error": "请先登录"}, 403
+    qv = (q or {}).get("q")
+    question = str(qv[0] if isinstance(qv, list) and qv else (qv or "")).strip()[:200]
+    if not question:
+        return {"ok": False, "error": "请输入想问的问题关键词"}, 400
+    corpus = _v32_load_corpus(me)
+    topics = corpus["topics"]
+    insights = _v32_insights_data(me, corpus)
+    keywords = insights["keywords"]
+    top_kw = "、".join(k["word"] for k in keywords[:8]) or "教学设计、作业、家校沟通"
+
+    def cite(t):
+        return {
+            "id": t["id"], "title": t["title"], "zone": t["zone"],
+            "zoneName": V32_ZONES.get(t["zone"], (t["zone"] or "未分区",))[0],
+            "author": t["author"], "at": t["at"],
+        }
+
+    def dedup_cites(ts):
+        out, seen = [], set()
+        for t in ts:
+            if t["id"] not in seen:
+                seen.add(t["id"])
+                out.append(cite(t))
+        return out[:5]
+
+    intent = None
+    for name, rx in (
+        ("top_authors", r"谁最活跃|活跃作者|贡献最多|谁发得多|积极参与|活跃教师|哪位同事"),
+        ("active_zones", r"哪个分区|哪些分区|最活跃的分区|最活跃板块|活跃板块|讨论最多|热门板块|哪个板块|分区排名"),
+        ("unanswered", r"未解答|没人回|待解答|没有回复|待认领|悬而未决"),
+        ("homework", r"作业|分层练习|练习设计|课后练"),
+        ("essence", r"精华|精品帖|优秀帖|推荐帖|好帖"),
+        ("keywords", r"热词|关键词|都在聊|热门话题|聊什么|关注的是"),
+        ("recent", r"最近|最新|本周|近期|新帖|有什么新"),
+    ):
+        if re.search(rx, question):
+            intent = name
+            break
+
+    answer, cited, matched = "", [], False
+    if intent == "active_zones":
+        zs = insights["topZones"]
+        if zs:
+            z = zs[0]
+            parts = ["按真实 social 话题/评论统计，当前最活跃的是「%s」：%d 个话题、%d 条讨论，占全站话题 %.1f%%。"
+                     % (z["name"], z["topics"], z["comments"], z["topicShare"])]
+            parts.append("前五分区依次为：" + "；".join(
+                "%s（%d 话题 / %d 讨论）" % (x["name"], x["topics"], x["comments"]) for x in zs))
+            parts.append("全站共 %d 个分区有话题，%d 个话题、%d 条评论。" %
+                         (insights["samples"]["zonesCovered"],
+                          insights["samples"]["socialTopics"], insights["samples"]["socialComments"]))
+            answer = " ".join(parts)
+            cited = dedup_cites([t for t in topics if t["zone"] == z["zone"]][:3])
+            matched = True
+    elif intent == "unanswered":
+        ua = insights["unanswered"]
+        if ua:
+            zero = sum(1 for x in ua if x["comments"] == 0)
+            answer = "扫描真实话题与回帖后，共发现 %d 个待解答话题（其中 %d 个 0 回帖，其余标题含求助/疑问词）。建议优先回应：「%s」。"
+            answer = answer % (len(ua), zero, "」「".join(x["title"][:26] for x in ua[:3]))
+            by_id = {t["id"]: t for t in topics}
+            cited = dedup_cites([by_id[x["id"]] for x in ua if x["id"] in by_id])
+            matched = True
+        else:
+            answer = "当前论坛没有待解答话题，所有问题都已有讨论。"
+            matched = True
+    elif intent == "homework":
+        hits = [t for t in topics if "作业" in (t["title"] + " ".join(t["tags"]))
+                or "作业" in t["body"]
+                or any("作业" in str(c.get("text") or "") for c in t["cmts"])]
+        # 标题/标签命中优先，其次是讨论热度，避免正文顺带提及的话题排在前面
+        hits.sort(key=lambda t: (("作业" in (t["title"] + " ".join(t["tags"]))),
+                                 t["comments"], t["likes"]), reverse=True)
+        if hits:
+            cmt_total = sum(t["comments"] for t in hits)
+            answer = "论坛里共有 %d 条与「作业」相关的真实讨论（合计 %d 条回帖），涵盖分层作业、作业设计与批改反馈等主题：%s。"
+            answer = answer % (len(hits), cmt_total, "；".join("「%s」" % t["title"][:26] for t in hits[:3]))
+            cited = dedup_cites(hits[:5])
+            matched = True
+    elif intent == "essence":
+        hits = [t for t in topics if t["essence"]]
+        legacy = [p for p in corpus["legacy_posts"] if p.get("essence")]
+        if hits:
+            answer = "当前有 %d 条精华话题（另含旧版 %d 条精华帖），按最近发布列出供参考：%s。"
+            answer = answer % (len(hits), len(legacy), "；".join("「%s」" % t["title"][:26] for t in hits[:4]))
+            cited = dedup_cites(hits[:5])
+            matched = True
+    elif intent == "top_authors":
+        authors = {}
+        for t in topics:
+            if t["author"] and DEMO_TAG not in t["author"]:
+                a = authors.setdefault(t["author"], {"topics": 0, "comments": 0, "sample": t})
+                a["topics"] += 1
+            for c in t["cmts"]:
+                name = str(c.get("author") or "")
+                if name and DEMO_TAG not in name:
+                    a = authors.setdefault(name, {"topics": 0, "comments": 0, "sample": t})
+                    a["comments"] += 1
+        ranked = sorted(authors.items(), key=lambda kv: -(kv[1]["topics"] + kv[1]["comments"]))[:5]
+        if ranked:
+            answer = "按真实话题数与评论数合计，最活跃的贡献者是：" + "；".join(
+                "%s（%d 话题 / %d 评论）" % (name, v["topics"], v["comments"]) for name, v in ranked)
+            answer += "。共 %d 位成员参与过讨论。" % len(authors)
+            cited = dedup_cites([v["sample"] for _, v in ranked[:5]])
+            matched = True
+    elif intent == "keywords":
+        if keywords:
+            answer = "基于全部话题标题、标签、正文与评论的离线统计，当前高频教学关键词为：" + "、".join(
+                "%s（%d）" % (k["word"], k["count"]) for k in keywords[:8]) + "。"
+            by_word = {k["word"]: [t for t in topics if k["word"] in (t["title"] + " ".join(t["tags"]) + t["body"])]
+                       for k in keywords[:3]}
+            cited = dedup_cites([t for arr in by_word.values() for t in arr[:2]])
+            matched = True
+    elif intent == "recent":
+        recent = topics[:5]
+        if recent:
+            answer = "%s～%s 本周新增 %d 个话题、%d 条讨论；最近发布的真实话题包括：%s。" % (
+                insights["weeklyActivity"]["from"], insights["weeklyActivity"]["to"],
+                insights["weeklyActivity"]["topics"], insights["weeklyActivity"]["comments"],
+                "；".join("「%s」" % t["title"][:26] for t in recent[:3]))
+            cited = dedup_cites(recent)
+            matched = True
+
+    if not matched:
+        # 通用检索：按问题词元在标题/标签/正文/评论里的真实命中打分
+        qgrams = _v32_bigrams(question)
+        stop_q = {"怎么", "什么", "如何", "哪些", "是否", "可以", "我们", "关于", "有没有", "请问", "一下", "这个", "那个"}
+        qgrams = {g for g in qgrams if g not in stop_q}
+        hits = []
+        for t in topics:
+            hay_title = _v32_bigrams(t["title"] + " " + " ".join(t["tags"]))
+            hay_body = _v32_bigrams(t["body"][:1200] + " " + " ".join(str(c.get("text") or "")[:300] for c in t["cmts"]))
+            s = 3.0 * len(qgrams & hay_title) + 1.0 * len(qgrams & hay_body)
+            if s > 0:
+                hits.append((s, t))
+        hits.sort(key=lambda x: x[1]["at"], reverse=True)
+        hits.sort(key=lambda x: -x[0])
+        strong = [t for s, t in hits if s >= 3.0 and len(qgrams & _v32_bigrams(t["title"])) >= 1]
+        if strong:
+            chosen = [t for s, t in hits[:5]]
+            answer = "在真实论坛语料中找到 %d 条与「%s」相关的讨论（按标题/标签/正文/回帖命中排序），可参考以下同事的原帖：%s。"
+            answer = answer % (len(hits), question[:30], "；".join("「%s」" % t["title"][:26] for t in chosen[:3]))
+            cited = dedup_cites(chosen)
+            matched = True
+        else:
+            answer = ("未在论坛真实数据中找到与「%s」相关的内容。为避免编造，这里不生成猜测答案。"
+                      "可以试试这些真实高频关键词：%s；或问「哪个分区最活跃」「有哪些未解答的问题」「关于作业设计有哪些讨论」「最近有哪些精华帖」「谁最活跃」。"
+                      ) % (question[:40], top_kw)
+            cited = []
+
+    return {
+        "ok": True,
+        "answer": answer,
+        "cites": cited,
+        "method": "offline-rag",
+        "scope": "social_kv(post_/cmt_) + posts + replies + task（只读离线规则引擎）",
+        "generatedAt": _v32_iso(),
+        "disclaimer": "离线统计与规则引擎生成，未调用外网大模型",
+        "matched": matched,
+        "suggestions": keywords[:6],
     }, 200
 
 

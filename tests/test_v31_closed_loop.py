@@ -260,15 +260,15 @@ def main():
         try:
             # ---------- 0. 版本口径 ----------
             st, ping = req(base, "/ping")
-            check("GET /api/ping version=31.0", st == 200 and ping.get("version") == "31.0", ping.get("version"))
+            check("GET /api/ping version=32.0", st == 200 and ping.get("version") == "32.0", ping.get("version"))
             st, h = req(base, "/health")
-            check("GET /api/health ver=31.0", st == 200 and h.get("ver") == "31.0", h.get("ver"))
+            check("GET /api/health ver=32.0", st == 200 and h.get("ver") == "32.0", h.get("ver"))
             st, hz = req(base, "/healthz")
-            check("GET /api/healthz ver=31.0", st == 200 and hz.get("ver") == "31.0", hz.get("ver"))
+            check("GET /api/healthz ver=32.0", st == 200 and hz.get("ver") == "32.0", hz.get("ver"))
             st, fs = req(base, "/forum/stats")
-            check("GET /api/forum/stats version=31.0", st == 200 and fs.get("version") == "31.0", fs.get("version"))
+            check("GET /api/forum/stats version=32.0", st == 200 and fs.get("version") == "32.0", fs.get("version"))
             st, om = req(base, "/open/meta")
-            check("GET /api/open/meta version=31.0", st == 200 and om.get("version") == "31.0", om.get("version"))
+            check("GET /api/open/meta version=32.0", st == 200 and om.get("version") == "32.0", om.get("version"))
             st, em = req(base, "/export/meta")
             check("GET /api/export/meta 游客 403", st == 403 and not em.get("ok"), st)
 
@@ -283,7 +283,7 @@ def main():
             teacher2 = r.get("token") if st == 200 and r.get("ok") else None
             check("管理员登录 + 双教师注册", bool(admin and teacher and teacher2))
             st, em = req(base, "/export/meta", token=admin)
-            check("GET /api/export/meta version=31.0", st == 200 and em.get("version") == "31.0", em.get("version"))
+            check("GET /api/export/meta version=32.0", st == 200 and em.get("version") == "32.0", em.get("version"))
 
             st, guest_posts = req(base, "/posts")
             st2, guest_kv = req(base, "/kv?ns=social")

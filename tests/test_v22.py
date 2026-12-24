@@ -130,7 +130,7 @@ def main():
     appjs = read("js/app.js")
     v22css = read("css/v22.css")
 
-    check("server.py 版本号为 31.0", 'VERSION = "31.0"' in srv)
+    check("server.py 版本号为 31.0", 'VERSION = "32.0"' in srv)
     check("server.py 注册 /v22 与 /v22/act", 'p == "/v22"' in srv and 'p == "/v22/act"' in srv)
     check("server.py 注册 /ai/summarize 与 /ai/classify",
           'p == "/ai/summarize"' in srv and 'p == "/ai/classify"' in srv)
@@ -381,7 +381,7 @@ def main():
     proc, base, tmp, data = start_server()
     try:
         st, ping = call(base, "GET", "/ping")
-        check("GET /api/ping 返回 31.0", st == 200 and ping.get("version") == "31.0", str(ping))
+        check("GET /api/ping 返回 32.0", st == 200 and ping.get("version") == "32.0", str(ping))
         st, _bk = call(base, "GET", "/backups")
         check("未登录读备份列表被拒 403", st == 403, st)
 

@@ -365,8 +365,10 @@
       +     '<span class="dz-tip">可拖拽文件到弹窗，或 Ctrl+V 粘贴截图；超过 100MB 请传网盘后贴链接</span></div>'
       +     '<div id="dz-f-slot"></div>' : '')
       +   '<p class="dz-tip">发布后话题会同时出现在「' + esc(cfg.t) + ' · 讨论区」与 nhj（' + esc(BOARD_NAME[cfg.board]) + '板块），可在详情里回帖、点赞。</p>'
+      +   '<div id="dz-ai-out"></div>'
       + '</div>'
-      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      + '<div class="modal-foot"><button type="button" class="btn sm" data-act="dz-ai-assist">AI 助手</button>'
+      + '<button class="btn" data-act="close-modal">取消</button>'
       + '<button class="btn primary" data-act="dz-submit">发布话题</button></div>';
     if(typeof openModal === 'function') openModal(h, true);
     // v26.0：讨论区发帖附件队列。复用 window.FA，但用独立 scope 避免与社区发帖队列串台。
@@ -452,12 +454,14 @@
     if(!cfg) return;
     var title = String((document.getElementById('dz-f-title') || {}).value || '').trim();
     var body = String((document.getElementById('dz-f-body') || {}).value || '').trim();
+    var tags = String((document.getElementById('dz-f-tags') || {}).value || '').split(/[,，\s]+/)
+      .map(function(x){ return x.replace(/^#/, '').trim(); }).filter(Boolean).slice(0, 6);
     if(title.length < 4){ toast('标题至少写 4 个字，说清楚要讨论什么'); return; }
     if(body.length < 4 && !(window.FA && FA.list('dz').length)){ toast('正文再补充一点背景吧'); return; }
     var now = nowIso();
     var pid = 'p_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     var p = {
-      id: pid, board: cfg.board, zone: zone, title: title, body: body, tags: [],
+      id: pid, board: cfg.board, zone: zone, title: title, body: body, tags: tags,
       author: meName(), at: now, updatedAt: now, likes: [], reacts: {}, views: 0,
       attach: null, attaches: [], pollId: ''
     };
