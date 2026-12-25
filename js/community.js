@@ -791,7 +791,7 @@
      社区页面状态
      ========================================================== */
   var C = {
-    board: 'all', tag: '', sort: 'new', q: '', page: 1, techSub: 'all',
+    board: 'all', tag: '', sort: 'active', replySort: 'asc', since: '', sinceDays: '', q: '', page: 1, techSub: 'all',
     openId: null, reply: null, collapse: {},
     pollPick: {}, pollDraft: {},
     form: null, editing: null, _afterEdit: null, _deep: ''
@@ -816,6 +816,10 @@
       if(C.board !== 'all' && bkey(p.board) !== C.board && !q) return false;
       if(C.board === 'tech' && !q && C.techSub && C.techSub !== 'all' && techSubOf(p) !== C.techSub) return false;
       if(C.tag && (p.tags || []).indexOf(C.tag) < 0) return false;
+      if(C.since){
+        var act0 = postActivity(p);
+        if(String(act0.lastAt || p.at || '').slice(0, 10) < C.since) return false;
+      }
       if(C.sort === 'essence' && !p.essence) return false;
       if(C.sort === 'poll' && !p.pollId) return false;
       var hasBest = !!(Social.bests[p.id] && Social.bests[p.id].cid);
@@ -834,8 +838,11 @@
     }
     list.sort(function(a, b){
       if(!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
-      if(C.sort === 'hot') return hot(b) - hot(a);
-      return String(b.at || '').localeCompare(String(a.at || ''));
+      if(C.sort === 'hot') return hot(b) - hot(a) || String(postActivity(b).lastAt || '').localeCompare(String(postActivity(a).lastAt || ''));
+      if(C.sort === 'new') return String(b.at || '').localeCompare(String(a.at || ''));
+      /* v32.0 修订 313：默认「最新回复优先」——有回复的话题按最后回复时间顶到前面 */
+      return String(postActivity(b).lastAt || b.at || '').localeCompare(String(postActivity(a).lastAt || a.at || ''))
+        || String(b.at || '').localeCompare(String(a.at || ''));
     });
     return list;
   }
@@ -845,11 +852,28 @@
     var replies = (Social.cmts[p.id] || []).filter(function(c){ return c && !c.deleted; }).length;
     return { likes: likes, reacts: reacts, replies: replies };
   }
+  /* 话题最后活动时间：取最后一条未删回复的时间 / 作者 / 摘要，无回复则回落发布时间 */
+  function postActivity(p){
+    var arr = (Social.cmts[p.id] || []).filter(function(c){ return c && !c.deleted; });
+    var last = null;
+    for(var i = 0; i < arr.length; i++){
+      if(!last || String(arr[i].at || '') >= String(last.at || '')) last = arr[i];
+    }
+    return {
+      lastAt: last ? String(last.at || '') : String(p.at || ''),
+      lastBy: last ? String(last.author || '') : String(p.author || ''),
+      lastText: last ? String(last.text || '').replace(/\s+/g, ' ').slice(0, 60) : '',
+      replies: arr.length
+    };
+  }
   function pageCount(n){ return Math.max(1, Math.ceil(n / PAGE)); }
 
   function postCardHtml(p, i, me){
     var bd = BOARDS[bkey(p.board)] || BOARDS.edu;
     var st = postStats(p);
+    var act = postActivity(p);
+    var rd = (window.Net && Net.me && Social.userProfile(Net.me.name).ntfReadAt) || '';
+    var isNew = st.replies > 0 && (!rd || act.lastAt > rd);
     var excerpt = String(p.body || '').replace(/\s+/g, ' ').slice(0, 110);
     var tags = (p.tags || []).map(function(t){
       return '<button type="button" class="cm-tag" data-act="cm-tag" data-t="' + esc(t) + '">#' + esc(tagLabel(t)) + '</button>';
@@ -866,6 +890,7 @@
       +     legacyFlag(p)
       +     (p.pinned ? '<span class="cm-flag pin">置顶</span>' : '')
       +     (p.essence ? '<span class="cm-flag ess">' + (window.icon ? icon('star') : '') + '精华</span>' : '')
+      +     (isNew ? '<span class="cm-flag newrep">新回复</span>' : '')
       +     (p.status === 'pending' ? '<span class="cm-flag pend">待审核</span>' : '')
       +     (p.status === 'rejected' ? '<span class="cm-flag rej" title="' + esc(p.modReason || '') + '">已退回' + (p.modReason ? '：' + esc(String(p.modReason).slice(0, 16)) : '') + '</span>' : '')
       +     ((p.status === 'taken_down' || p.status === 'archived') ? '<span class="cm-flag rej">已下架</span>' : '')
@@ -880,9 +905,15 @@
       +     modChip(p.board, p.author)
       +     roleChip(p.author) + realChip(p.author)
       +     levelChip(p.author)
-      +     '<span class="cm-dot">·</span><time>' + ago(p.at) + '</time>'
+      +     '<span class="cm-dot">·</span><time title="' + esc(String(p.at || '').replace('T', ' ').slice(0, 16)) + '">' + ago(p.at) + '</time>'
       +     (tags ? '<span class="cm-tags">' + tags + '</span>' : '')
       +     ((p.author === me || isAdmin()) ? '<span class="cm-card-ops"><button type="button" class="cm-op-btn" data-act="cm-edit" data-id="' + esc(p.id) + '">编辑</button><button type="button" class="cm-op-btn danger" data-act="cm-del" data-id="' + esc(p.id) + '">删除</button></span>' : '')
+      +   '</div>'
+      +   '<div class="cm-post-last" title="最后回复时间 ' + esc(String(act.lastAt || '').replace('T', ' ').slice(0, 16)) + '">'
+      +     (st.replies
+      ? ('<span class="cm-last-dot" aria-hidden="true"></span>最后回复 <b>' + esc(act.lastBy) + '</b> · <time>' + ago(act.lastAt) + '</time>'
+        + (act.lastText ? '<span class="cm-last-ex">：' + esc(act.lastText) + '</span>' : ''))
+      : ('<span class="cm-last-none">暂无回复 · 发布 ' + ago(p.at) + '</span>'))
       +   '</div>'
       + '</div>'
       + '<div class="cm-post-side" aria-hidden="true">'
@@ -1046,12 +1077,18 @@
       +     '<input id="cm-q" type="search" placeholder="搜索话题、标签或作者…" value="' + esc(C.q) + '" aria-label="搜索话题">'
       +   '</div>'
       +   '<select id="cm-sort" class="cm-sort" aria-label="排序方式">'
+      +     '<option value="active"' + (C.sort === 'active' ? ' selected' : '') + '>最新回复（默认）</option>'
       +     '<option value="new"' + (C.sort === 'new' ? ' selected' : '') + '>最新发布</option>'
       +     '<option value="hot"' + (C.sort === 'hot' ? ' selected' : '') + '>按热度</option>'
       +     '<option value="essence"' + (C.sort === 'essence' ? ' selected' : '') + '>只看精华</option>'
       +     '<option value="poll"' + (C.sort === 'poll' ? ' selected' : '') + '>只看投票</option>'
       +     '<option value="solved"' + (C.sort === 'solved' ? ' selected' : '') + '>只看已解决</option>'
       +     '<option value="unsolved"' + (C.sort === 'unsolved' ? ' selected' : '') + '>只看待解决</option>'
+      +   '</select>'
+      +   '<select id="cm-since" class="cm-sort" aria-label="按时间筛选">'
+      +     [['', '全部时间'], ['7', '近 7 天'], ['30', '近 30 天'], ['90', '近 90 天']].map(function(x){
+        return '<option value="' + x[0] + '"' + (String(C.sinceDays || '') === x[0] ? ' selected' : '') + '>' + x[1] + '</option>';
+      }).join('')
       +   '</select>'
       +   '<div class="cm-view">'
       +     '<button type="button" class="cm-cta" data-act="cm-new">' + (window.icon ? icon('plus') : '') + '发起话题</button>'
@@ -1131,6 +1168,15 @@
           }
           C._deepPending = false;
           if(C.openId !== dp) Actions['cm-open']({ id: dp });
+          /* v32.0 修订 313：支持 #/community?post=ID&cmt=CID 直达具体楼层 */
+          var cm = /(?:^|&)cmt=([^&]+)/.exec(S.query || '');
+          if(cm){
+            var cid = decodeURIComponent(cm[1]);
+            setTimeout(function(){
+              var node = document.getElementById('cmc-' + cid);
+              if(node && node.scrollIntoView) node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 180);
+          }
         })(0);
       }
     }
@@ -1287,6 +1333,7 @@
         + '<button type="button" class="cm-c-op' + (liked ? ' on' : '') + '" data-act="cm-clike" data-id="' + esc(c.id) + '" aria-pressed="' + (liked ? 'true' : 'false') + '">'
         + (window.icon ? icon('heart') : '') + '<span>' + (likes.length ? likes.length : '赞') + '</span></button>'
         + '<button type="button" class="cm-c-op" data-act="cm-creply" data-id="' + esc(c.id) + '">' + (window.icon ? icon('msg') : '') + '<span>回复</span></button>'
+        + '<button type="button" class="cm-c-op" data-act="cm-cshare" data-id="' + esc(c.id) + '" data-pid="' + esc(post.id) + '" title="复制直达本楼层链接">楼层链接</button>'
         + reactBar('cmt', c.id, c.reacts, me)
         + (kids.length ? '<button type="button" class="cm-c-op cm-c-fold" data-act="cm-fold" data-id="' + esc(c.id) + '">' + (collapsed ? '展开 ' + kids.length + ' 条回复' : '收起回复') + '</button>' : '')
         + ((post.author === me || canMod) ? (isBest
@@ -1309,7 +1356,8 @@
       +     roleChip(c.author) + realChip(c.author)
       +     (isAuthor ? '<span class="cm-c-owner">楼主</span>' : '')
       +     (isBest ? '<span class="cm-best-flag">' + (window.icon ? icon('check') : '') + '最佳答案</span>' : '')
-      +     '<time>' + ago(c.at) + '</time></div>'
+      +     (c._floor ? '<span class="cm-c-floor">#' + c._floor + ' 楼</span>' : '')
+      +     '<time title="' + esc(String(c.at || '').replace('T', ' ').slice(0, 16)) + '">' + ago(c.at) + '</time></div>'
       +   body
       +   (!c.deleted && c.attaches && c.attaches.length ? '<div class="cm-c-atts">' + (window.FA ? FA.renderAttaches(c.attaches, { compact: true }) : '') + '</div>' : '')
       +   ops
@@ -1318,16 +1366,24 @@
       + '</div>';
   }
   function buildTree(list){
+    /* v32.0 修订 313：回复显式按时间排序（默认正序按楼层，可切倒序最新在前） */
+    var asc = C.replySort !== 'desc';
+    var sorted = list.slice().sort(function(a, b){
+      return asc
+        ? String(a.at || '').localeCompare(String(b.at || ''))
+        : String(b.at || '').localeCompare(String(a.at || ''));
+    });
     var map = {}, roots = [];
-    list.forEach(function(c){
+    sorted.forEach(function(c){
       if(!c || !c.id) return;
       map[c.id] = Object.assign({}, c, { _kids: [] });
     });
-    list.forEach(function(c){
+    var floor = 0;
+    sorted.forEach(function(c){
       var n = c && map[c.id];
       if(!n) return;
       if(c.parent && map[c.parent] && c.parent !== c.id) map[c.parent]._kids.push(n);
-      else roots.push(n);
+      else { n._floor = ++floor; roots.push(n); }
     });
     return roots;
   }
@@ -1380,7 +1436,8 @@
       +   '<time>' + ago(bestC.at) + '</time></div>'
       + '<div class="cm-best-text">' + textHtml(bestC.text) + '</div>'
       + '</div>' : '';
-    return '<section class="cm-comments"><div class="cm-sec-h"><h4>' + (window.icon ? icon('msg') : '') + '评论与回复 <i>' + total + '</i></h4><span>支持楼中楼多层回复 · 点击「回复」针对某一条继续讨论</span></div>'
+    return '<section class="cm-comments"><div class="cm-sec-h"><h4>' + (window.icon ? icon('msg') : '') + '评论与回复 <i>' + total + '</i></h4><span>支持楼中楼多层回复 · 点击「回复」针对某一条继续讨论</span>'
+      + '<button type="button" class="cm-c-sortbtn" data-act="cm-reply-sort" title="切换回复时间排序">' + (C.replySort === 'desc' ? '最新在前 ↓' : '按时间正序 ↑') + '</button></div>'
       + (hidden ? '<div class="cm-block-note">' + (window.icon ? icon('shield') : '') + '已按你的屏蔽设置隐藏 ' + hidden + ' 条评论 · <button type="button" class="cm-link" data-act="route" data-route="profile">管理屏蔽</button></div>' : '')
       + bestBox + form + body + '</section>';
   }
@@ -1632,7 +1689,8 @@
     C.page = 1;
     App.render();
   };
-  Actions['cm-clear'] = function(){ C.tag = ''; C.q = ''; C.sort = 'new'; C.page = 1; C.akind = 'all'; App.render(); };
+  Actions['cm-clear'] = function(){ C.tag = ''; C.q = ''; C.sort = 'active'; C.since = ''; C.sinceDays = ''; C.replySort = 'asc'; C.page = 1; C.akind = 'all'; App.render(); };
+  Actions['cm-reply-sort'] = function(){ C.replySort = C.replySort === 'desc' ? 'asc' : 'desc'; refreshDetail(false); };
   Actions['cm-akind'] = function(ds){ C.akind = ds.k || 'all'; C.page = 1; App.render(); };
   Actions['cm-page'] = function(ds){
     var all = visiblePosts(), pages = pageCount(all.length);
@@ -1866,7 +1924,8 @@
     C.reply = null;
     C.pollPick = {};
     p.views = (p.views || 0) + 1;
-    if(isServer()) Net.req('kv', { method: 'POST', body: { ns: NS, k: 'post_' + p.id, v: p } }).catch(function(){});
+    /* 修订 313：访客只读，不触发需登录的 KV 写入（避免无意义 403） */
+    if(isServer() && Net.token) Net.req('kv', { method: 'POST', body: { ns: NS, k: 'post_' + p.id, v: p } }).catch(function(){});
     openModal('<div class="modal-head"><h3>' + (window.icon ? icon('msg') : '') + '话题详情</h3><button class="x" data-act="cm-close" aria-label="关闭">×</button></div>' + detailHtml(p), true);
     var box = document.querySelector('#modal-host .modal');
     if(box) box.classList.add('cm-detail-modal');
@@ -1943,6 +2002,10 @@
   Actions['cm-share'] = function(ds){
     var url = postUrl(ds.id);
     copyText(url, '话题链接已复制，发给同事即可直达');
+  };
+  Actions['cm-cshare'] = function(ds){
+    var url = postUrl(ds.pid) + '&cmt=' + encodeURIComponent(ds.id || '');
+    copyText(url, '楼层链接已复制，打开即可定位到这条回复');
   };
   function copyText(txt, msg){
     try{
@@ -2103,6 +2166,10 @@
         if(ta) ta.value = '';
         if(window.FA) FA.clear('comment');
         refreshDetail(true);
+        setTimeout(function(){
+          var node = document.getElementById('cmc-' + c.id);
+          if(node && node.scrollIntoView) node.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 60);
         Social.syncBadges(meName());
         if(typeof window.confetti === 'function') window.confetti(10);
       }, function(e){ toast(e.message || '评论保存失败'); });
@@ -2813,9 +2880,16 @@
     }, 220);
   });
   document.addEventListener('change', function(e){
-    if(!e.target || e.target.id !== 'cm-sort') return;
-    C.sort = e.target.value || 'new'; C.page = 1;
-    refreshList();
+    if(!e.target) return;
+    if(e.target.id === 'cm-sort'){
+      C.sort = e.target.value || 'active'; C.page = 1;
+      refreshList();
+    }else if(e.target.id === 'cm-since'){
+      C.sinceDays = e.target.value || '';
+      C.since = C.sinceDays ? new Date(Date.now() - (+C.sinceDays) * 86400000).toISOString().slice(0, 10) : '';
+      C.page = 1;
+      refreshList();
+    }
   });
 
   /* ==========================================================

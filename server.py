@@ -1789,7 +1789,7 @@ def h_user_role(uid_, body, me):
     return {"ok": True}
 
 
-def post_row(r, replies=0, likes=0, liked=False, marked=False):
+def post_row(r, replies=0, likes=0, liked=False, marked=False, last_at="", last_by="", last_excerpt=""):
     return {"id": r["id"], "title": r["title"], "body": r["body"], "board": r["board"],
             "tags": [t for t in (r["tags"] or "").split(",") if t],
             "author": r["author"], "views": r["views"], "pinned": bool(r["pinned"]),
@@ -1803,7 +1803,10 @@ def post_row(r, replies=0, likes=0, liked=False, marked=False):
             "modReason": (r["mod_reason"] if "mod_reason" in r.keys() else "") or "",
             "deleted": bool(r["deleted"]) if "deleted" in r.keys() else False,
             "deletedAt": (r["deleted_at"] if "deleted_at" in r.keys() else "") or "",
-            "attach": _load_attach(r), "replies": replies}
+            "attach": _load_attach(r), "replies": replies,
+            "lastReplyAt": last_at or r["created_at"],
+            "lastReplyBy": last_by or r["author"],
+            "lastReplyExcerpt": last_excerpt or ""}
 
 
 def _load_attach(r):
@@ -1835,12 +1838,13 @@ def h_posts(q, me=None):
         limit = 0
     limit = 0 if limit <= 0 else min(limit, 60)
     board = str(one("board", "all") or "all")
-    sort = str(one("sort", "new") or "new")
+    sort = str(one("sort", "active") or "active")
     words = _terms(one("q", ""))
 
     sql = ("SELECT p.*, "
            "(SELECT COUNT(*) FROM replies r WHERE r.post_id=p.id AND r.deleted=0) rc, "
-           "(SELECT COUNT(*) FROM post_like l WHERE l.post_id=p.id) lc "
+           "(SELECT COUNT(*) FROM post_like l WHERE l.post_id=p.id) lc, "
+           "(SELECT MAX(r.created_at) FROM replies r WHERE r.post_id=p.id AND r.deleted=0) last_at "
            "FROM posts p WHERE p.deleted=0")
     vals = []
     # v24.0：待审 / 退回 / 下架 / 归档的帖子不进入公开列表（审核人与作者本人可见）
@@ -1858,13 +1862,16 @@ def h_posts(q, me=None):
                 " OR COALESCE(p.attach,'') LIKE ?)")
         vals += ["%" + w + "%"] * 5
     if sort == "hot":
-        sql += " ORDER BY p.pinned DESC, (p.views + lc * 5 + rc * 3) DESC, p.created_at DESC"
+        sql += " ORDER BY p.pinned DESC, (p.views + lc * 5 + rc * 3) DESC, COALESCE(last_at,p.created_at) DESC, p.created_at DESC"
     elif sort == "reply":
-        sql += " ORDER BY p.pinned DESC, rc DESC, p.created_at DESC"
+        sql += " ORDER BY p.pinned DESC, rc DESC, COALESCE(last_at,p.created_at) DESC, p.created_at DESC"
     elif sort == "like":
-        sql += " ORDER BY p.pinned DESC, lc DESC, p.created_at DESC"
-    else:
+        sql += " ORDER BY p.pinned DESC, lc DESC, COALESCE(last_at,p.created_at) DESC, p.created_at DESC"
+    elif sort in ("new", "newest", "created"):
         sql += " ORDER BY p.pinned DESC, p.created_at DESC"
+    else:
+        # v32.0 修订 313：默认「最新回复优先」——有回复的帖子按最后回复时间顶上来
+        sql += " ORDER BY p.pinned DESC, COALESCE(last_at,p.created_at) DESC, p.created_at DESC"
 
     with _DB_LOCK, conn() as c:
         rows = c.execute(sql, vals).fetchall()
@@ -1874,13 +1881,22 @@ def h_posts(q, me=None):
         liked, marked = _my_likes(c, me["id"]) if me else (set(), set())
         allrows = c.execute("SELECT board, COUNT(*) n FROM posts WHERE deleted=0 "
                             "GROUP BY board").fetchall()
+        last_map = {}
+        if rows:
+            ph = ",".join("?" for _ in rows)
+            for rr in c.execute("SELECT r.post_id, r.created_at, r.author, r.body FROM replies r "
+                                "WHERE r.deleted=0 AND r.post_id IN (" + ph + ") "
+                                "ORDER BY r.created_at", [x["id"] for x in rows]).fetchall():
+                last_map[rr["post_id"]] = (rr["created_at"], rr["author"], re.sub(r"\s+", " ", str(rr["body"] or ""))[:120])
     cnt = {r["board"]: r["n"] for r in allrows}
     boards = _board_rows()
     pages = (total + limit - 1) // limit if limit else 1
+    posts_out = []
+    for r in rows:
+        la, lb, le = last_map.get(r["id"], ("", "", ""))
+        posts_out.append(post_row(r, r["rc"], r["lc"], r["id"] in liked, r["id"] in marked, la, lb, le))
     return {"ok": True, "total": total, "page": page, "pages": pages,
-            "boards": boards, "all": sum(cnt.values()),
-            "posts": [post_row(r, r["rc"], r["lc"], r["id"] in liked, r["id"] in marked)
-                      for r in rows]}
+            "boards": boards, "all": sum(cnt.values()), "sort": sort, "posts": posts_out}
 
 
 def _attach_url(a):
@@ -5666,7 +5682,7 @@ def _open_topics_data():
     """v17.0 开放接口数据源：只读取公开话题（不含私信/举报/申诉/审计）。"""
     with _DB_LOCK, conn() as c:
         rows = c.execute("SELECT k,v FROM kv WHERE ns='social' AND (k LIKE 'post_%' OR k LIKE 'cmt_%')").fetchall()
-    posts, cmts = [], {}
+    posts, cmts, last_info = [], {}, {}
     for r in rows:
         try:
             v = json.loads(r["v"] or "null")
@@ -5675,8 +5691,18 @@ def _open_topics_data():
         if r["k"].startswith("post_") and isinstance(v, dict) and not v.get("deleted"):
             posts.append(v)
         elif r["k"].startswith("cmt_") and isinstance(v, list):
-            cmts[r["k"][4:]] = sum(1 for x in v if isinstance(x, dict) and not x.get("deleted"))
-    posts.sort(key=lambda p: str(p.get("at") or ""), reverse=True)
+            pid = r["k"][4:]
+            live = [x for x in v if isinstance(x, dict) and not x.get("deleted")]
+            cmts[pid] = len(live)
+            if live:
+                top = max(live, key=lambda x: str(x.get("at") or ""))
+                last_info[pid] = (str(top.get("at") or ""), str(top.get("author") or ""))
+    # v32.0 修订 313：按「最后回复时间」优先排序，无回复回落到发布时间
+    for p in posts:
+        la, lb = last_info.get(str(p.get("id") or ""), ("", ""))
+        p["_lastAt"] = la or str(p.get("at") or "")
+        p["_lastBy"] = lb or str(p.get("author") or "")
+    posts.sort(key=lambda p: (bool(p.get("pinned")), p["_lastAt"], str(p.get("at") or "")), reverse=True)
     return posts, cmts
 
 
@@ -5727,6 +5753,8 @@ def h_open_topics(q):
         sub = ""
     if sort == "hot":
         posts.sort(key=lambda p: (len(p.get("likes") or []) * 3 + int(p.get("views") or 0) + cmts.get(str(p.get("id")), 0) * 2), reverse=True)
+    elif sort in ("new", "newest", "created"):
+        posts.sort(key=lambda p: (bool(p.get("pinned")), str(p.get("at") or "")), reverse=True)
     items = []
     for p in posts[:limit]:
         pid = str(p.get("id") or "")
@@ -5734,14 +5762,132 @@ def h_open_topics(q):
             "id": pid, "title": p.get("title") or "", "board": p.get("board") or "",
             "sub": infer_tech_sub(p), "tags": p.get("tags") or [],
             "author": p.get("author") or "", "at": p.get("at") or "",
+            "lastReplyAt": p.get("_lastAt") or p.get("at") or "",
+            "lastReplyBy": p.get("_lastBy") or p.get("author") or "",
             "views": int(p.get("views") or 0), "likes": len(p.get("likes") or []),
             "comments": cmts.get(pid, 0), "pinned": bool(p.get("pinned")),
             "essence": bool(p.get("essence")), "locked": bool(p.get("locked")),
             "url": "/#/community?post=" + pid,
         })
     return {"ok": True, "version": VERSION, "generatedAt": now_iso(), "total": total,
-            "count": len(items), "filter": {"board": board, "sub": sub, "sort": "hot" if sort == "hot" else "new", "limit": limit},
+            "count": len(items), "filter": {"board": board, "sub": sub, "sort": sort if sort in ("hot", "new", "active") else "active", "limit": limit},
             "license": "公开只读数据，转载或引用请注明「燕丹学校教学工作台 nhj」", "items": items}
+
+
+def h_forum_threads(q, me=None):
+    """v32.0 修订 313：统一帖子流（旧版帖 + 45 区话题 + 光影影音），
+    默认按「最后回复时间」排序，支持 board / q / sort / since / page / limit。
+    供全站统一排序、数据核验与对外只读展示使用。"""
+    args = q or {}
+
+    def one(k, d=""):
+        v = args.get(k)
+        if isinstance(v, list):
+            return v[0] if v else d
+        return v if v is not None else d
+
+    try:
+        page = max(1, int(one("page", "1") or 1))
+    except Exception:
+        page = 1
+    try:
+        limit = max(1, min(60, int(one("limit", "20") or 20)))
+    except Exception:
+        limit = 20
+    sort = str(one("sort", "active") or "active")
+    board = str(one("board", "all") or "all")
+    since = str(one("since", "") or "")[:10]
+    words = _terms(one("q", ""))
+    mod = _is_mod(me)
+    who = (me or {}).get("name") or ""
+    out = []
+    with _DB_LOCK, conn() as c:
+        # 1) 旧版 posts + replies
+        sql = ("SELECT p.*, (SELECT COUNT(*) FROM replies r WHERE r.post_id=p.id AND r.deleted=0) rc, "
+               "(SELECT MAX(r.created_at) FROM replies r WHERE r.post_id=p.id AND r.deleted=0) la "
+               "FROM posts p WHERE p.deleted=0")
+        if not mod:
+            sql += " AND (COALESCE(p.mod_status,'approved')='approved' OR p.author=?)" if who else " AND COALESCE(p.mod_status,'approved')='approved'"
+        rows = c.execute(sql, (who,) if (not mod and who) else ()).fetchall()
+        for r in rows:
+            lr = c.execute("SELECT author, body, created_at FROM replies WHERE post_id=? AND deleted=0 "
+                           "ORDER BY created_at DESC LIMIT 1", (r["id"],)).fetchone()
+            at = str(r["created_at"] or "")
+            la = str((lr["created_at"] if lr else r["la"]) or at)
+            out.append({
+                "id": r["id"], "title": r["title"], "body": (r["body"] or "")[:160],
+                "board": r["board"], "author": r["author"], "at": at,
+                "lastReplyAt": la, "lastReplyBy": (lr["author"] if lr else r["author"]) or "",
+                "lastReplyExcerpt": re.sub(r"\s+", " ", str((lr["body"] if lr else "") or ""))[:120],
+                "replies": r["rc"], "likes": 0, "views": int(r["views"] or 0),
+                "pinned": bool(r["pinned"]), "essence": bool(r["essence"]),
+                "locked": bool(r["locked"]), "source": "legacy", "status": r["mod_status"] or "approved"
+            })
+        # 2) social 与 multimedia KV（话题 / 影音 + cmt_*）
+        for ns, tag in (("social", "social"), ("multimedia", "media")):
+            kvrows = c.execute("SELECT k,v FROM kv WHERE ns=? AND (k LIKE 'post_%' OR k LIKE 'item_%' OR k LIKE 'cmt_%')", (ns,)).fetchall()
+            cmap = {}
+            for kr in kvrows:
+                if not kr["k"].startswith("cmt_"):
+                    continue
+                try:
+                    arr = json.loads(kr["v"] or "[]")
+                except Exception:
+                    continue
+                if not isinstance(arr, list):
+                    continue
+                live = [x for x in arr if isinstance(x, dict) and not x.get("deleted")]
+                cmt = None
+                if live:
+                    cmt = max(live, key=lambda x: str(x.get("at") or ""))
+                cmap[kr["k"][4:]] = (len(live), cmt)
+            for kr in kvrows:
+                if not (kr["k"].startswith("post_") or kr["k"].startswith("item_")):
+                    continue
+                try:
+                    p = json.loads(kr["v"] or "null")
+                except Exception:
+                    continue
+                if not isinstance(p, dict) or p.get("deleted"):
+                    continue
+                st = str(p.get("status") or "approved")
+                if not mod and st != "approved" and p.get("author") != who:
+                    continue
+                pid = str(p.get("id") or kr["k"].split("_", 1)[1])
+                n, cmt = cmap.get(pid, (0, None))
+                at = str(p.get("at") or p.get("createdAt") or "")
+                la = str((cmt.get("at") if cmt else "") or at)
+                out.append({
+                    "id": pid, "title": p.get("title") or "",
+                    "body": str(p.get("body") or p.get("desc") or "")[:160],
+                    "board": p.get("board") or ("光影社区" if tag == "media" else "教育教学"),
+                    "author": p.get("author") or "", "at": at,
+                    "lastReplyAt": la, "lastReplyBy": (cmt.get("author") if cmt else p.get("author")) or "",
+                    "lastReplyExcerpt": re.sub(r"\s+", " ", str((cmt.get("text") if cmt else "") or ""))[:120],
+                    "replies": n,
+                    "likes": len(p.get("likes") or []) if isinstance(p.get("likes"), list) else int(p.get("likes") or 0),
+                    "views": int(p.get("views") or p.get("plays") or 0),
+                    "pinned": bool(p.get("pinned")), "essence": bool(p.get("essence")),
+                    "locked": bool(p.get("locked")), "source": tag, "status": st
+                })
+    if board and board != "all":
+        out = [x for x in out if x["board"] == board]
+    if since:
+        out = [x for x in out if (x["lastReplyAt"] or x["at"])[:10] >= since]
+    if words:
+        out = [x for x in out if all(w in (" ".join([x["title"], x["body"], x["board"], x["author"], x["lastReplyExcerpt"]])).lower() for w in words)]
+    key = {
+        "active": lambda x: (bool(x["pinned"]), x["lastReplyAt"] or x["at"]),
+        "new": lambda x: (bool(x["pinned"]), x["at"]),
+        "reply": lambda x: (bool(x["pinned"]), x["replies"], x["lastReplyAt"] or x["at"]),
+        "like": lambda x: (bool(x["pinned"]), x["likes"], x["lastReplyAt"] or x["at"]),
+        "hot": lambda x: (bool(x["pinned"]), x["views"] * 0.1 + x["likes"] * 2 + x["replies"] * 4 + (6 if x["essence"] else 0)),
+    }.get(sort, lambda x: (bool(x["pinned"]), x["lastReplyAt"] or x["at"]))
+    out.sort(key=key, reverse=True)
+    total = len(out)
+    return {"ok": True, "total": total, "page": page, "limit": limit,
+            "pages": max(1, (total + limit - 1) // limit), "sort": sort,
+            "threads": out[(page - 1) * limit: page * limit]}
 
 
 def h_open_meta():
@@ -6489,6 +6635,8 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return {"ok": True, "policy": get_modpolicy()}, 200
         if p == "/posts":
             return h_posts(q, me), 200
+        if p == "/forum/threads":
+            return h_forum_threads(q, me), 200
         if p == "/search":
             return h_search(q, me)
         if p == "/notices":

@@ -21,7 +21,7 @@ const SP = {
 };
 
 const ME = {
-  tab: 'posts', data: null, loading: false, noti: null, at: 0
+  tab: 'posts', sort: 'active', data: null, loading: false, noti: null, at: 0
 };
 
 const NOTI = { unread: 0, list: [], _timer: null, open: false };
@@ -582,7 +582,7 @@ Views.me = () => {
       <div class="row" data-act="me-post" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" style="cursor:pointer">
         <div class="row-main">
           <div class="row-t">${p.src === 'media' ? tag('影音', 'b') : ''}${p.pinned ? tag('置顶', 'g') : ''}${p.essence ? tag('精华', 'g') : ''}${/pending|待审/.test(String(p.modStatus || p.status || '')) ? tag('待审核', 'b') : ''}${esc(p.title)}</div>
-          <div class="row-s">${esc(p.board)}${p.src === 'media' ? ` · ${p.plays || 0} 播放 · ${p.replies || 0} 评论` : ` · ${p.replies || 0} 回复`} · ${p.likes || 0} 赞 · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))}</div>
+          <div class="row-s">${esc(p.board)}${p.src === 'media' ? ` · ${p.plays || 0} 播放 · ${p.replies || 0} 评论` : ` · ${p.replies || 0} 回复`} · ${p.likes || 0} 赞 · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))}${p.lastReplyAt && p.replies ? ` · 最后回复 ${esc((p.lastReplyAt || '').replace('T', ' ').slice(0, 16))}` : ''}</div>
         </div>
         <div class="row-act">
           ${window.Net && Net.mode === 'server' ? `<button class="btn sm ghost" data-act="me-post-edit" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" title="编辑我发布的${p.src === 'media' ? '影音' : '话题'}">编辑</button><button class="btn sm danger" data-act="me-post-del" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" data-title="${esc(p.title)}" title="删除我发布的${p.src === 'media' ? '影音' : '话题'}（进回收站）">删除</button>` : ''}
@@ -653,6 +653,10 @@ Views.me = () => {
           ${tabs.map(([k, t, n]) => `<button class="sp-scope-btn ${tab === k ? 'on' : ''}"
             data-act="me-tab" data-t="${k}">${t}${n ? ' ' + n : ''}</button>`).join('')}
         </div>
+        ${tab === 'posts' ? `<div class="sp-scopes" style="margin:0" role="group" aria-label="我的帖子排序">
+          <button class="sp-scope-btn ${ME.sort !== 'created' ? 'on' : ''}" data-act="me-sort" data-s="active">最新回复</button>
+          <button class="sp-scope-btn ${ME.sort === 'created' ? 'on' : ''}" data-act="me-sort" data-s="created">最新发布</button>
+        </div>` : ''}
         <button class="btn sm ghost" data-act="me-refresh">刷新</button>
       </div>
       ${body}
@@ -705,6 +709,11 @@ async function meLoad() {
         likes: (p.likes || []).length, liked: false, marked: false,
         modStatus: p.status || 'approved', modReason: p.modReason || '',
         deleted: false, deletedAt: '', attach: [], replies: (data['cmt_' + p.id] || []).length,
+        lastReplyAt: (function(){
+          var arr = (data['cmt_' + p.id] || []).filter(c => c && !c.deleted), last = '';
+          arr.forEach(c => { if(String(c.at || '') > last) last = String(c.at || ''); });
+          return last || p.at || p.updatedAt || '';
+        })(),
         src: 'social'
       }));
     mine.filter(p => !seen[p.id]).forEach(p => { seen[p.id] = 1; merged.push(p); });
@@ -727,11 +736,20 @@ async function meLoad() {
         status: p.status || 'approved',
         deleted: false, deletedAt: '', attach: [],
         replies: (mdata['cmt_' + p.id] || []).length,
+        lastReplyAt: (function(){
+          var arr = (mdata['cmt_' + p.id] || []).filter(c => c && !c.deleted), last = '';
+          arr.forEach(c => { if(String(c.at || '') > last) last = String(c.at || ''); });
+          return last || p.at || p.updatedAt || '';
+        })(),
         kind: p.kind || '', src: 'media'
       }));
     mineMedia.filter(p => !seen[p.id]).forEach(p => { seen[p.id] = 1; merged.push(p); });
   }
-  merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  /* v32.0 修订 313：我的帖子默认按「最后回复 / 最近活动」排序，有回复的靠前 */
+  const actOf = p => String(p.lastReplyAt || p.updatedAt || p.createdAt || '');
+  merged.sort((a, b) => (ME.sort === 'created'
+    ? String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    : actOf(b).localeCompare(actOf(a)) || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))));
   d.posts = merged;
   /* v32.4：服务端已按本人汇总社区回帖 / 社区收藏 / 影音，合并进「我的回复」「我的收藏」 */
   if (Array.isArray(d.topic_replies) && d.topic_replies.length) {
@@ -793,6 +811,7 @@ Actions['me-tab'] = ds => {
   if (ds.t === 'noti') notiLoad();
   App.render();
 };
+Actions['me-sort'] = ds => { ME.sort = ds.s === 'created' ? 'created' : 'active'; App.render(); };
 Actions['me-refresh'] = () => { ME.data = null; meLoad(); toast('已刷新'); };
 Actions['me-post'] = async ds => {
   const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);

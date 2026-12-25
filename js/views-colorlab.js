@@ -624,9 +624,23 @@ Actions['cl-aco'] = () => {
     { name:'陶土手作', tags:['复古','自然'], colors:['#F8F1EA','#A4513A','#36635E','#E7C6AE','#4A3329'], note:'陶土与青瓷，适合美术与劳动教育' },
     { name:'荷塘夏影', tags:['四季','自然'], colors:['#F1F8F4','#3A7A5C','#965728','#E2D5B8','#274339'], note:'荷叶绿配暖木，夏日校园主题' },
     { name:'苔绿板书', tags:['校园','自然'], colors:['#F6F8F0','#527A2E','#8A4E31','#DCE6C6','#334229'], note:'苔绿与赤陶，板书与班级文化墙' },
-    { name:'晴空书页', tags:['校园','粉彩'], colors:['#F4F8FB','#3A6EA5','#945F22','#E8D4B5','#2B3F52'], note:'晴空蓝与麦穗金，清朗不刺眼' }
+    { name:'晴空书页', tags:['校园','粉彩'], colors:['#F4F8FB','#3A6EA5','#945F22','#E8D4B5','#2B3F52'], note:'晴空蓝与麦穗金，清朗不刺眼' },
+    /* v32.0 修订 313：新增 12 套经 aesthete-agent palette_forge.py
+       harmony + score(16–18/20) + contrast(AA/AAA) + slop(CLEAN) 机械验证的校园色板 */
+    { name:'樱雾晨读', tags:['校园','粉彩'], colors:['#FDF2F5','#A14A9B','#B5426E','#BA4636','#1E191A'], note:'本站品牌色延伸 · 班级公告与教研帖', score:18, ratio:15.88 },
+    { name:'晴空教研', tags:['校园','清爽'], colors:['#EFF6FD','#5F6BB1','#2F77AD','#047F94','#181B1E'], note:'雾蓝信息色 · 学科资料与流程指引', score:16, ratio:15.87 },
+    { name:'秋叶书斋', tags:['校园','复古'], colors:['#FBF3ED','#A85748','#9F6122','#896E09','#1D1A17'], note:'陶土棕 · 阅读角与传统文化墙', score:16, ratio:15.79 },
+    { name:'丁香板书', tags:['校园','粉彩'], colors:['#F7F3FC','#98578B','#8160A5','#606BB1','#1B1A1E'], note:'柔和丁香 · 艺术与社团活动', score:16, ratio:15.81 },
+    { name:'赤陶手工', tags:['学科','复古'], colors:['#FDF3F0','#A85267','#AA563F','#9E6212','#1E1918'], note:'赤陶橙 · 美术与劳动教育', score:17, ratio:15.95 },
+    { name:'蔚蓝信息', tags:['学科','清爽'], colors:['#EFF6FD','#6768B0','#3C74B0','#087E9B','#181B1E'], note:'晴空蓝 · 信息技术与机房公约', score:16, ratio:15.87 },
+    { name:'朱砂印记', tags:['国风','复古'], colors:['#FDF2F3','#B4475C','#A74B89','#B44F24','#1E191A'], note:'朱砂红 · 节气海报与荣誉榜', score:18, ratio:15.86 },
+    { name:'黛蓝古籍', tags:['国风','清爽'], colors:['#F0F6FD','#6A68AF','#4074B0','#007E9D','#181B1E'], note:'黛蓝 · 古籍导读与历史时间轴', score:16, ratio:15.90 },
+    { name:'杏黄节气', tags:['国风','四季'], colors:['#FAF4ED','#A85837','#9A650A','#7F7304','#1D1A17'], note:'银杏金 · 秋日主题与丰收劳动周', score:16, ratio:15.86 },
+    { name:'冬雪静蓝', tags:['四季','清爽'], colors:['#EFF6FD','#636AB1','#3576AE','#007F98','#181B1E'], note:'冬雪蓝 · 期末复盘与安静阅读', score:16, ratio:15.87 },
+    { name:'藕荷淡彩', tags:['粉彩','校园'], colors:['#FBF2F7','#9C5684','#A75461','#875DA0','#1D191C'], note:'藕荷粉 · 家校沟通与温柔提醒', score:17, ratio:15.85 },
+    { name:'暖纸高对比', tags:['无障碍','复古'], colors:['#FDF3EF','#A8545D','#A65A38','#976713','#1E1918'], note:'深赭高对比 · 视力友好阅读模式', score:17, ratio:15.94 }
   ];
-  const CLX_TAGS = ['全部','校园','四季','粉彩','复古','自然','清爽'];
+  const CLX_TAGS = ['全部','校园','学科','国风','四季','粉彩','复古','自然','清爽','无障碍'];
   const CLX_HARMONIES = [
     { k:'complementary', t:'互补', d:'H 与 H+180°，对比最强，适合按钮与强调' },
     { k:'analogous', t:'类似', d:'H-30° / H / H+30°，柔和统一，适合大面积底色' },
@@ -646,7 +660,7 @@ Actions['cl-aco'] = () => {
     locked: [false,false,false,false,false],
     harmony: 'complementary', base: '#B84570',
     roles: [0,4,1,2,3],
-    tab: 'generate', tag: '全部', blind: 'none',
+    tab: 'ai', tag: '全部', blind: 'none',
     saved: [], savedLoaded: false, savedLoading: false,
     name: '', lastPublish: ''
   };
@@ -1000,18 +1014,239 @@ Actions['cl-aco'] = () => {
           </div>
         </article>`).join('')}</div>` : emptyBox('还没有保存的作品', '给当前配色起个名字并保存，之后可随时载入或发到讨论区')}`;
   }
+  /* ==========================================================
+     v32.0 修订 313：AI 智能色彩应用 + 实用借鉴案例 + 图片取色
+     纯本地确定性色彩引擎（OKLCH/HSL 谐和 + WCAG 自动校正 +
+     色盲分离度校验），零外部请求、零费用、离线可用。
+     ========================================================== */
+  const CLX_SCENES = [
+    ['校园教研', 340], ['语文阅读', 30], ['数学逻辑', 212], ['科学实验', 165],
+    ['美术手工', 18], ['音乐艺术', 278], ['体育活力', 8], ['国风节气', 355],
+    ['信息科技', 200], ['家校沟通', 328], ['无障碍投屏', 155], ['四季自然', 95]
+  ];
+  const CLX_MOODS = [
+    ['温柔 · 类似色', 'analogous', 12, 95], ['清爽 · 分裂互补', 'split', 24, 96],
+    ['沉稳 · 单色阶', 'mono', 18, 96], ['活泼 · 三角', 'triadic', 38, 97],
+    ['国风 · 邻近色', 'analogous', 16, 95], ['高对比 · 互补', 'complementary', 32, 98]
+  ];
+  /* 色盲安全分类色（来自 aesthete-agent semantic --count 6 --base B0356E，最小分离度 0.088） */
+  const CLX_SAFE_DATA = ['#AC3A5A','#026DB2','#547600','#FFAF7E','#57DFBA','#C5B9FF'];
+  const CLX_AI = { scene: '校园教研', mood: 0, base: '#B0356E', level: 'AA', results: [], generated: false };
+  const CLX_EX = { colors: [], weights: [], name: '' };
+
+  function clxTuneContrast(h, s, bg, target){
+    /* 二分压暗主色明度，直到与背景达到 AA(4.5) / AAA(7) */
+    let lo = 10, hi = 62, best = hslToHex(h, s, 45);
+    for(let i = 0; i < 16; i++){
+      const mid = (lo + hi) / 2;
+      const hex = hslToHex(h, s, mid);
+      if((clRatio(hex, bg) || 0) >= target){ best = hex; lo = mid; }
+      else hi = mid;
+    }
+    return best;
+  }
+  function clxBlindSep(colors){
+    let min = 1;
+    ['protanopia','deuteranopia','tritanopia'].forEach(k => {
+      const sim = colors.map(c => c6(blindHex(c, k)));
+      for(let i = 0; i < sim.length; i++) for(let j = i + 1; j < sim.length; j++){
+        const d = Math.sqrt((sim[i].r-sim[j].r)**2 + (sim[i].g-sim[j].g)**2 + (sim[i].b-sim[j].b)**2) / 441.67;
+        if(d < min) min = d;
+      }
+    });
+    return min;
+  }
+  function clxAiBuild(baseHx, moodIdx, level, label){
+    const hs = rgbToHsl(...Object.values(c6(baseHx)));
+    const mood = CLX_MOODS[moodIdx] || CLX_MOODS[0];
+    const law = mood[1], sat = mood[2], bgL = mood[3];
+    const H = hs.h, bg = hslToHex(H, Math.min(14, Math.max(6, sat * 0.38)), bgL);
+    const ink = hslToHex(H, Math.min(32, sat + 10), 18);
+    const target = level === 'AAA' ? 7 : 4.5;
+    const at = (dh, s, l) => hslToHex(H + dh, Math.max(10, Math.min(78, s)), Math.max(14, Math.min(96, l)));
+    let primary, sec, accent;
+    if(law === 'analogous'){ primary = at(0, sat, 46); sec = at(-28, sat * .82, 48); accent = at(28, sat * .9, 52); }
+    else if(law === 'mono'){ primary = at(0, sat, 44); sec = at(0, sat * .8, 58); accent = at(0, sat * .95, 32); }
+    else if(law === 'triadic'){ primary = at(0, sat, 46); sec = at(120, sat * .85, 48); accent = at(240, sat * .8, 54); }
+    else if(law === 'split'){ primary = at(0, sat, 46); sec = at(150, sat * .82, 48); accent = at(210, sat * .85, 52); }
+    else { primary = at(0, sat, 46); sec = at(180, sat * .82, 48); accent = at(30, sat * .9, 52); }
+    primary = clxTuneContrast(H, sat, bg, target);
+    sec = clxTuneContrast((H + (law === 'complementary' ? 180 : law === 'triadic' ? 120 : law === 'split' ? 150 : law === 'analogous' ? -28 : 0)), sat * .82, bg, 4.5);
+    accent = at(law === 'triadic' ? 240 : law === 'split' ? 210 : 28, sat * .9, 52);
+    const colors = [bg, primary, sec, accent, ink];
+    const rInk = clRatio(bg, ink) || 0, rPri = clRatio(bg, primary) || 0, rSec = clRatio(bg, sec) || 0;
+    const sep = clxBlindSep(colors);
+    const score = Math.min(99, Math.round(
+      (rInk >= 7 ? 30 : rInk >= 4.5 ? 22 : 10) +
+      (rPri >= target ? 28 : 14) +
+      (rSec >= 4.5 ? 16 : 8) +
+      (sep >= .08 ? 16 : sep >= .05 ? 10 : 4) +
+      (Math.abs(rgbToHsl(...Object.values(c6(primary))).s - sat) < 18 ? 9 : 5)
+    ));
+    return {
+      label, law: (CLX_HARMONIES.find(x => x.k === law) || {}).t || law,
+      colors, score, rInk, rPri, rSec, sep, target,
+      advice: '60% ' + bg + ' 纸底 / 30% ' + sec + ' 分区面 / 10% ' + primary + ' 按钮与强调；标题与正文统一用 ' + ink + '（' + rInk.toFixed(1) + ':1 ' + (rInk >= 7 ? 'AAA' : 'AA') + '），图表分类另用色盲安全序列。'
+    };
+  }
+  function clxAiGenerate(){
+    const hit = CLX_SCENES.find(x => x[0] === CLX_AI.scene);
+    const base = clHex(CLX_AI.base) || (hit ? hslToHex(hit[1], 48, 46) : '#B0356E');
+    const hs = rgbToHsl(...Object.values(c6(base)));
+    const hue = hit ? (hit[1] * 0.55 + hs.h * 0.45) : hs.h;
+    const laws = [CLX_AI.mood, (CLX_AI.mood + 3) % CLX_MOODS.length, (CLX_AI.mood + 1) % CLX_MOODS.length];
+    const names = ['主推方案', '备选方案 A', '备选方案 B'];
+    CLX_AI.results = laws.map((m, i) => clxAiBuild(hslToHex(hue, 48, 46), m, CLX_AI.level, names[i]));
+    CLX_AI.generated = true;
+    reRender();
+    toast('AI 色彩顾问已生成 3 套 ' + CLX_AI.level + ' 达标方案');
+  }
+  function clxAiPanel(){
+    const scenes = CLX_SCENES.map(x => `<button type="button" class="clx-chip-btn ${CLX_AI.scene===x[0]?'on':''}" data-act="clx-ai-scene" data-s="${e(x[0])}">${e(x[0])}</button>`).join('');
+    const moods = CLX_MOODS.map((x,i) => `<option value="${i}" ${CLX_AI.mood===i?'selected':''}>${e(x[0])}</option>`).join('');
+    return `<div class="clx-ai">
+      <div class="clx-ai-head"><div><span class="clx-kicker">AI COLOR ADVISOR · 智能配色顾问</span>
+        <h3>说清场景，自动配出 AA/AAA 达标且色盲友好的整套色</h3>
+        <p>基于 OKLCH/HSL 谐和与 WCAG 对比度二分校正，离线确定性生成，结果可解释、可复核、可一键应用。</p></div></div>
+      <div class="clx-ai-form">
+        <div class="clx-ai-row"><span>应用场景</span><div class="clx-tags" role="group" aria-label="应用场景">${scenes}</div></div>
+        <div class="clx-ai-ctrl">
+          <label>风格倾向 <select id="clx-ai-mood" data-act="clx-ai-mood">${moods}</select></label>
+          <label>参考主色 <input type="color" id="clx-ai-base" data-act="clx-ai-base" value="${CLX_AI.base}"><code>${CLX_AI.base}</code></label>
+          <label>对比度目标 <select id="clx-ai-level" data-act="clx-ai-level">
+            <option value="AA" ${CLX_AI.level==='AA'?'selected':''}>WCAG AA · 4.5:1</option>
+            <option value="AAA" ${CLX_AI.level==='AAA'?'selected':''}>WCAG AAA · 7:1</option>
+          </select></label>
+          <button type="button" class="btn primary" data-act="clx-ai-gen">AI 生成 3 套方案</button>
+        </div>
+      </div>
+      ${CLX_AI.generated ? `<div class="clx-ai-grid">${CLX_AI.results.map((r, i) => `
+        <article class="clx-ai-card">
+          <div class="clx-ai-card-h"><b>${e(r.label)}</b><span class="clx-cbadge ${r.score>=90?'aaa':'aa'}">${r.score} 分</span></div>
+          <div class="clx-ai-strip">${r.colors.map(c => `<span style="background:${c}" title="${c}"></span>`).join('')}</div>
+          <div class="clx-ai-codes">${r.colors.map(c => `<button type="button" class="clx-swatch-hex" data-act="clx-copy" data-txt="${c}" title="复制">${c}</button>`).join('')}</div>
+          <dl class="clx-ai-metrics">
+            <div><dt>正文对比</dt><dd>${r.rInk.toFixed(2)}:1 ${r.rInk>=7?'AAA':'AA'}</dd></div>
+            <div><dt>主色对比</dt><dd>${r.rPri.toFixed(2)}:1 ${r.rPri>=r.target?'达标':'偏低'}</dd></div>
+            <div><dt>色盲分离</dt><dd>${r.sep.toFixed(3)} ${r.sep>=.08?'安全':'注意'}</dd></div>
+            <div><dt>和声法则</dt><dd>${e(r.law)}</dd></div>
+          </dl>
+          <p class="clx-ai-advice">${e(r.advice)}</p>
+          <div class="clx-ai-acts"><button type="button" class="btn sm primary" data-act="clx-ai-apply" data-i="${i}">套用这组</button>
+            <button type="button" class="btn sm ghost" data-act="clx-ai-aco" data-i="${i}">下载 .aco</button></div>
+        </article>`).join('')}</div>` : '<div class="clx-ai-empty">选好场景与风格，点「AI 生成 3 套方案」即可获得可落地、可验证的整套配色。</div>'}
+    </div>`;
+  }
+  function clxCasesPanel(){
+    const bg = roleColor(0), pri = roleColor(2), sec = roleColor(3), ink = roleColor(1);
+    const data = CLX_SAFE_DATA;
+    return `<div class="clx-cases">
+      <div class="clx-ai-head"><div><span class="clx-kicker">PRACTICAL CASES · 实用借鉴案例库</span>
+        <h3>同一套色板，怎么真正用在校园里</h3>
+        <p>以下 6 个场景全部实时套用当前五色，附可直接借鉴的用法与禁忌；图表色另用经色盲安全验证的分类序列。</p></div></div>
+      <div class="clx-case-grid">
+        <article class="clx-case"><h4>① 论坛话题卡</h4>
+          <div class="clx-case-demo" style="background:${bg};border-color:${sec};color:${ink}">
+            <b style="color:${ink}">教研讨论 · 如何设计一节好课</b>
+            <span style="color:${ink};opacity:.82">张丽娟 · 最后回复 10 分钟前</span>
+            <em style="background:${pri};color:${inkOn(pri)}">回复</em>
+          </div>
+          <p>卡片用纸底 + 同色相细边，按钮才上主色；正文对比 ≥4.5:1，不拿粉彩直接铺文字底。</p></article>
+        <article class="clx-case"><h4>② 通知与状态条</h4>
+          <div class="clx-case-demo" style="background:${bg};border-color:${sec};color:${ink}">
+            <span style="background:${sec};color:${inkOn(sec)}">✓ 已通过</span>
+            <span style="background:${data[1]};color:#FFFFFF">i 待审核</span>
+            <span style="background:${data[0]};color:#FFFFFF">! 需修改</span>
+          </div>
+          <p>状态色永远同时给文字 / 符号，不只靠红绿区分；分类色取色盲安全序列，最小分离度 0.088。</p></article>
+        <article class="clx-case"><h4>③ 课堂投屏标题页</h4>
+          <div class="clx-case-demo clx-case-hero" style="background:${pri};color:${inkOn(pri)}">
+            <small>四年级 · 科学</small><b>蒸发与沸腾的区别</b>
+          </div>
+          <p>大标题给主色整块区域，白字与主色至少 4.5:1；投屏强光下优先选「无障碍」标签的高对比方案。</p></article>
+        <article class="clx-case"><h4>④ 班级文化墙 60-30-10</h4>
+          <div class="clx-case-demo clx-case-bar"><i style="flex:6;background:${bg};border:1px solid ${sec}"></i><i style="flex:3;background:${sec}"></i><i style="flex:1;background:${pri}"></i></div>
+          <p>60% 留白纸底、30% 分区面、10% 强调色。强调色越克制，重点越醒目，别把彩色平均撒满整页。</p></article>
+        <article class="clx-case"><h4>⑤ 成绩与活动图表</h4>
+          <div class="clx-case-demo clx-case-chart">${data.map((c,i) => `<span style="background:${c};height:${[46,72,58,88,64,40][i]}%" title="${c}"></span>`).join('')}</div>
+          <p>六色分类序列经红/绿/蓝黄色盲模拟验证；直标类别与数值，不靠颜色单独承载信息，禁渐变双轴。</p></article>
+        <article class="clx-case"><h4>⑥ 打印讲义与灰度</h4>
+          <div class="clx-case-demo" style="background:#FFFFFF;border-color:#DCD8DE;color:${ink}">
+            <b style="color:${ink}">家校共育通知</b><span style="color:${ink};opacity:.85">打印时转黑白仍清晰可辨</span>
+          </div>
+          <p>正文统一用深墨字，彩色只做边框与小块装饰；灰度打印后层级仍成立，才算是可落地的校园配色。</p></article>
+      </div>
+      <div class="clx-case-foot"><button type="button" class="btn sm primary" data-act="clx-copy" data-txt="${CLX_SAFE_DATA.join(', ')}">复制色盲安全图表 6 色</button>
+        <button type="button" class="btn sm" data-act="clx-tab" data-k="ai">去 AI 顾问重配一套</button></div>
+    </div>`;
+  }
+  function clxExtractPanel(){
+    return `<div class="clx-ai">
+      <div class="clx-ai-head"><div><span class="clx-kicker">IMAGE EXTRACT · 图片取色</span>
+        <h3>从校园照片 / 参考图里提取五色，直接套用</h3>
+        <p>本地 Canvas 采样 + K-Means 聚类，图片不上传、不联网；自动按明暗分配背景、文字与主色角色。</p></div></div>
+      <div class="clx-ex-up"><label class="btn primary sm">选择图片文件<input type="file" accept="image/*" data-act="clx-img-file" hidden></label>
+        <span>支持 JPG / PNG / WebP，建议选主体色清晰的校园照片或设计参考图</span></div>
+      ${CLX_EX.colors.length ? `<div class="clx-ai-strip clx-ex-strip">${CLX_EX.colors.map((c,i)=>`<span style="background:${c}" title="${c} 占比 ${CLX_EX.weights[i]}%"></span>`).join('')}</div>
+        <div class="clx-ai-codes">${CLX_EX.colors.map((c,i)=>`<button type="button" class="clx-swatch-hex" data-act="clx-copy" data-txt="${c}">${c} · ${CLX_EX.weights[i]}%</button>`).join('')}</div>
+        <div class="clx-ai-acts"><button type="button" class="btn sm primary" data-act="clx-ex-apply">套用取色结果</button></div>` : '<div class="clx-ai-empty">还没有取色。选一张图片，自动生成可落地的五色方案。</div>'}
+    </div>`;
+  }
+  function clxExtractImage(file){
+    if(!file || !/^image\//.test(file.type || '')) return toast('请选择图片文件');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        try{
+          const cv = document.createElement('canvas'); cv.width = 64; cv.height = 64;
+          const ctx = cv.getContext('2d'); ctx.drawImage(img, 0, 0, 64, 64);
+          const px = ctx.getImageData(0, 0, 64, 64).data;
+          const pts = [];
+          for(let i = 0; i < px.length; i += 4){
+            if(px[i+3] < 128) continue;
+            pts.push([px[i], px[i+1], px[i+2]]);
+          }
+          if(!pts.length) return toast('图片没有可读取的像素');
+          let cent = [];
+          for(let k = 0; k < 5; k++) cent.push(pts[Math.floor(pts.length * (k + .5) / 5)].slice());
+          for(let it = 0; it < 10; it++){
+            const sum = cent.map(()=>[0,0,0,0]);
+            pts.forEach(p => {
+              let best = 0, bd = 1e9;
+              cent.forEach((c, j) => { const d = (p[0]-c[0])**2 + (p[1]-c[1])**2 + (p[2]-c[2])**2; if(d < bd){ bd = d; best = j; } });
+              sum[best][0]+=p[0]; sum[best][1]+=p[1]; sum[best][2]+=p[2]; sum[best][3]++;
+            });
+            cent = cent.map((c, j) => sum[j][3] ? [sum[j][0]/sum[j][3], sum[j][1]/sum[j][3], sum[j][2]/sum[j][3]] : c);
+          }
+          const total = pts.length;
+          const groups = cent.map((c, j) => ({ hex: toHex(c[0],c[1],c[2]), n: sumCount(pts, c), l: clLum(toHex(c[0],c[1],c[2])) || 0 }));
+          function sumCount(arr, c){ let n = 0; arr.forEach(p => { if((p[0]-c[0])**2+(p[1]-c[1])**2+(p[2]-c[2])**2 < 70**2) n++; }); return n; }
+          groups.sort((a,b) => b.l - a.l);
+          CLX_EX.colors = groups.map(g => g.hex);
+          CLX_EX.weights = groups.map(g => Math.max(1, Math.round(g.n / total * 100)));
+          CLX_EX.name = (file.name || '图片取色').replace(/\.[^.]+$/, '');
+          reRender(); toast('已从图片提取 5 色，可一键套用');
+        }catch(err){ toast('图片取色失败：' + (err.message || '浏览器限制')); }
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
   function clxWorkbenchHtml(){
-    const tabs = [['generate','随机与锁色'],['wheel','色轮 7 法则'],['roles','角色与预览'],['inspire','灵感墙'],['a11y','WCAG 与色盲'],['ramp','色阶与导出'],['saved','我的作品']];
+    const tabs = [['ai','AI 智能顾问'],['cases','实用借鉴案例'],['extract','图片取色'],['generate','随机与锁色'],['wheel','色轮 7 法则'],['roles','角色与预览'],['inspire','灵感墙'],['a11y','WCAG 与色盲'],['ramp','色阶与导出'],['saved','我的作品']];
     const panel = {
+      ai:clxAiPanel, cases:clxCasesPanel, extract:clxExtractPanel,
       generate:clxGeneratePanel, wheel:clxWheelPanel, roles:clxRolesPanel,
       inspire:clxInspirePanel, a11y:clxA11yPanel, ramp:clxRampPanel, saved:clxSavedPanel
-    }[CLX.tab] || clxGeneratePanel;
+    }[CLX.tab] || clxAiPanel;
     return `<section class="clx-lab" id="clx-lab" aria-label="配色工作台">
       <div class="clx-lab-head">
         <div>
           <div class="clx-kicker">COLOR LAB · 配色工作台</div>
           <h2>从灵感色板到能上线的页面，一站配完</h2>
-          <p>随机锁色 · 色轮七和声 · 角色分工整页预览 · 策展灵感墙 · WCAG 与色盲校验 · 50–950 色阶导出 · 作品沉淀</p>
+          <p>AI 智能顾问 · 22 套验证色板 · 实用借鉴案例 · 图片取色 · 随机锁色 · 色轮七和声 · 角色预览 · WCAG 与色盲校验 · 50–950 色阶导出</p>
         </div>
         <div class="clx-lab-acts">
           <button type="button" class="btn sm primary" data-act="clx-random">随机生成</button>
@@ -1042,6 +1277,31 @@ Actions['cl-aco'] = () => {
   function reRender(){ if(window.App) App.render(); }
   Actions['clx-random'] = () => clxGenerate();
   Actions['clx-tab'] = ds => { CLX.tab = ds.k; reRender(); };
+  Actions['clx-ai-scene'] = ds => { CLX_AI.scene = ds.s; reRender(); };
+  Actions['clx-ai-gen'] = () => clxAiGenerate();
+  Actions['clx-ai-apply'] = ds => {
+    const r = CLX_AI.results[+ds.i];
+    if(!r) return;
+    CLX.apply(r.colors, CLX_AI.scene + ' · ' + r.label);
+    toast('已套用「' + r.label + '」，AI 评分 ' + r.score + ' 分');
+  };
+  Actions['clx-ai-aco'] = ds => {
+    const r = CLX_AI.results[+ds.i]; if(!r) return;
+    try{
+      const entries = r.colors.map((hx,i) => { const c = c6(hx); return { r:c.r, g:c.g, b:c.b, name:CLX_AI.scene + '·' + (i+1) }; });
+      const blob = new Blob([clAcoBytes(entries)], { type:'application/octet-stream' });
+      const url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = 'AI-' + CLX_AI.scene + '-' + (r.label) + '.aco';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(url), 1500);
+      toast('已下载「' + r.label + '」PS 色板');
+    }catch(err){ toast('当前浏览器不支持下载'); }
+  };
+  Actions['clx-ex-apply'] = () => {
+    if(!CLX_EX.colors.length) return;
+    CLX.apply(CLX_EX.colors, CLX_EX.name + ' · 图片取色');
+    toast('已套用图片取色结果');
+  };
   Actions['clx-lock'] = ds => { CLX.locked[+ds.i] = !CLX.locked[+ds.i]; reRender(); };
   Actions['clx-copy'] = ds => { if(ds.txt) clCopy(ds.txt); };
   Actions['clx-auto-roles'] = () => { CLX.autoRoles(); toast('已按对比度与饱和度自动分配五个角色'); reRender(); };
@@ -1131,6 +1391,15 @@ Actions['cl-aco'] = () => {
         const hs = rgbToHsl(...Object.values(c6(CLX.base)));
         CLX.base = hslToHex(hs.h, act==='clx-sat'?+t.value:hs.s, act==='clx-light'?+t.value:hs.l);
         reRender();
+      }else if(act === 'clx-ai-mood'){
+        CLX_AI.mood = +t.value || 0;
+      }else if(act === 'clx-ai-base'){
+        CLX_AI.base = clHex(t.value) || CLX_AI.base;
+        reRender();
+      }else if(act === 'clx-ai-level'){
+        CLX_AI.level = t.value === 'AAA' ? 'AAA' : 'AA';
+      }else if(act === 'clx-img-file'){
+        if(t.files && t.files[0]) clxExtractImage(t.files[0]);
       }
     });
     document.addEventListener('keydown', e => {

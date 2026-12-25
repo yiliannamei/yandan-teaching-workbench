@@ -95,12 +95,18 @@ function communityPeekHtml(){
   var posts = Object.keys(Social.posts).map(function(id){ return Social.posts[id]; })
     .filter(function(p){ return p && !p.deleted && !(Social.isBlocked && Social.isBlocked(p.author)); });
   if(!posts.length) return '';
+  function lastAt(p){
+    var arr = (Social.cmts[p.id] || []).filter(function(c){ return c && !c.deleted; });
+    var last = String(p.at || '');
+    arr.forEach(function(c){ if(String(c.at || '') > last) last = String(c.at || ''); });
+    return last;
+  }
+  /* v32.0 修订 313：首页社区新鲜事按「最后回复时间」优先，置顶/精华加权 */
   posts.sort(function(a, b){
-    var ca = (Social.cmts[a.id] || []).filter(function(c){ return c && !c.deleted; }).length;
-    var cb = (Social.cmts[b.id] || []).filter(function(c){ return c && !c.deleted; }).length;
-    var sa = (a.views || 0) * 0.1 + (a.likes || []).length * 2 + ca * 4 + (a.essence ? 6 : 0) + (a.pinned ? 3 : 0);
-    var sb = (b.views || 0) * 0.1 + (b.likes || []).length * 2 + cb * 4 + (b.essence ? 6 : 0) + (b.pinned ? 3 : 0);
-    return sb - sa;
+    if(!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+    var sa = (a.essence ? 1 : 0), sb = (b.essence ? 1 : 0);
+    if(sb !== sa) return sb - sa;
+    return lastAt(b).localeCompare(lastAt(a)) || String(b.at || '').localeCompare(String(a.at || ''));
   });
   var top = posts.slice(0, 4);
   function when(iso){

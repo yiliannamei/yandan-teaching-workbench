@@ -494,7 +494,7 @@ const SF = {
   guestName: '',
   q: '',
   board: 'all',
-  sort: 'new',
+  sort: 'active',
   limit: 20,
   page: 1,
   total: 0,
@@ -511,7 +511,7 @@ const SF = {
   },
   async req_posts(){
     const qs = 'posts?page=' + (this.page || 1) + '&limit=' + (this.limit || 20)
-      + '&sort=' + encodeURIComponent(this.sort || 'new')
+      + '&sort=' + encodeURIComponent(this.sort || 'active')
       + '&board=' + encodeURIComponent(this.board || 'all')
       + (String(this.q || '').trim() ? '&q=' + encodeURIComponent(String(this.q).trim()) : '');
     const d = await Net.req(qs);
@@ -559,6 +559,9 @@ Views.forumServer = () => {
           ${p.likes ? ' · ♥ ' + p.likes : ''}
           ${(p.attach || []).length ? ' · 📎 ' + p.attach.length : ''}
         </div>
+        <div class="sf-last" title="最后回复时间 ${esc(String(p.lastReplyAt || p.createdAt || '').replace('T', ' ').slice(0, 16))}">
+          ${p.replies ? '最后回复：' + esc(p.lastReplyBy || p.author) + ' · ' + esc(String(p.lastReplyAt || '').replace('T', ' ').slice(0, 16)) + (p.lastReplyExcerpt ? ' · ' + esc(p.lastReplyExcerpt.slice(0, 48)) : '') : '暂无回复 · 等待第一条回帖'}
+        </div>
         ${(p.tags || []).length ? `<div style="margin-top:4px">${p.tags.map(t => tag(t)).join(' ')}</div>` : ''}
       </div>
       <div class="row-act">
@@ -566,7 +569,7 @@ Views.forumServer = () => {
       </div>
     </div>`).join('');
 
-  const sorts = [['new', '最新'], ['hot', '最热'], ['reply', '回复多'], ['like', '赞多']];
+  const sorts = [['active', '最新回复'], ['new', '最新发布'], ['hot', '最热'], ['reply', '回复多'], ['like', '赞多']];
 
   return `
   <div class="page">
@@ -630,7 +633,7 @@ Actions['sf-board'] = async ds => {
   App.render();
 };
 Actions['sf-sort'] = async ds => {
-  SF.sort = ds.s || 'new';
+  SF.sort = ds.s || 'active';
   SF.page = 1;
   await SF.req_posts();
   App.render();

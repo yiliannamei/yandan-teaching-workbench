@@ -131,15 +131,37 @@
     return route;
   }
 
+  D.sort = 'active';
+  function dzAgo(iso){
+    var t = new Date(iso).getTime(); if(isNaN(t)) return '';
+    var d = Date.now() - t;
+    if(d < 60000) return '刚刚';
+    if(d < 3600000) return Math.floor(d / 60000) + ' 分钟前';
+    if(d < 86400000) return Math.floor(d / 3600000) + ' 小时前';
+    if(d < 2592000000) return Math.floor(d / 86400000) + ' 天前';
+    return String(iso || '').slice(0, 10);
+  }
+  function lastActOf(p){
+    var arr = ((window.Social && Social.cmts && Social.cmts[p.id]) || []).filter(function(c){ return c && !c.deleted; });
+    var last = null;
+    for(var i = 0; i < arr.length; i++){
+      if(!last || String(arr[i].at || '') >= String(last.at || '')) last = arr[i];
+    }
+    return { at: last ? String(last.at || '') : String(p.at || ''), by: last ? String(last.author || '') : String(p.author || ''), n: arr.length };
+  }
   function postsOf(zone){
     var S = window.Social;
     if(!S || !S.posts) return [];
-    return Object.keys(S.posts).map(function(k){ return S.posts[k]; })
-      .filter(function(p){ return p && !p.deleted && p.zone === zone; })
-      .sort(function(a, b){
-        if(!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
-        return String(b.at || '').localeCompare(String(a.at || ''));
-      });
+    var list = Object.keys(S.posts).map(function(k){ return S.posts[k]; })
+      .filter(function(p){ return p && !p.deleted && p.zone === zone; });
+    list.sort(function(a, b){
+      if(!!b.pinned !== !!a.pinned) return b.pinned ? 1 : -1;
+      var la = lastActOf(a), lb = lastActOf(b);
+      if(D.sort === 'new') return String(b.at || '').localeCompare(String(a.at || ''));
+      if(D.sort === 'reply') return lb.n - la.n || String(lb.at || '').localeCompare(String(la.at || ''));
+      return String(lb.at || '').localeCompare(String(la.at || '')) || String(b.at || '').localeCompare(String(a.at || ''));
+    });
+    return list;
   }
 
   /* 加载时序很关键：Net.probe() 完成前 Net.mode 还是 'local'，
@@ -240,8 +262,8 @@
   setTimeout(function(){ D._bootReady = true; kickLoad(); }, 3200);
 
   function countHtml(p, zone){
-    var cmts = (window.Social && Social.cmts && Social.cmts[p.id]) || [];
-    return '<span class="dz-num">' + ico('msg') + ' ' + cmts.length + '</span>'
+    var act = lastActOf(p);
+    return '<span class="dz-num">' + ico('msg') + ' ' + act.n + '</span>'
       + '<span class="dz-num">' + ico('heart') + ' ' + ((p.likes || []).length) + '</span>';
   }
 
@@ -258,6 +280,11 @@
       + '<span class="dz-main">'
       +   '<span class="dz-t">' + badge + esc(p.title) + '</span>'
       +   '<span class="dz-m">' + esc(name) + ' · ' + esc(date) + ' · ' + esc(BOARD_NAME[p.board] || '教育教学') + '</span>'
+      +   (function(){
+        var a = lastActOf(p);
+        return '<span class="dz-last" title="最后回复时间 ' + esc(String(a.at || '').replace('T', ' ').slice(0, 16)) + '">'
+          + (a.n ? '最后回复 ' + esc(a.by) + ' · ' + dzAgo(a.at) : '暂无回复') + '</span>';
+      })()
       + '</span>'
       + '<span class="dz-nums">' + countHtml(p, zone) + '</span>'
       + '</button>';
@@ -334,6 +361,12 @@
       +     '<div><h2>' + esc(cfg.t) + ' · 讨论区</h2><p>本页的话题与回帖，和 nhj 使用同一套社区数据</p></div></div>'
       +   '<button type="button" class="btn primary" data-act="dz-new" data-zone="' + esc(zone) + '">' + ico('plus') + ' 发起话题</button>'
       + '</div>'
+      + '<div class="dz-sortbar" role="group" aria-label="话题排序">'
+      +   '<span style="font-size:11.5px;color:var(--mute,var(--ink-2))">排序</span>'
+      +   [['active','最新回复'],['new','最新发布'],['reply','回复最多']].map(function(x){
+        return '<button type="button" class="dz-sort-btn' + (D.sort === x[0] ? ' on' : '') + '" data-act="dz-sort" data-s="' + x[0] + '" aria-pressed="' + (D.sort === x[0] ? 'true' : 'false') + '">' + x[1] + '</button>';
+      }).join('')
+      + '</div>'
       + '<div class="dz-list">' + list + '</div>'
       + foot
       + '</section>';
@@ -347,6 +380,10 @@
   };
 
   /* ---------- 动作 ---------- */
+  Actions['dz-sort'] = function(ds){
+    D.sort = ds.s || 'active';
+    if(window.App) App.render();
+  };
   Actions['dz-jump'] = function(ds){
     var box = document.getElementById('dz-box');
     /* 话题列表尚未挂载时按 zone 回退，避免「查看 / 回帖」点了没反应 */

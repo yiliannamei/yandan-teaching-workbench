@@ -89,7 +89,8 @@
   var MH = {
     kind: 'all',
     q: '',
-    sort: 'new',
+    sort: 'active',
+    cmtSort: 'desc',
     tags: [],        /* 已选标签（AND 关系，参考 Discourse match_all_tags） */
     page: 1,
     items: [],
@@ -127,6 +128,11 @@
   function meName(){ return isServer() ? ((Net.me && Net.me.name) || '访客') : ((Store.db.settings && Store.db.settings.teacher) || '本机教师'); }
   function canPost(){ return isServer() ? (!Net.me ? false : Net.can('post')) : true; }
   function cmtCount(id){ return (MH.comments[id] || []).length; }
+  function lastCmtAt(id){
+    var arr = MH.comments[id] || [], last = '';
+    for(var i = 0; i < arr.length; i++){ if(String(arr[i].at || '') > last) last = String(arr[i].at || ''); }
+    return last || '';
+  }
   function loggedIn(){ return !isServer() || !!Net.me; }
 
   /* ---------- 数据层 ---------- */
@@ -418,7 +424,9 @@
     if(MH.sort === 'hot') arr.sort(function(a,b){ return (b.plays||0) - (a.plays||0); });
     else if(MH.sort === 'like') arr.sort(function(a,b){ return (b.likes||0) - (a.likes||0); });
     else if(MH.sort === 'talk') arr.sort(function(a,b){ return cmtCount(b.id) - cmtCount(a.id) || (b.at||'').localeCompare(a.at||''); });
-    else arr.sort(function(a,b){ return (b.at||'').localeCompare(a.at||''); });
+    else if(MH.sort === 'new') arr.sort(function(a,b){ return (b.at||'').localeCompare(a.at||''); });
+    /* v32.0 修订 313：默认按最后评论时间排序，有回复的影音顶上来 */
+    else arr.sort(function(a,b){ return lastCmtAt(b.id).localeCompare(lastCmtAt(a.id)) || (b.at||'').localeCompare(a.at||''); });
     return arr;
   }
 
@@ -765,7 +773,11 @@
     var list = MH.comments[it.id] || [];
     var total = list.length;
     var show = MH.cmtShow[it.id] || CMT_PAGE;
-    var ordered = list.slice().reverse();     /* 最新评论在最上面 */
+    var ordered = list.slice().sort(function(a, b){
+      return MH.cmtSort === 'asc'
+        ? String(a.at || '').localeCompare(String(b.at || ''))
+        : String(b.at || '').localeCompare(String(a.at || ''));
+    });
     var shown = ordered.slice(0, show);
     var more = total - shown.length;
     var guest = isServer() && !Net.me;
@@ -775,7 +787,9 @@
         + '<button type="button" data-act="mh-cmt-cancel-reply" aria-label="取消回复">×</button></div>'
       : '';
     return '<div class="mh-cmts-head"><h4>' + badge('msg') + '评论 · 回复 <i class="mh-cmts-n">' + total + '</i></h4>'
-      +   '<span class="mh-cmts-tip">按时间倒序 · 最新在前 · 登录后支持 @ 补全</span></div>'
+      +   '<button type="button" class="cm-c-sortbtn" data-act="mh-cmt-sort" title="切换评论时间排序">'
+      +     (MH.cmtSort === 'asc' ? '按时间正序 ↑' : '最新在前 ↓') + '</button>'
+      +   '<span class="mh-cmts-tip">登录后支持 @ 补全</span></div>'
       + '<div class="mh-cmt-form">'
       +   replyTip
       +   '<textarea id="mh-cmt-input" rows="2" maxlength="500" placeholder="' + (guest ? '请先登录后再评论…' : '说点什么：提问、补充、感受都行，输入 @ 可自动补全同事姓名') + '"' + (guest ? ' disabled' : '') + '>' + esc(MH.cmtDraft || '') + '</textarea>'
@@ -810,7 +824,7 @@
   var PENDING_BUSY = false;
   function pendingWho(){ return (window.Net && Net.me) ? String(Net.me.id || Net.me.name) : 'guest'; }
   function loadPending(){
-    if(!isServer() || PENDING_BUSY || !window.Media27 || !Media27.pendingMedia) return Promise.resolve();
+    if(!isServer() || PENDING_BUSY || !window.Net || !Net.token || !window.Media27 || !Media27.pendingMedia) return Promise.resolve();
     PENDING_BUSY = true;
     var who = pendingWho();
     return Media27.pendingMedia().then(function(p){
@@ -887,6 +901,7 @@
     +   '<div class="mh-tools">'
     +     '<label class="mh-search">' + badge('search') + '<input data-filter-input value="' + esc(MH.q) + '" placeholder="搜标题、简介、标签…" aria-label="搜索影音" /></label>'
     +     '<select class="mh-sort" id="mh-sort" aria-label="排序方式">'
+    +       '<option value="active" ' + (MH.sort === 'active' ? 'selected' : '') + '>最新回复（默认）</option>'
     +       '<option value="new" ' + (MH.sort === 'new' ? 'selected' : '') + '>最新发布</option>'
     +       '<option value="hot" ' + (MH.sort === 'hot' ? 'selected' : '') + '>最多播放</option>'
     +       '<option value="like" ' + (MH.sort === 'like' ? 'selected' : '') + '>最多点赞</option>'
@@ -1991,6 +2006,7 @@
     refreshCmts(it);
     focusCmtInput();
   };
+  Actions['mh-cmt-sort'] = function(){ MH.cmtSort = MH.cmtSort === 'asc' ? 'desc' : 'asc'; App.render(); };
   Actions['mh-cmt-more'] = function(ds){
     var it = find(ds.id); if(!it) return;
     MH.cmtShow[it.id] = (MH.cmtShow[it.id] || CMT_PAGE) + CMT_PAGE;

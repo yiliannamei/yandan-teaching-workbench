@@ -111,6 +111,102 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]){
   --v32-rail:#F2A3C0;
 }
 
+/* ----------------------------------------------------------
+   T3 · 彩色分区 · 静白内容（工作台区第 2 个主题）
+   保留 S3 多彩分区：11 色马卡龙侧栏图标 + 11 色分区/入口胶囊原样保留；
+   内容卡片全部纯白 + 中性细边 + 中性墨字；仅 hover 给轻微粉光反馈。
+   美学方向：静白教室 —— 白纸 70 / 中性结构 20 / 11 色马卡龙导引 ≤10。
+   ---------------------------------------------------------- */
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]){
+  --canvas:#FAF9FA;
+  --paper:#FFFFFF;
+  --card:#FFFFFF;
+  --side-bg:#FFFFFF;
+  --bg:#FAF9FA;
+  --bg-soft:#FFFFFF;
+  --surface:#FFFFFF;
+  --surface-2:#F8F7F9;
+  --line:#E7E4E8;
+  --line-2:#DCD8DE;
+  --line-soft:#EFEDF0;
+  --ink:#2C2A30;
+  --ink2:#55515A;
+  --ink-2:#55515A;
+  --mute:#78737E;
+  --muted:#78737E;
+  --side-ink:#55515A;
+  --primary:#B0356E;
+  --primary-d:#831D48;
+  --primary-l:#F2A3C0;
+  --primary-soft:#FCEFF4;
+  --btn-a:#FCEFF4;
+  --btn-b:#F6F3F6;
+  --btn-ink:#831D48;
+  --btn-line:#F2C9DA;
+  --tag-bg:#FFFFFF;
+  --tag-ink:#55515A;
+  --tag-edge:#E7E4E8;
+  --v32-accent:#B0356E;
+  --v32-accent-soft:#FCEFF4;
+  --v32-accent-line:#F2C9DA;
+  --v32-hero-bg:#FFFFFF;
+  --v32-hero-surface:#FFFFFF;
+  --v32-hero-line:#E7E4E8;
+  --v32-hero-h1:#2C2A30;
+  --v32-hero-sub:#55515A;
+  --v32-card-shadow:none;
+  --v32-card-shadow-h:0 0 0 2px rgba(224,140,175,.10);
+  --v32-gloss-edge:transparent;
+  --v32-gloss-sheen:transparent;
+  --v32-gloss-bottom:transparent;
+  --v32-glow:transparent;
+  --v32-rail:#F2A3C0;
+  --shadow:none;
+  --shadow-lift:none;
+  --sh-1:none;
+  --sh-2:none;
+  --sh-3:none;
+}
+/* T3 内容卡片纯白 + 中性边；仅 hover 给轻微粉光反馈（不含导航与分区胶囊） */
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .card,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .idn-card,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .cm-post,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .cm-detail,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .mh-card,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .row,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .page > .card{
+  background:#FFFFFF;
+  border-color:#E7E4E8;
+  box-shadow:none;
+  transition:border-color .18s ease, box-shadow .18s ease;
+}
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .card:hover,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .idn-card:hover,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .cm-post:hover,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .mh-card:hover,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .row:hover{
+  border-color:#F2C9DA;
+  box-shadow:0 0 0 2px rgba(224,140,175,.10);
+}
+/* T3 保留 blush.css 的 11 色马卡龙导航图标与 11 色分区/入口胶囊，不收敛 */
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .ni,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) [data-tone],
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .cm-bchip,
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .dz-bar[data-tone],
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .nav-item[data-route="colorlab"] .ni{
+  filter:none;
+}
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .dz-box[data-tone],
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .dz-bar[data-tone]{
+  background:#FFFFFF;
+  border-color:#E7E4E8;
+}
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-ico{
+  background:var(--zone-bg,#FFE7E6);
+  border-color:var(--zone-edge,#F2C9DA);
+}
+html[data-v32-theme="quietwhite"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-bar-ico svg{color:var(--zone-fg,#A63A3A)}
+
 html[data-v32-theme="rosepearl"]:not([data-theme="dark"]){
   /* C · 玫瑰珠光（可切换保留）：玫瑰调 + 珠光高光 */
   --canvas:#FFF9FB;
@@ -1142,3 +1238,27 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-ba
 .pf-post-link:hover b{color:var(--primary,var(--ink))}
 .pf-post-ops{display:flex;gap:6px;flex:0 0 auto}
 .pf-post-ops .btn.xs{padding:3px 9px;font-size:11.5px;border-radius:999px}
+/* v32.0 修订 313：最新回复排序 / 最后回复摘要 / 楼层 / 时间筛选（零高光淡粉） */
+.cm-post-last{
+  display:flex;align-items:center;gap:5px;flex-wrap:wrap;
+  margin-top:7px;padding-top:6px;border-top:1px solid var(--line-soft,var(--line));
+  font-size:11.5px;color:var(--mute,var(--ink-2))
+}
+.cm-post-last b{color:var(--ink-2,var(--ink));font-weight:700}
+.cm-post-last time{color:var(--mute,var(--ink-2))}
+.cm-last-dot{width:6px;height:6px;border-radius:50%;background:var(--primary,#B0356E);flex:0 0 6px}
+.cm-last-ex{color:var(--mute,var(--ink-2));max-width:520px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cm-last-none{color:var(--mute,var(--ink-2));opacity:.85}
+.cm-flag.newrep{background:var(--primary-soft,#FFE7E6);color:var(--primary-d,#831D48);border:1px solid var(--v32-accent-line,#F2C9DA)}
+.cm-c-sortbtn{
+  margin-left:auto;border:1px solid var(--line-2,var(--line));background:var(--card,#FFFFFF);
+  color:var(--ink-2,var(--ink));border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;cursor:pointer
+}
+.cm-c-sortbtn:hover{background:var(--primary-soft,#FFE7E6);border-color:var(--v32-accent-line,#F2C9DA);color:var(--primary-d,#831D48)}
+.cm-c-floor{font-size:11px;color:var(--mute,var(--ink-2));border:1px solid var(--line-soft,var(--line));border-radius:999px;padding:0 6px}
+.cm-tools .cm-sort + .cm-sort{margin-left:-2px}
+.dz-sortbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 12px;border-top:1px solid var(--line-soft,var(--line))}
+.dz-sort-btn{border:1px solid var(--line-2,var(--line));background:var(--card,#FFFFFF);color:var(--ink-2,var(--ink));border-radius:999px;padding:3px 10px;font-size:11.5px;font-weight:600;cursor:pointer}
+.dz-sort-btn.on,.dz-sort-btn:hover{background:var(--primary-soft,#FFE7E6);border-color:var(--v32-accent-line,#F2C9DA);color:var(--primary-d,#831D48)}
+.dz-last{display:block;margin-top:3px;font-size:11px;color:var(--mute,var(--ink-2))}
+.sf-last{color:var(--mute,var(--ink-2));font-size:11.5px}

@@ -1,7 +1,7 @@
 /* ==========================================================
    js/v32-polish.js · v32 精品版主题切换系统
    ----------------------------------------------------------
-   六套主题：淡粉校园·默认（「校园业务」樱粉胶囊 · 纸白净面 · 零高光）/ 玫瑰珠光 / 樱粉·素雅 / 青瓷·清雅 / 墨蓝·沉稳 / 暖杏·柔和
+   七套主题：淡粉校园·默认（S3 多彩分区）/ T3 彩色分区·静白内容 / 玫瑰珠光 / 樱粉·素雅 / 青瓷·清雅 / 墨蓝·沉稳 / 暖杏·柔和
    · 同步到 html[data-v32-theme]，由 css/v32-polish.css 覆盖真实变量
    · localStorage 持久化；不触碰 data-theme="dark" 与任何业务 data-act
    · 监听 hashchange / 视图重绘 / DOM 变动，保证顶栏入口常驻
@@ -9,9 +9,10 @@
 (function () {
   'use strict';
 
-  var STORE_KEY = 'v32_theme_v5';
+  var STORE_KEY = 'v32_theme_v6';
   var THEMES = [
-    { id: 'pastel',    name: '淡粉校园 · 默认', desc: '樱粉胶囊 · 纸白净面', bg: '#FFFCFD', line: '#F2A3C0', accent: '#B0356E' },
+    { id: 'pastel',    name: 'S3 多彩分区 · 默认', desc: '11 色马卡龙 · 淡粉净面', bg: '#FFFCFD', line: '#F2A3C0', accent: '#B0356E' },
+    { id: 'quietwhite',name: 'T3 · 彩色分区 · 静白内容', desc: '11 色马卡龙导航 · 纯白中性边卡', bg: '#FFFFFF', line: '#E7E4E8', accent: '#B0356E' },
     { id: 'rosepearl', name: '玫瑰珠光', desc: '淡粉玫瑰 · 珠光高光', bg: '#FFF9FB', line: '#EFA9C8', accent: '#B0356E' },
     { id: 'sakura',    name: '樱粉 · 素雅', desc: '原版樱粉 · 暖纸底', bg: '#FAF6F3', line: '#E8D9E0', accent: '#A83B63' },
     { id: 'celadon',   name: '青瓷 · 清雅', desc: '青瓷绿 · 素雅留白', bg: '#F4F7F5', line: '#D8E5E0', accent: '#1B6B60' },
@@ -27,7 +28,9 @@
     try { localStorage.setItem(STORE_KEY, v); } catch (e) {}
   }
 
-  var current = IDS.indexOf(safeGet()) >= 0 ? safeGet() : 'pastel';
+  var savedId = safeGet();
+  if (!savedId) { try { savedId = localStorage.getItem('v32_theme_v5'); } catch (e) {} }
+  var current = IDS.indexOf(savedId) >= 0 ? savedId : 'pastel';
 
   function applyTheme(id, persist) {
     if (IDS.indexOf(id) < 0) id = 'pastel';
