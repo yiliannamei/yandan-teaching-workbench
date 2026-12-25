@@ -1230,7 +1230,17 @@ window.addEventListener('error', ev => {
   renderNav();
   if(!location.hash) location.hash = '#/overview';
   App.render();
-  window.addEventListener('hashchange', () => App.render());
+  /* v32.4：切换页面时关闭上一个页面残留的详情 / 表单弹窗，
+     避免「发帖后自动打开话题详情 → 点左侧我的主页仍被旧弹窗盖住」。 */
+  let _lastRouteKey = (location.hash || '').split('?')[0];
+  window.addEventListener('hashchange', () => {
+    const rk = (location.hash || '').split('?')[0];
+    if (rk !== _lastRouteKey) {
+      _lastRouteKey = rk;
+      if (typeof closeModal === 'function') closeModal();
+    }
+    App.render();
+  });
   /* 示例附件第一次运行时生成真实文件，保证演示点得开（失败不影响使用） */
   if(typeof seedDemoFiles === 'function') setTimeout(seedDemoFiles, 500);
   /* 服务器模式：探测后端，连上了就切共享模式并弹登录 */

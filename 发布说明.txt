@@ -1,7 +1,7 @@
 燕丹学校 · 教学工作台 v32.0 精品智能论坛版 — 发布说明
 ================================================================
 纯 Python 标准库 + SQLite，无需安装第三方依赖，单机 / 局域网 / 公网均可。
-前端静态资源 ?v=305 / sw.js 缓存键 yandan-v32.0-305 / /api/health ver=32.0。
+前端静态资源 ?v=308 / sw.js 缓存键 yandan-v32.0-308 / /api/health ver=32.0。
 
 【一、访问地址与论坛链接】
 ----------------------------------------------------------------
@@ -17,10 +17,11 @@
   已自带跳过头，API 不受影响。校内日常与领导演示直接用
   http://10.130.50.92:5173（零警告固定地址）。若遇 ERR_NGROK_9009，
   多为代理环境变量触发，清除浏览器/系统代理后即可恢复。
-· 开机自启需用户在本机双击 tools\安装开机自启与看门狗.bat 自行安装
-  （受管终端沙箱拦截 schtasks.exe，无法代为注册；支持 /uninstall 与 /check）。
-  未安装开机自启前，关机重启后需双击「公网访问.bat」一次，地址仍是上面这一个；
-  随包提供 tools\watchdog.py 每 10 分钟只读巡检 + 按需补拉，日志 tools\watchdog.log。
+· 启动遵循「点什么就启动，不点不启动，不设开机自启」：关机重启后
+  双击桌面「燕丹工作台-点我启动.bat」即可。该启动器会自定位项目目录
+  （文件换路径也能找到 v32 特征目录），未监听 5173 时冷启动 server.py，
+  等 /api/ping 就绪后再调用「公网访问.bat」拉起固定隧道，地址仍是上面这一个。
+  仅本机/校内使用可双击 start.bat，不启动隧道。
 · 实际生效地址始终以 data/公网地址.txt 首行为准；一页纸速查见「地址与账号速查.txt」。
 · 现网通道为 ngrok 免费固定域名：1 GB/月流量、2 万次请求/月，每月 1 号重置。
   不主推 Cloudflare 隧道，cloudflared.exe 仅作备用工具保留，不作为当前公网入口；
@@ -69,7 +70,7 @@
 
 【五、v32.0 精品智能论坛版功能速览】
 ----------------------------------------------------------------
-版本标识：前端静态资源 ?v=305、Service Worker 缓存键 yandan-v32.0-305，
+版本标识：前端静态资源 ?v=308、Service Worker 缓存键 yandan-v32.0-308，
           /api/health ver=32.0（所有对外 version 常量统一驱动，含 /api/export/meta）。
 · 首页实时在线 + 论坛最新动态流（js/v31-live.js / css/v31-live.css）：
   广播增量局部重绘，不整页刷新；全站零渐变、WCAG AA。
@@ -77,9 +78,9 @@
   仅管理员、写 audit），h_kv_set 新建 social post 默认 zone 映射；修复
   /api/notices/unread 与 /api/subs 仅统计 legacy posts 缺陷；_social_notify
   补齐 social 话题/评论 @提及与回复提醒，提醒文案回填 social 标题。
-· 生产数据基线（2026-12-24 下午复核）：posts 13 / replies 12 /
-  social_topics 110 / social_comments 187 / pending_audit 8 /
-  locked 0 / deleted 0 / orphan_attachments 0 /
+· 生产数据基线（2026-12-25 复核）：posts 13 / replies 12 /
+  social_topics 110 / social_comments 187 / multimedia_items 19 /
+  pending_audit 8 / locked 0 / deleted 0 / orphan_attachments 0 /
   demo.enabled=false / media assets approved 5 / integrity_check=ok；
   test_public 20/20、test_v31_closed_loop 82/82、test_v32_fullchain 304 PASS / 0 FAIL。
 · 以下 v30 帖子管理与配色坊能力全部保留：
@@ -123,6 +124,9 @@
    超过 30 天的过期回收站项与孤儿附件登记，且绝不删除 share_files 物理文件。
 6. v31 新增 POST /api/mod/backfill-zones（默认 dry_run、仅管理员、写 audit），
    用于补齐历史 social 话题 zone 归属；新建 social post 已自动写默认 zone 映射。
+7. 作者自删与恢复：教师可在「我的帖子」对自己发布的话题与光影影音执行
+   「编辑 / 删除」（走 /api/social/self-op 与 /api/media/self-op，服务端
+   强校作者，越权 403）；删除均为软删除并进入 #/mod「回收站」，管理员可一键恢复。
 
 【七、v32.0 修订 302–305（2026-12-24 下午）】
 ----------------------------------------------------------------
@@ -153,6 +157,43 @@
    400ms 重载一次，首次安装不再重载。
 7. 使用提醒：换浏览器或旧标签页按一次 Ctrl+Shift+R 硬刷新，让新版本与
    新 Service Worker 生效后再操作。
+
+【八、v32.0 修订 306–308（2026-12-25）· 全链路数据闭环审计与全站搜索补齐】
+----------------------------------------------------------------
+1. ?v=306 张丽娟「我的帖子」缺失光影社区音乐修复（js/net-plus.js、server.py、
+   js/views-mediahub.js、js/views-mod.js）：
+   #/me 原仅合并旧版 posts 与 kv(ns=social)，漏掉 kv(ns=multimedia) 的
+   item_* 条目；现并行读取三个数据源，本人影音在「我的帖子」完整可见并
+   可编辑/软删除/打开播放。新增 POST /api/media/self-op（服务端强校 author，
+   越权 403，写审计与实时广播），软删除即过滤出 #/mediahub 列表；
+   #/mod「回收站」纳入 media，支持一键恢复并清 deleted 标记。
+2. ?v=307 全站数据入口统一（server.py、js/net-plus.js、js/net.js、
+   js/views-forum-pro.js、js/views-mod.js、js/discuss.js）：
+   · _search_social_media_groups() 让 /api/search 与 /api/search/pro 统一覆盖
+     社区话题、社区回帖与光影影音（公网搜索「elynzoo」命中「光影影音」）；
+   · /api/me/home 新增 topic_replies / topic_bookmarks / media，前端合并为
+     「我的回复」「我的收藏」「我的帖子」；
+   · 旧版 sf-new 与论坛 Pro 发帖统一转向 Discuss.publishToZone()，消除
+     写入旧版 posts 归档表造成「主论坛/45区/我的主页/搜索都看不到」的数据孤岛；
+   · #/mod 管理台并入光影影音与类型筛选、影音标题/简介编辑；讨论区订阅
+     Realtime.on('kv') 实时刷新。
+3. ?v=308 广播风暴治理与交互稳定化（js/app.js、js/community.js、
+   js/discuss.js、js/net-plus.js、server.py）：
+   · 路由切换自动关闭残留详情/表单弹窗，发帖后弹窗增加 fromHash 校验；
+   · Social.afterWrite() 写后同步一次，补齐服务端生成的 zone 与审核状态；
+   · server.py h_kv_set 对值未变化的幂等回写不再广播，Social._persistSeed()
+     只补写缺失种子键，切断「回写 → 广播 → 重载 → 再回写」风暴；实测 #/me
+     8 秒 0 次冗余请求，编辑/删除按钮点击稳定；
+   · #/me 去掉 5 秒定时整页重绘，改为首次进入/换号/实时广播失效刷新；
+   · _auto_backup_once() 备份文件名与 auto_backup_at 共用同一时间戳，消除跨秒断言失败。
+4. 端到端闭环实测（Playwright 真浏览器 7 步）：
+   讨论区发帖 → 本页即时可见 → 切「我的帖子」即时可见 → 编辑 → 删除 →
+   管理员回收站可见 → 一键恢复 → 全站搜索命中，全部 PASS、0 JS 异常；
+   张丽娟 #/me 22 条本人帖子（15 话题 + 7 影音，含 4 首 Dj elynzoo）、
+   31 条本人回复、2 条收藏；tests/test_v32_fullchain.py 304 PASS / 0 FAIL。
+5. 本版最终口径：前端静态资源 ?v=308、sw.js 缓存键 yandan-v32.0-308，
+   本机/校内/公网 /api/health 均 200 ok ver=32.0；换浏览器或旧标签页按一次
+   Ctrl+Shift+R 硬刷新即可加载新版本。
 
 ================================================================
 燕丹学校 · 教学工作台 v32.0 精品智能论坛版 — 本地完整包

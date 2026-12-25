@@ -675,19 +675,29 @@
     var self = this, jobs = [];
     Object.keys(self.posts).forEach(function(id){
       if(id.indexOf('p_seed_') !== 0) return;
-      var p = self.posts[id]; if(p && p.id) jobs.push(function(){ return self.putPost(p); });
+      var p = self.posts[id]; if(p && p.id) jobs.push({ k: 'post_' + id, fn: function(){ return self.putPost(p); } });
     });
     Object.keys(self.polls).forEach(function(id){
-      var pl = self.polls[id]; if(pl && pl.id && String(id).indexOf('seed') > -1) jobs.push(function(){ return self.putPoll(pl); });
+      var pl = self.polls[id]; if(pl && pl.id && String(id).indexOf('seed') > -1) jobs.push({ k: 'pl_' + id, fn: function(){ return self.putPoll(pl); } });
     });
     Object.keys(self.cmts).forEach(function(pid){
       var arr = self.cmts[pid];
       if(pid.indexOf('p_seed_') !== 0 || !Array.isArray(arr)) return;
-      jobs.push(function(){ return self.putComments(pid, arr); });
+      jobs.push({ k: 'cmt_' + pid, fn: function(){ return self.putComments(pid, arr); } });
     });
-    return jobs.reduce(function(chain, job){
-      return chain.then(function(){ return job(); }).catch(function(){});
-    }, Promise.resolve());
+    /* v32.4：服务器模式只补写真正缺失的种子键，已存在的绝不覆盖，
+       避免每次登录重复写库触发广播风暴 / 覆盖教师对示例帖的编辑。 */
+    var chain = isServer() ? Net.req('kv?ns=' + NS).then(function(d){
+      return (d && d.ok && d.data) || {};
+    }).catch(function(){ return null; }) : Promise.resolve(null);
+    return chain.then(function(present){
+      return jobs.reduce(function(p, job){
+        return p.then(function(){
+          if(present && Object.prototype.hasOwnProperty.call(present, job.k)) return;
+          return job.fn();
+        }).catch(function(){});
+      }, Promise.resolve());
+    });
   };
 
   /* ---------------- 展示小件 ---------------- */
@@ -1585,10 +1595,17 @@
   }
   function afterWrite(promise, okMsg, refresh){
     return promise.then(function(){
-      if(okMsg && typeof toast === 'function') toast(okMsg);
-      var me = meName();
-      if(me) Social.syncBadges(me);
-      if(typeof refresh === 'function') refresh();
+      /* v32.4：写成功后从服务器同步一次，补齐服务端生成的 zone / 审核状态，
+         保证「刚发完的话题」在 45 区讨论区、我的主页与搜索里立刻口径一致。 */
+      var synced = (isServer() && Social.load)
+        ? Social.load(true).catch(function(){})
+        : Promise.resolve();
+      return synced.then(function(){
+        if(okMsg && typeof toast === 'function') toast(okMsg);
+        var me = meName();
+        if(me) Social.syncBadges(me);
+        if(typeof refresh === 'function') refresh();
+      });
     }, function(err){
       if(typeof toast === 'function') toast(err.message || '保存失败');
     });
@@ -1803,8 +1820,11 @@
         if(afterEdit){ afterEdit(p); return; }
         if(App.route !== 'community' && App.route !== 'wbcommunity') location.hash = '#/community';
         else App.render();
-        /* 发布后直接打开话题，看到自己的帖子与投票 */
-        setTimeout(function(){ if(Social.posts[p.id]) Actions['cm-open']({ id: p.id }); }, 120);
+        /* 发布后直接打开话题，看到自己的帖子与投票；若用户已切走则不弹残留窗 */
+        var fromHash = location.hash;
+        setTimeout(function(){
+          if(location.hash === fromHash && Social.posts[p.id]) Actions['cm-open']({ id: p.id });
+        }, 120);
       });
     };
     if(editing){ doSave(null); return; }

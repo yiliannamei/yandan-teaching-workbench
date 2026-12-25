@@ -865,26 +865,11 @@ Actions['sf-open'] = ds => SF.open(ds.id);
 Actions['sf-close'] = () => SF.close();
 Actions['sf-new'] = () => {
   if(!Net.can('post')) return toast('当前身份不能发起新话题');
-  formModal({
-    title: '发起讨论',
-    fields: [
-      { k: 'title', label: '标题', req: true, ph: '一句话说清你想请教什么', span: true },
-      { k: 'board', label: '板块', type: 'select', options: ['教学研讨', '实验教学', '跨学科', '技术求助', '资源共享'] },
-      { k: 'tags', label: '标签', ph: '用逗号分隔，如：三年级,观察' },
-      { k: 'body', label: '正文', type: 'textarea', ph: '把情况说具体一点，别人才能帮上忙', span: true }
-    ],
-    submitText: '发布',
-    onSave: async v => {
-      const d = await Net.req('posts', { method: 'POST', body: {
-        title: v.title, body: v.body, board: v.board,
-        tags: String(v.tags || '').split(/[,，]/).map(s => s.trim()).filter(Boolean)
-      }});
-      if(!d.ok) return toast(d.error || '发布失败');
-      await SF.req_posts();
-      App.render();
-      toast('已发布，全校可见');
-    }
-  });
+  /* v32.4：统一写入现行社区话题库（KV ns=social），不再往旧版 posts 归档表新增，
+     避免「旧版入口发帖 → 主论坛 / 45 区讨论区 / 我的主页 / 搜索都看不到」。 */
+  if(typeof Actions['dz-new'] === 'function') return Actions['dz-new']({ zone: 'teaching' });
+  if(typeof Actions['cm-new'] === 'function') return Actions['cm-new']();
+  return toast('发帖表单尚未就绪，请稍后再试');
 };
 Actions['sf-reply'] = async ds => {
   const el = $('#sf-reply-text');

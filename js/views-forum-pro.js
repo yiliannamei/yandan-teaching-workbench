@@ -201,6 +201,20 @@
         const tags = [v.stage, v.subject, v.ptype]
           .concat(String(v.tags || '').split(/[,，、\s]+/))
           .map(s => String(s).trim()).filter(Boolean).slice(0, 5);
+        /* v32.4：统一写入现行社区话题库，避免旧版 posts 归档表产生新孤岛 */
+        if(window.Discuss && typeof Discuss.publishToZone === 'function'){
+          const zs = Discuss.zones || {};
+          const zone = Object.keys(zs).filter(function(z){ return zs[z] && zs[z].t === v.board; })[0] || 'teaching';
+          const r = await Discuss.publishToZone(zone, v.title, v.body, {
+            tags: tags, board: zs[zone] ? zs[zone].board : zone
+          });
+          if(r && r.ok){
+            if(typeof closeModal === 'function') closeModal();
+            location.hash = '#/community';
+            toast('已发布到「' + (zs[zone] ? zs[zone].t : '教学研讨') + '」，全校可见');
+          }
+          return;
+        }
         const d = await Net.req('posts', { method: 'POST', body: {
           title: v.title, body: v.body, board: v.board, tags: tags }});
         if(!d.ok) return toast(d.error || '发布失败');

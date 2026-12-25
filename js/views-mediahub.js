@@ -170,7 +170,7 @@
     var data = d.data || {};
     Object.keys(data).forEach(function(k){
       var v = data[k];
-      if(k.indexOf('item_') === 0 && v && typeof v === 'object' && !Array.isArray(v)) items.push(v);
+      if(k.indexOf('item_') === 0 && v && typeof v === 'object' && !Array.isArray(v) && !v.deleted) items.push(v);
       else if(k.indexOf('cmt_') === 0 && Array.isArray(v)) comments[k.slice(4)] = v;
       else if(k.indexOf('react_') === 0 && v && typeof v === 'object' && !Array.isArray(v)) reactions[k.slice(6)] = v;
       else if(k.indexOf('bk_') === 0 && Array.isArray(v)) bookmarks[k.slice(3)] = v;

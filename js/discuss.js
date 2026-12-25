@@ -491,8 +491,9 @@
         if(window.FA) FA.clear('dz');
         if(typeof closeModal === 'function') closeModal();
         if(window.App) App.render();
+        var fromHash = location.hash;
         setTimeout(function(){
-          if(Actions['cm-open'] && Social.posts[p.id]) Actions['cm-open']({ id: p.id });
+          if(location.hash === fromHash && Actions['cm-open'] && Social.posts[p.id]) Actions['cm-open']({ id: p.id });
         }, 120);
       }, function(e){
         if(btn) btn.disabled = false;
@@ -760,5 +761,22 @@
     window.Discuss.refresh = D.refresh;
   }else{
     window.Discuss = D;
+  }
+
+  /* v32.4：实时广播到达时刷新当前讨论区页面（含 45 区与「本页讨论区」），
+     保证他人新发帖 / 回帖 / 锁帖 / 删除即时可见，不再只在主论坛刷新。 */
+  if(window.Realtime && typeof Realtime.on === 'function' && !window.__dzRtBound){
+    window.__dzRtBound = true;
+    var _dzRtTimer = null;
+    Realtime.on('kv', function(ev){
+      if(!ev || ev.ns !== 'social' || String(ev.k || '').indexOf('dm|') === 0) return;
+      if(!onDiscussPage()) return;
+      clearTimeout(_dzRtTimer);
+      _dzRtTimer = setTimeout(function(){
+        if(document.querySelector('#modal-host .modal')) return;
+        if(window.Social && Social.load) Social.load(true).then(function(){ if(window.App) App.render(); });
+        else if(window.App) App.render();
+      }, 600);
+    });
   }
 })();

@@ -21,7 +21,7 @@ const SP = {
 };
 
 const ME = {
-  tab: 'posts', data: null, loading: false, noti: null
+  tab: 'posts', data: null, loading: false, noti: null, at: 0
 };
 
 const NOTI = { unread: 0, list: [], _timer: null, open: false };
@@ -29,13 +29,16 @@ const NOTI = { unread: 0, list: [], _timer: null, open: false };
 const SCOPES = [
   { k: 'all', t: '全部' },
   { k: 'post', t: '帖子' },
+  { k: 'topic', t: '话题' },
   { k: 'reply', t: '回复' },
+  { k: 'media', t: '影音' },
   { k: 'doc', t: '协作稿' },
   { k: 'file', t: '资源' },
   { k: 'user', t: '会员' }
 ];
 
-const SCOPE_ICON = { post: 'msg', reply: 'msg', doc: 'doc', file: 'cloud', user: 'users' };
+const SCOPE_ICON = { post: 'msg', reply: 'msg', topic: 'msg', topic_reply: 'msg',
+  media: 'video', doc: 'doc', file: 'cloud', user: 'users' };
 
 /* v17.1 检索增强：引擎标签（FTS5 / 短词匹配 + 同义词 + 拼音首字母） */
 function spEngineLabel(e) {
@@ -402,6 +405,24 @@ Actions['sp-go'] = ds => {
   const it = g && g.items[Number(idx)];
   if (!it) return;
   if (it.local) { App.go(it.local); return; }
+  if (it.type === 'topic' || it.type === 'topic_reply') {
+    const pid = it.type === 'topic_reply' ? (it.pid || it.id) : it.id;
+    location.hash = '#/community';
+    setTimeout(() => { if (typeof Actions['cm-open'] === 'function') Actions['cm-open']({ id: pid }); }, 120);
+    return;
+  }
+  if (it.type === 'media') {
+    location.hash = '#/mediahub';
+    setTimeout(() => {
+      if (window.MH && MH.items && !MH.items.some(x => x.id === it.id)) {
+        Net.req('kv?ns=multimedia').then(r => {
+          if (r && r.ok && r.data && r.data['item_' + it.id]) MH.items.unshift(r.data['item_' + it.id]);
+        });
+      }
+      setTimeout(() => { if (typeof Actions['mh-open'] === 'function') Actions['mh-open']({ id: it.id }); }, 120);
+    }, 120);
+    return;
+  }
   if (it.type === 'post' || it.type === 'reply') {
     location.hash = '#/forum';
     setTimeout(() => { if (typeof SF !== 'undefined') SF.open(it.id); }, 60);
@@ -540,8 +561,10 @@ Views.me = () => {
         <div style="margin-top:14px"><button class="btn primary" data-act="net-login">注册 / 登录</button></div>
       </div></div></div>`;
   }
-  if (!ME.data && !ME.loading) meLoad();
   const u = Net.me;
+  /* 仅首次进入 / 换号时加载；内容变化由实时 kv 广播失效缓存后重拉，
+     不再按固定秒数自动重绘整页，避免用户点「编辑 / 删除」时按钮被重建。 */
+  if (!ME.loading && (!ME.data || ME.user !== u.name)) meLoad();
   const d = ME.data || { posts: [], replies: [], bookmarks: [], unread: 0, likes: 0 };
   const tab = ME.tab;
   const tabs = [
@@ -556,35 +579,35 @@ Views.me = () => {
     body = '<div class="card"><div class="empty">加载中…</div></div>';
   } else if (tab === 'posts') {
     body = d.posts.length ? `<div class="rows">${d.posts.map(p => `
-      <div class="row" data-act="me-post" data-id="${esc(p.id)}" style="cursor:pointer">
+      <div class="row" data-act="me-post" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" style="cursor:pointer">
         <div class="row-main">
-          <div class="row-t">${p.pinned ? tag('置顶', 'g') : ''}${p.essence ? tag('精华', 'g') : ''}${esc(p.title)}</div>
-          <div class="row-s">${esc(p.board)} · ${p.replies || 0} 回复 · ${p.likes || 0} 赞 · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))}</div>
+          <div class="row-t">${p.src === 'media' ? tag('影音', 'b') : ''}${p.pinned ? tag('置顶', 'g') : ''}${p.essence ? tag('精华', 'g') : ''}${esc(p.title)}</div>
+          <div class="row-s">${esc(p.board)}${p.src === 'media' ? ` · ${p.plays || 0} 播放 · ${p.replies || 0} 评论` : ` · ${p.replies || 0} 回复`} · ${p.likes || 0} 赞 · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))}</div>
         </div>
         <div class="row-act">
-          ${window.Net && Net.mode === 'server' ? `<button class="btn sm ghost" data-act="me-post-edit" data-id="${esc(p.id)}" title="编辑我发布的话题">编辑</button><button class="btn sm danger" data-act="me-post-del" data-id="${esc(p.id)}" data-title="${esc(p.title)}" title="删除我发布的话题（进回收站）">删除</button>` : ''}
+          ${window.Net && Net.mode === 'server' ? `<button class="btn sm ghost" data-act="me-post-edit" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" title="编辑我发布的${p.src === 'media' ? '影音' : '话题'}">编辑</button><button class="btn sm danger" data-act="me-post-del" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" data-title="${esc(p.title)}" title="删除我发布的${p.src === 'media' ? '影音' : '话题'}（进回收站）">删除</button>` : ''}
           <button class="btn sm" data-act="me-post" data-id="${esc(p.id)}">打开</button>
         </div>
       </div>`).join('')}</div>` : emptyBox('还没有发过帖子', '去互动教研提一个问题，或分享一个做法');
   } else if (tab === 'replies') {
     body = d.replies.length ? `<div class="rows">${d.replies.map(r => `
-      <div class="row" data-act="me-post" data-id="${esc(r.pid)}" style="cursor:pointer">
+      <div class="row" data-act="me-post" data-id="${esc(r.pid)}" data-src="${esc(r.src || 'legacy')}" style="cursor:pointer">
         <div class="row-main">
-          <div class="row-t">${esc(r.ptitle || '（原帖已删）')}</div>
+          <div class="row-t">${r.src === 'social' ? tag('社区', 'b') : ''}${esc(r.ptitle || '（原帖已删）')}</div>
           <div class="row-s">${esc((r.body || '').slice(0, 60))}${(r.body || '').length > 60 ? '…' : ''}</div>
           <div class="row-s">${esc((r.at || '').replace('T', ' ').slice(0, 16))}</div>
         </div>
-        <div class="row-act"><button class="btn sm" data-act="me-post" data-id="${esc(r.pid)}">看原帖</button></div>
+        <div class="row-act"><button class="btn sm" data-act="me-post" data-id="${esc(r.pid)}" data-src="${esc(r.src || 'legacy')}">看原帖</button></div>
       </div>`).join('')}</div>` : emptyBox('还没有回复过', '别人的帖子下面说两句，也算教研');
   } else if (tab === 'marks') {
     body = d.bookmarks.length ? `<div class="rows">${d.bookmarks.map(p => `
-      <div class="row" data-act="me-post" data-id="${esc(p.id)}" style="cursor:pointer">
+      <div class="row" data-act="me-post" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" style="cursor:pointer">
         <div class="row-main">
-          <div class="row-t">${esc(p.title)}</div>
+          <div class="row-t">${p.src === 'social' ? tag('社区', 'b') : ''}${esc(p.title)}</div>
           <div class="row-s">${esc(p.author)} · ${esc(p.board)} · ${p.replies || 0} 回复</div>
         </div>
         <div class="row-act">
-          <button class="btn sm ghost" data-act="me-unmark" data-id="${esc(p.id)}">取消收藏</button>
+          ${p.src === 'social' ? '' : `<button class="btn sm ghost" data-act="me-unmark" data-id="${esc(p.id)}">取消收藏</button>`}
         </div>
       </div>`).join('')}</div>` : emptyBox('还没有收藏', '在帖子详情页点「收藏」，以后好找');
   } else {
@@ -636,14 +659,18 @@ Views.me = () => {
 async function meLoad() {
   ME.loading = true;
   App.render();
-  const [d, kv] = await Promise.all([
+  const [d, kv, mkv] = await Promise.all([
     Net.req('me/home'),
-    Net.mode === 'server' ? Net.req('kv?ns=social') : Promise.resolve(null)
+    Net.mode === 'server' ? Net.req('kv?ns=social') : Promise.resolve(null),
+    Net.mode === 'server' ? Net.req('kv?ns=multimedia') : Promise.resolve(null)
   ]);
   ME.loading = false;
   if (!d.ok) { toast(d.error || '加载失败'); App.render(); return; }
   /* v32.2：合并 45 区 / 社区话题（kv ns=social），让「我的主页」真正列出教师本人全部帖子，
-     否则只显示旧版 posts 表 5 条种子帖，作者会误以为自己发的帖子找不到、删不了。 */
+     否则只显示旧版 posts 表 5 条种子帖，作者会误以为自己发的帖子找不到、删不了。
+     v32.3：再合并光影社区本人发布的影音条目（kv ns=multimedia），音乐/视频也是「我发的内容」。 */
+  const seen = {};
+  const merged = (d.posts || []).map(p => { seen[p.id] = 1; return Object.assign({ src: 'legacy' }, p); });
   if (kv && kv.ok && kv.data && Net.me && Net.me.name) {
     const data = kv.data;
     const mine = Object.keys(data)
@@ -661,13 +688,50 @@ async function meLoad() {
         deleted: false, deletedAt: '', attach: [], replies: (data['cmt_' + p.id] || []).length,
         src: 'social'
       }));
-    const seen = {};
-    const merged = (d.posts || []).map(p => { seen[p.id] = 1; return Object.assign({ src: 'legacy' }, p); });
-    mine.filter(p => !seen[p.id]).forEach(p => merged.push(p));
-    merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-    d.posts = merged;
+    mine.filter(p => !seen[p.id]).forEach(p => { seen[p.id] = 1; merged.push(p); });
+  }
+  if (mkv && mkv.ok && mkv.data && Net.me && Net.me.name) {
+    const mdata = mkv.data;
+    const kindCn = { music: '音乐', short: '短视频', doc: '纪录片', movie: '微电影', course: '微课', image: '图片' };
+    const mineMedia = Object.keys(mdata)
+      .filter(k => k.indexOf('item_') === 0)
+      .map(k => Object.assign({ id: k.slice(5) }, mdata[k]))
+      .filter(p => p && !p.deleted && p.author === Net.me.name
+        && ['approved', '', null, undefined].indexOf(p.status) > -1)
+      .map(p => ({
+        id: p.id, title: p.title || '', body: p.desc || '',
+        board: '光影社区 · ' + (kindCn[p.kind] || '影音'), tags: p.tags || [], author: p.author,
+        views: p.plays || 0, plays: p.plays || 0, pinned: false, locked: false,
+        createdAt: p.at || p.updatedAt || '', updatedAt: p.updatedAt || p.at || '',
+        essence: false, solved: false, accepted: '',
+        likes: typeof p.likes === 'number' ? p.likes : (p.likes || []).length,
+        liked: false, marked: false, modStatus: p.status || 'approved', modReason: '',
+        deleted: false, deletedAt: '', attach: [],
+        replies: (mdata['cmt_' + p.id] || []).length,
+        kind: p.kind || '', src: 'media'
+      }));
+    mineMedia.filter(p => !seen[p.id]).forEach(p => { seen[p.id] = 1; merged.push(p); });
+  }
+  merged.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  d.posts = merged;
+  /* v32.4：服务端已按本人汇总社区回帖 / 社区收藏 / 影音，合并进「我的回复」「我的收藏」 */
+  if (Array.isArray(d.topic_replies) && d.topic_replies.length) {
+    const seenR = {};
+    d.replies = (d.replies || []).map(r => { seenR[r.pid + '|' + (r.body || '')] = 1; return r; });
+    d.topic_replies.forEach(r => {
+      const k = r.pid + '|' + (r.body || '');
+      if (!seenR[k]) { seenR[k] = 1; d.replies.push(r); }
+    });
+    d.replies.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  }
+  if (Array.isArray(d.topic_bookmarks) && d.topic_bookmarks.length) {
+    const seenB = {};
+    d.bookmarks = (d.bookmarks || []).map(p => { seenB[p.id] = 1; return Object.assign({ src: 'legacy' }, p); });
+    d.topic_bookmarks.forEach(p => { if (!seenB[p.id]) { seenB[p.id] = 1; d.bookmarks.push(p); } });
   }
   ME.data = d;
+  ME.at = Date.now();
+  ME.user = Net.me && Net.me.name;
   await notiLoad(true);
   if (ME.tab === 'noti') ME.data.unread = NOTI.unread;
   App.render();
@@ -679,8 +743,22 @@ Actions['me-tab'] = ds => {
   App.render();
 };
 Actions['me-refresh'] = () => { ME.data = null; meLoad(); toast('已刷新'); };
-Actions['me-post'] = ds => {
+Actions['me-post'] = async ds => {
   const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
+  if (ds.src === 'social' || (p && p.src === 'social') || (!ds.src && !p && window.Social && Social.posts && Social.posts[ds.id])) {
+    location.hash = '#/community';
+    setTimeout(() => { if (typeof Actions['cm-open'] === 'function') Actions['cm-open']({ id: ds.id }); }, 120);
+    return;
+  }
+  if (ds.src === 'media' || (p && p.src === 'media')) {
+    location.hash = '#/mediahub';
+    if (window.MH && MH.items && !MH.items.some(x => x.id === ds.id)) {
+      const r = await Net.req('kv?ns=multimedia');
+      if (r && r.ok && r.data && r.data['item_' + ds.id]) MH.items.unshift(r.data['item_' + ds.id]);
+    }
+    setTimeout(() => { if (typeof Actions['mh-open'] === 'function') Actions['mh-open']({ id: ds.id }); }, 150);
+    return;
+  }
   if ((p && p.src === 'social') || (window.Social && Social.posts && Social.posts[ds.id])) {
     location.hash = '#/community';
     setTimeout(() => { if (typeof Actions['cm-open'] === 'function') Actions['cm-open']({ id: ds.id }); }, 80);
@@ -689,29 +767,41 @@ Actions['me-post'] = ds => {
   location.hash = '#/forum';
   setTimeout(() => { if (typeof SF !== 'undefined') SF.open(ds.id); }, 60);
 };
-/* 我的主页：作者本人编辑 / 删除自己的话题（走 /api/social/self-op，服务端强校验） */
+/* 我的主页：作者本人编辑 / 删除自己的话题与影音（服务端强校验） */
 Actions['me-post-edit'] = ds => {
   const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
   if (!p) return toast('帖子数据尚未就绪，请刷新后重试');
-  const h = '<div class="modal-head"><h3>编辑话题</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+  const isMedia = ds.src === 'media' || p.src === 'media';
+  const h = '<div class="modal-head"><h3>' + (isMedia ? '编辑影音' : '编辑话题') + '</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
     + '<div class="dz-form">'
-    +   '<label for="me-e-title">话题标题</label>'
+    +   '<label for="me-e-title">' + (isMedia ? '影音标题' : '话题标题') + '</label>'
     +   '<input id="me-e-title" maxlength="120" value="' + esc(p.title || '') + '">'
-    +   '<label for="me-e-body">正文</label>'
+    +   '<label for="me-e-body">' + (isMedia ? '简介' : '正文') + '</label>'
     +   '<textarea id="me-e-body" rows="8" maxlength="20000">' + esc(p.body || '') + '</textarea>'
-    +   '<p class="dz-tip">编辑会保留原附件、审核状态与编辑历史，不会让帖子消失。</p>'
+    +   '<p class="dz-tip">' + (isMedia
+      ? '编辑只改标题与简介，保留原文件、播放与审核状态，不会让影音消失。'
+      : '编辑会保留原附件、审核状态与编辑历史，不会让帖子消失。') + '</p>'
     + '</div>'
     + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
-    +   '<button class="btn primary" data-act="me-post-save" data-id="' + esc(p.id) + '">保存修改</button></div>';
+    +   '<button class="btn primary" data-act="me-post-save" data-id="' + esc(p.id) + '" data-src="' + esc(isMedia ? 'media' : (p.src || 'legacy')) + '">保存修改</button></div>';
   if (typeof openModal === 'function') openModal(h, true);
 };
 Actions['me-post-save'] = async ds => {
+  const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
+  const isMedia = ds.src === 'media' || (p && p.src === 'media');
   const title = String((document.getElementById('me-e-title') || {}).value || '').trim();
   const body = String((document.getElementById('me-e-body') || {}).value || '');
-  if (title.length < 4) return toast('标题至少写 4 个字，说清楚要讨论什么');
-  const d = await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'edit', title, body } });
+  if (title.length < (isMedia ? 2 : 4)) return toast(isMedia ? '标题至少写 2 个字' : '标题至少写 4 个字，说清楚要讨论什么');
+  const d = isMedia
+    ? await Net.req('media/self-op', { method: 'POST', body: { id: ds.id, op: 'edit', title, desc: body } })
+    : await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'edit', title, body } });
   if (!d || !d.ok) return toast((d && d.error) || '保存失败');
-  if (window.Social && Social.posts && Social.posts[ds.id]) {
+  if (isMedia) {
+    if (window.MH && MH.items) {
+      const it = MH.items.find(x => x.id === ds.id);
+      if (it) { it.title = title; it.desc = body; }
+    }
+  } else if (window.Social && Social.posts && Social.posts[ds.id]) {
     Social.posts[ds.id].title = title;
     Social.posts[ds.id].body = body;
     if (d.item && d.item.history) Social.posts[ds.id].history = d.item.history;
@@ -723,16 +813,36 @@ Actions['me-post-save'] = async ds => {
   if (window.Discuss && Discuss.refresh) Discuss.refresh();
 };
 Actions['me-post-del'] = async ds => {
-  if (!window.confirm('确定删除话题「' + (ds.title || ds.id) + '」？\n删除后进入回收站，管理员可一键恢复。')) return;
-  const d = await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'delete' } });
+  const isMedia = ds.src === 'media';
+  if (!window.confirm('确定删除' + (isMedia ? '影音' : '话题') + '「' + (ds.title || ds.id) + '」？\n删除后进入回收站，管理员可一键恢复。')) return;
+  const d = await Net.req(isMedia ? 'media/self-op' : 'social/self-op',
+    { method: 'POST', body: { id: ds.id, op: 'delete' } });
   if (!d || !d.ok) return toast((d && d.error) || '删除失败');
-  if (window.Social && Social.posts && Social.posts[ds.id]) Social.posts[ds.id].deleted = true;
+  if (isMedia) {
+    if (window.MH && MH.items) MH.items = MH.items.filter(x => x.id !== ds.id);
+  } else if (window.Social && Social.posts && Social.posts[ds.id]) {
+    Social.posts[ds.id].deleted = true;
+  }
   toast('已删除，管理员可在回收站恢复');
   ME.data = null;
   await meLoad();
   if (window.Discuss && Discuss.refresh) Discuss.refresh();
 };
 Actions['me-unmark'] = async ds => {
+  if (ds.src === 'social') {
+    const key = 'u_' + (Net.me && Net.me.name);
+    const kv = await Net.req('kv?ns=social');
+    const rec = kv && kv.ok && kv.data && kv.data[key];
+    if (!rec || !Array.isArray(rec.marks)) return toast('收藏数据尚未就绪，请刷新后重试');
+    rec.marks = rec.marks.filter(x => String(x) !== String(ds.id));
+    const r = await Net.req('kv', { method: 'POST', body: { ns: 'social', k: key, v: rec } });
+    if (!r.ok) return toast(r.error || '操作失败');
+    if (window.Social && Social.users) Social.users[Net.me.name] = rec;
+    ME.data = null;
+    await meLoad();
+    toast('已取消收藏');
+    return;
+  }
   const d = await Net.req('posts/' + ds.id + '/bookmark', { method: 'POST', body: {} });
   if (!d.ok) return toast(d.error || '操作失败');
   ME.data = null;
@@ -833,6 +943,7 @@ const _origBadge = Net.applyBadge.bind(Net);
 Net.applyBadge = function () {
   _origBadge();
   try {
+    ME.data = null;
     if (Net.mode === 'server' && Net.me) { notiLoad(true); notiStart(); }
     else { NOTI.unread = 0; notiSyncBadges(); }
     netPlusMount();
@@ -851,4 +962,19 @@ if (typeof _origLogout === 'function') {
     notiSyncBadges();
     await _origLogout.apply(this, arguments);
   };
+}
+
+/* v32.4：社区 / 影音实时广播到达时让「我的主页」缓存失效，
+   保证刚发完话题、回帖、音乐立刻切到 #/me 就能看到，不停留在旧快照。 */
+if (window.Realtime && typeof Realtime.on === 'function' && !window.__meRtBound) {
+  window.__meRtBound = true;
+  let _meRtTimer = null;
+  Realtime.on('kv', function (ev) {
+    if (!ev || (ev.ns !== 'social' && ev.ns !== 'multimedia')) return;
+    ME.data = null;
+    clearTimeout(_meRtTimer);
+    _meRtTimer = setTimeout(function () {
+      if (window.App && App.route === 'me' && Net.me && !ME.loading) meLoad();
+    }, 350);
+  });
 }

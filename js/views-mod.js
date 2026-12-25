@@ -159,6 +159,22 @@
         });
       });
     }
+    /* v32.4：把光影社区影音条目并入统一帖子管理台，管理员可检索、编辑、软删除 */
+    const MH = window.MH;
+    if(MH && Array.isArray(MH.items)){
+      MH.items.forEach(it => {
+        if(!it || it.deleted) return;
+        out.push({
+          id: it.id, kind: 'media', src: 'media', pid: '',
+          title: it.title || '（未命名影音）', body: it.desc || '',
+          zone: 'multimedia', board: it.kind || '影音',
+          author: it.author || '', at: it.at || '',
+          locked: false, pinned: false, deleted: false,
+          status: it.status || 'approved',
+          replies: (MH.comments && (MH.comments[it.id] || []).length) || 0
+        });
+      });
+    }
     out.sort((a, b) => String(b.at).localeCompare(String(a.at)));
     return out;
   }
@@ -195,7 +211,10 @@
     MOD.busy = true; render();
     let d = null;
     try{
-      if(r.kind === 'comment'){
+      if(r.kind === 'media'){
+        d = await Net.req('mod/act',
+          { method: 'POST', body: { type: 'media', id: r.id, op, reason } });
+      }else if(r.kind === 'comment'){
         if(r.src === 'legacy'){
           const backendOp = op === 'delete' ? 'reply-del' : 'reply-restore';
           d = await Net.req('posts/' + encodeURIComponent(r.pid) + '/op',
@@ -215,6 +234,16 @@
     }catch(err){ d = { ok: false, error: err.message || '请求失败' }; }
     MOD.busy = false;
     if(!d || !d.ok){ toast((d && d.error) || '操作失败'); render(); return false; }
+    /* 同步本地影音缓存，保证管理台与光影社区立即反映状态 */
+    if(r.kind === 'media' && window.MH && Array.isArray(MH.items)){
+      if(op === 'delete') MH.items = MH.items.filter(x => x.id !== r.id);
+      else if(op === 'restore') Net.req('kv?ns=multimedia').then(kv => {
+        if(kv && kv.ok && kv.data && kv.data['item_' + r.id]){
+          const it = kv.data['item_' + r.id];
+          if(!MH.items.some(x => x.id === it.id)) MH.items.unshift(it);
+        }
+      }).catch(() => {});
+    }
     /* 同步本地 Social 缓存，保证讨论区与详情页立即反映状态 */
     if(window.Social){
       if(r.kind === 'post' && r.src === 'social' && Social.posts[r.id]){
@@ -289,7 +318,7 @@
       <div class="mod-filters">
         <label>类型
           <select data-act="mod-filter" data-k="kind">
-            ${[['全部类型', 'all'], ['话题 / 帖子', 'post'], ['评论 / 回帖', 'comment']]
+            ${[['全部类型', 'all'], ['话题 / 帖子', 'post'], ['评论 / 回帖', 'comment'], ['光影影音', 'media']]
               .map(([t, v]) => `<option value="${v}" ${MOD.kind === v ? 'selected' : ''}>${t}</option>`).join('')}
           </select>
         </label>
@@ -314,7 +343,7 @@
           <thead><tr><th>内容</th><th style="width:120px">讨论区</th><th style="width:84px">作者</th><th style="width:90px">状态</th><th style="width:300px">操作</th></tr></thead>
           <tbody>${show.map(r => `<tr class="${r.deleted ? 'is-del' : ''}" data-mod-row="${e(r.kind + ':' + r.src + ':' + r.id)}">
             <td><div class="adm-tt">${e(r.title)}</div>
-              <div class="adm-sub">${e(r.kind === 'comment' ? '评论' : (r.src === 'social' ? '话题' : '旧版帖'))} · ${e(shortId(r.id))} · ${e(fmtDate(r.at))}${r.pid ? ' · 话题 ' + e(shortId(r.pid)) : ''}</div></td>
+              <div class="adm-sub">${e(r.kind === 'comment' ? '评论' : (r.kind === 'media' ? '影音' : (r.src === 'social' ? '话题' : '旧版帖')))} · ${e(shortId(r.id))} · ${e(fmtDate(r.at))}${r.pid ? ' · 话题 ' + e(shortId(r.pid)) : ''}</div></td>
             <td><div>${e(zoneName(r.zone))}</div><div class="adm-sub">${e(r.board || '')}</div></td>
             <td>${e(r.author || '—')}</td>
             <td>${r.locked ? '<span class="mod-flag lock">已锁定</span>' : ''}${r.pinned ? '<span class="mod-flag pin">置顶</span>' : ''}
@@ -324,7 +353,7 @@
             <td class="mod-ops">
               ${r.kind === 'post' ? `<button type="button" class="btn xs ghost" data-act="mod-edit" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-title="${e(r.title)}" title="编辑该话题">编辑</button>
               <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="${r.locked ? 'unlock' : 'lock'}" data-title="${e(r.title)}">${r.locked ? '解锁' : '锁定'}</button>
-              <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="pin" data-title="${e(r.title)}">${r.pinned ? '取消置顶' : '置顶'}</button>` : ''}
+              <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="pin" data-title="${e(r.title)}">${r.pinned ? '取消置顶' : '置顶'}</button>` : (r.kind === 'media' ? `<button type="button" class="btn xs ghost" data-act="mod-media-edit" data-id="${e(r.id)}" data-title="${e(r.title)}" title="编辑影音标题与简介">编辑</button>` : '')}
               ${r.deleted
                 ? `<button type="button" class="btn xs" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="restore" data-title="${e(r.title)}">恢复</button>`
                 : `<button type="button" class="btn xs danger" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="delete" data-title="${e(r.title)}">删除</button>`}
@@ -346,7 +375,7 @@
     const d = MOD.trash;
     if(!d) return [];
     const out = [];
-    [['posts', 'post', 'legacy'], ['social', 'post', 'social'], ['comments', 'comment', '']].forEach(([key, kind, fallbackSrc]) => {
+    [['posts', 'post', 'legacy'], ['social', 'post', 'social'], ['comments', 'comment', ''], ['media', 'media', 'media']].forEach(([key, kind, fallbackSrc]) => {
       (Array.isArray(d[key]) ? d[key] : []).forEach(it => {
         if(!it || typeof it !== 'object') return;
         out.push({
@@ -365,14 +394,14 @@
     const c = (MOD.trash && MOD.trash.counts) || {};
     return `<div class="card mod-card">
       <div class="card-h">
-        <div class="card-t">回收站 <small>${c.total != null ? c.total : list.length} 条 · 帖子 ${c.posts || 0} / 话题 ${c.social || 0} / 评论 ${c.comments || 0}</small></div>
+        <div class="card-t">回收站 <small>${c.total != null ? c.total : list.length} 条 · 帖子 ${c.posts || 0} / 话题 ${c.social || 0} / 评论 ${c.comments || 0} / 影音 ${c.media || 0}</small></div>
         <button type="button" class="btn sm ghost" data-act="mod-refresh">刷新回收站</button>
       </div>
       ${MOD.trashLoading ? '<div class="empty">正在加载回收站…</div>' :
         list.length ? `<div class="mod-table-wrap"><table class="adm-tb mod-tb">
           <thead><tr><th style="width:96px">类型</th><th>内容</th><th style="width:100px">作者</th><th style="width:140px">删除时间</th><th style="width:110px">操作</th></tr></thead>
           <tbody>${list.map(it => `<tr>
-            <td>${e(({ post: (it.src === 'social' ? '话题' : '旧版帖'), comment: '评论' })[it.kind] || it.kind)}</td>
+            <td>${e(({ post: (it.src === 'social' ? '话题' : '旧版帖'), comment: '评论', media: '影音' })[it.kind] || it.kind)}</td>
             <td><div class="adm-tt">${e(String(it.title).slice(0, 120))}</div>
               <div class="adm-sub">${e(zoneName(it.zone))} · ${e(shortId(it.id))}${it.pid ? ' · 话题 ' + e(shortId(it.pid)) : ''}</div></td>
             <td>${e(it.author || '—')}</td>
@@ -470,6 +499,38 @@
     render();
   };
   Actions['mod-refresh'] = () => refreshAll();
+  /* 管理台直接编辑光影影音标题与简介 */
+  Actions['mod-media-edit'] = ds => {
+    if(!isAdmin()){ toast('仅管理员可执行'); return; }
+    const it = window.MH && MH.items && MH.items.find(x => x.id === ds.id);
+    if(!it){ toast('影音数据尚未就绪，请点击「刷新数据」'); return; }
+    const h = '<div class="modal-head"><h3>编辑影音</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="dz-form">'
+      +   '<label for="mod-m-title">影音标题</label>'
+      +   '<input id="mod-m-title" maxlength="120" value="' + e(it.title || '') + '">'
+      +   '<label for="mod-m-desc">简介</label>'
+      +   '<textarea id="mod-m-desc" rows="6" maxlength="20000">' + e(it.desc || '') + '</textarea>'
+      +   '<p class="dz-tip">仅修改标题与简介，保留原文件、播放与审核状态。</p>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      +   '<button class="btn primary" data-act="mod-media-save" data-id="' + e(it.id) + '">保存修改</button></div>';
+    if(typeof openModal === 'function') openModal(h, true);
+  };
+  Actions['mod-media-save'] = async ds => {
+    const title = String((document.getElementById('mod-m-title') || {}).value || '').trim();
+    const desc = String((document.getElementById('mod-m-desc') || {}).value || '');
+    if(title.length < 2){ toast('标题至少写 2 个字'); return; }
+    const d = await Net.req('media/self-op', { method: 'POST',
+      body: { id: ds.id, op: 'edit', title, desc } });
+    if(!d || !d.ok){ toast((d && d.error) || '保存失败'); return; }
+    if(window.MH && MH.items){
+      const it = MH.items.find(x => x.id === ds.id);
+      if(it){ it.title = title; it.desc = desc; }
+    }
+    if(typeof closeModal === 'function') closeModal();
+    toast('修改已保存');
+    refreshAll();
+  };
   Actions['mod-filter'] = (ds, el) => { MOD[ds.k] = el.value; MOD.page = 1; render(); };
   Actions['mod-page'] = ds => { MOD.page = Math.max(1, +ds.p || 1); render(); };
   let searchTimer = null;
