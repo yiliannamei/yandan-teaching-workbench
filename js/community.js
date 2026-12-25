@@ -881,6 +881,7 @@
       +     levelChip(p.author)
       +     '<span class="cm-dot">·</span><time>' + ago(p.at) + '</time>'
       +     (tags ? '<span class="cm-tags">' + tags + '</span>' : '')
+      +     ((p.author === me || isAdmin()) ? '<span class="cm-card-ops"><button type="button" class="cm-op-btn" data-act="cm-edit" data-id="' + esc(p.id) + '">编辑</button><button type="button" class="cm-op-btn danger" data-act="cm-del" data-id="' + esc(p.id) + '">删除</button></span>' : '')
       +   '</div>'
       + '</div>'
       + '<div class="cm-post-side" aria-hidden="true">'
@@ -1290,6 +1291,7 @@
         + ((post.author === me || canMod) ? (isBest
             ? '<button type="button" class="cm-c-op on" data-act="cm-best" data-pid="' + esc(post.id) + '" data-id="' + esc(c.id) + '">取消采纳</button>'
             : (c.author !== post.author ? '<button type="button" class="cm-c-op best" data-act="cm-best" data-pid="' + esc(post.id) + '" data-id="' + esc(c.id) + '">采纳为最佳答案</button>' : '')) : '')
+        + ((c.author === me || canMod) ? '<button type="button" class="cm-c-op" data-act="cm-cedit" data-id="' + esc(c.id) + '" data-pid="' + esc(post.id) + '">编辑</button>' : '')
         + ((c.author === me || canMod) ? '<button type="button" class="cm-c-op danger" data-act="cm-cdel" data-id="' + esc(c.id) + '">删除</button>' : '')
         + (c.author !== me ? '<button type="button" class="cm-c-op" data-act="cm-report" data-type="comment" data-id="' + esc(c.id) + '" data-pid="' + esc(post.id) + '">举报</button>' : '')
         + '</div>';
@@ -1348,7 +1350,7 @@
     var lockTip = locked ? '<div class="cm-locked-tip cm-c-locked-tip">' + (window.icon ? icon('shield') : '') + '该话题已锁定，回帖框只读；请管理员解锁后再回复。</div>' : '';
     var form = '<div class="cm-c-form' + (locked ? ' is-locked' : '') + '">'
       + lockTip + replyTip
-      + '<textarea id="cm-c-input" rows="2" maxlength="800" readonly="' + (locked ? 'readonly' : '') + '" placeholder="' + (locked ? '话题已锁定 · 只读，暂不能回帖' : (guest ? '登录后参与讨论…' : '写下你的想法：补充经验、回答问题，或给同学一点鼓励（输入 @ 可提及同事；也可以只发附件）')) + '"' + ((guest || locked) ? ' disabled' : '') + '></textarea>'
+      + '<textarea id="cm-c-input" rows="2" maxlength="800"' + (locked ? ' readonly' : '') + ' placeholder="' + (locked ? '话题已锁定 · 只读，暂不能回帖' : (guest ? '登录后参与讨论…' : '写下你的想法：补充经验、回答问题，或给同学一点鼓励（输入 @ 可提及同事；也可以只发附件）')) + '"' + ((guest || locked) ? ' disabled' : '') + '></textarea>'
       + ((guest || locked) ? '' : '<div class="fa-c-bar"><input id="cm-c-file" type="file" multiple hidden aria-label="添加回帖附件">'
           + '<button type="button" class="fa-add-btn" data-act="fa-pick" data-scope="comment">' + (window.icon ? icon('upload') : '') + ' 添加附件</button>'
           + '<span class="fa-c-hint">图片 / 音频 / 视频 / Office 文档均可，可多选、可粘贴截图、可拖拽</span>'
@@ -2189,6 +2191,42 @@
       toast('评论已删除');
       refreshDetail();
     });
+  };
+  Actions['cm-cedit'] = function(ds){
+    var p = findPost(C.openId || ds.pid);
+    if(!p) return;
+    var arr = Social.cmts[p.id] || [];
+    var c = null;
+    for(var i = 0; i < arr.length; i++) if(arr[i].id === ds.id) c = arr[i];
+    if(!c) return;
+    if(c.author !== meName() && !isAdmin()){ toast('只能编辑自己的评论'); return; }
+    openModal('<div class="modal-head"><h3>编辑评论</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="cm-form"><div class="cm-form-row"><label for="cm-cedit-text">评论内容</label>'
+      + '<textarea id="cm-cedit-text" rows="6" maxlength="4000">' + esc(c.text || '') + '</textarea></div>'
+      + '<div class="modal-foot"><button type="button" class="btn" data-act="close-modal">取消</button>'
+      + '<button type="button" class="btn primary" data-act="cm-csave" data-id="' + esc(c.id) + '" data-pid="' + esc(p.id) + '">保存修改</button></div></div>');
+  };
+  Actions['cm-csave'] = function(ds){
+    var text = String((document.getElementById('cm-cedit-text') || {}).value || '').trim();
+    if(!text) return toast('评论内容不能为空');
+    var done = function(){
+      var arr = Social.cmts[ds.pid] || [];
+      for(var i = 0; i < arr.length; i++) if(arr[i].id === ds.id){ arr[i].text = text; arr[i].updatedAt = nowIso(); }
+      closeModal();
+      toast('评论已保存');
+      refreshDetail();
+      if(ME && typeof ME.data !== 'undefined') ME.data = null;
+    };
+    if(isServer() && window.Net && Net.mode === 'server'){
+      Net.req('reply/self-op', { method: 'POST',
+        body: { id: ds.id, pid: ds.pid, src: 'social', op: 'edit', text: text } }).then(function(d){
+        if(!d || !d.ok) return toast((d && d.error) || '保存失败');
+        done();
+      });
+    } else {
+      done();
+      Social.putComments(ds.pid, Social.cmts[ds.pid] || []);
+    }
   };
   Actions['cm-report'] = function(ds){
     if(!requireLogin()) return;

@@ -581,7 +581,7 @@ Views.me = () => {
     body = d.posts.length ? `<div class="rows">${d.posts.map(p => `
       <div class="row" data-act="me-post" data-id="${esc(p.id)}" data-src="${esc(p.src || 'legacy')}" style="cursor:pointer">
         <div class="row-main">
-          <div class="row-t">${p.src === 'media' ? tag('影音', 'b') : ''}${p.pinned ? tag('置顶', 'g') : ''}${p.essence ? tag('精华', 'g') : ''}${esc(p.title)}</div>
+          <div class="row-t">${p.src === 'media' ? tag('影音', 'b') : ''}${p.pinned ? tag('置顶', 'g') : ''}${p.essence ? tag('精华', 'g') : ''}${/pending|待审/.test(String(p.modStatus || p.status || '')) ? tag('待审核', 'b') : ''}${esc(p.title)}</div>
           <div class="row-s">${esc(p.board)}${p.src === 'media' ? ` · ${p.plays || 0} 播放 · ${p.replies || 0} 评论` : ` · ${p.replies || 0} 回复`} · ${p.likes || 0} 赞 · ${esc((p.createdAt || '').replace('T', ' ').slice(0, 16))}</div>
         </div>
         <div class="row-act">
@@ -593,11 +593,14 @@ Views.me = () => {
     body = d.replies.length ? `<div class="rows">${d.replies.map(r => `
       <div class="row" data-act="me-post" data-id="${esc(r.pid)}" data-src="${esc(r.src || 'legacy')}" style="cursor:pointer">
         <div class="row-main">
-          <div class="row-t">${r.src === 'social' ? tag('社区', 'b') : ''}${esc(r.ptitle || '（原帖已删）')}</div>
+          <div class="row-t">${r.src === 'social' ? tag('社区', 'b') : (r.src === 'media' ? tag('影音', 'b') : '')}${/pending|待审/.test(String(r.status || '')) ? tag('待审核', 'b') : ''}${esc(r.ptitle || '（原帖已删）')}</div>
           <div class="row-s">${esc((r.body || '').slice(0, 60))}${(r.body || '').length > 60 ? '…' : ''}</div>
           <div class="row-s">${esc((r.at || '').replace('T', ' ').slice(0, 16))}</div>
         </div>
-        <div class="row-act"><button class="btn sm" data-act="me-post" data-id="${esc(r.pid)}" data-src="${esc(r.src || 'legacy')}">看原帖</button></div>
+        <div class="row-act">
+          ${window.Net && Net.mode === 'server' ? `<button class="btn sm ghost" data-act="me-reply-edit" data-id="${esc(r.id)}" data-pid="${esc(r.pid)}" data-src="${esc(r.src || 'legacy')}" title="编辑我发布的回复">编辑</button><button class="btn sm danger" data-act="me-reply-del" data-id="${esc(r.id)}" data-pid="${esc(r.pid)}" data-src="${esc(r.src || 'legacy')}" title="删除我发布的回复">删除</button>` : ''}
+          <button class="btn sm" data-act="me-post" data-id="${esc(r.pid)}" data-src="${esc(r.src || 'legacy')}">看原帖</button>
+        </div>
       </div>`).join('')}</div>` : emptyBox('还没有回复过', '别人的帖子下面说两句，也算教研');
   } else if (tab === 'marks') {
     body = d.bookmarks.length ? `<div class="rows">${d.bookmarks.map(p => `
@@ -696,8 +699,7 @@ async function meLoad() {
     const mineMedia = Object.keys(mdata)
       .filter(k => k.indexOf('item_') === 0)
       .map(k => Object.assign({ id: k.slice(5) }, mdata[k]))
-      .filter(p => p && !p.deleted && p.author === Net.me.name
-        && ['approved', '', null, undefined].indexOf(p.status) > -1)
+      .filter(p => p && !p.deleted && p.author === Net.me.name)
       .map(p => ({
         id: p.id, title: p.title || '', body: p.desc || '',
         board: '光影社区 · ' + (kindCn[p.kind] || '影音'), tags: p.tags || [], author: p.author,
@@ -706,6 +708,7 @@ async function meLoad() {
         essence: false, solved: false, accepted: '',
         likes: typeof p.likes === 'number' ? p.likes : (p.likes || []).length,
         liked: false, marked: false, modStatus: p.status || 'approved', modReason: '',
+        status: p.status || 'approved',
         deleted: false, deletedAt: '', attach: [],
         replies: (mdata['cmt_' + p.id] || []).length,
         kind: p.kind || '', src: 'media'
@@ -719,6 +722,15 @@ async function meLoad() {
     const seenR = {};
     d.replies = (d.replies || []).map(r => { seenR[r.pid + '|' + (r.body || '')] = 1; return r; });
     d.topic_replies.forEach(r => {
+      const k = r.pid + '|' + (r.body || '');
+      if (!seenR[k]) { seenR[k] = 1; d.replies.push(r); }
+    });
+    d.replies.sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  }
+  if (Array.isArray(d.media_replies) && d.media_replies.length) {
+    const seenR = {};
+    d.replies = (d.replies || []).map(r => { seenR[r.pid + '|' + (r.body || '')] = 1; return r; });
+    d.media_replies.forEach(r => {
       const k = r.pid + '|' + (r.body || '');
       if (!seenR[k]) { seenR[k] = 1; d.replies.push(r); }
     });
@@ -772,6 +784,7 @@ Actions['me-post-edit'] = ds => {
   const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
   if (!p) return toast('帖子数据尚未就绪，请刷新后重试');
   const isMedia = ds.src === 'media' || p.src === 'media';
+  const isLegacy = ds.src === 'legacy' || p.src === 'legacy';
   const h = '<div class="modal-head"><h3>' + (isMedia ? '编辑影音' : '编辑话题') + '</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
     + '<div class="dz-form">'
     +   '<label for="me-e-title">' + (isMedia ? '影音标题' : '话题标题') + '</label>'
@@ -783,7 +796,7 @@ Actions['me-post-edit'] = ds => {
       : '编辑会保留原附件、审核状态与编辑历史，不会让帖子消失。') + '</p>'
     + '</div>'
     + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
-    +   '<button class="btn primary" data-act="me-post-save" data-id="' + esc(p.id) + '" data-src="' + esc(isMedia ? 'media' : (p.src || 'legacy')) + '">保存修改</button></div>';
+    +   '<button class="btn primary" data-act="me-post-save" data-id="' + esc(p.id) + '" data-src="' + esc(isMedia ? 'media' : (isLegacy ? 'legacy' : 'social')) + '">保存修改</button></div>';
   if (typeof openModal === 'function') openModal(h, true);
 };
 Actions['me-post-save'] = async ds => {
@@ -792,9 +805,13 @@ Actions['me-post-save'] = async ds => {
   const title = String((document.getElementById('me-e-title') || {}).value || '').trim();
   const body = String((document.getElementById('me-e-body') || {}).value || '');
   if (title.length < (isMedia ? 2 : 4)) return toast(isMedia ? '标题至少写 2 个字' : '标题至少写 4 个字，说清楚要讨论什么');
-  const d = isMedia
+  const src = ds.src === 'media' || (p && p.src === 'media') ? 'media'
+    : (ds.src === 'legacy' || (p && p.src === 'legacy') ? 'legacy' : 'social');
+  const d = src === 'media'
     ? await Net.req('media/self-op', { method: 'POST', body: { id: ds.id, op: 'edit', title, desc: body } })
-    : await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'edit', title, body } });
+    : (src === 'legacy'
+      ? await Net.req('posts/' + encodeURIComponent(ds.id) + '/op', { method: 'POST', body: { op: 'edit', title, body } })
+      : await Net.req('social/self-op', { method: 'POST', body: { id: ds.id, op: 'edit', title, body } }));
   if (!d || !d.ok) return toast((d && d.error) || '保存失败');
   if (isMedia) {
     if (window.MH && MH.items) {
@@ -814,9 +831,12 @@ Actions['me-post-save'] = async ds => {
 };
 Actions['me-post-del'] = async ds => {
   const isMedia = ds.src === 'media';
+  const isLegacy = ds.src === 'legacy';
   if (!window.confirm('确定删除' + (isMedia ? '影音' : '话题') + '「' + (ds.title || ds.id) + '」？\n删除后进入回收站，管理员可一键恢复。')) return;
-  const d = await Net.req(isMedia ? 'media/self-op' : 'social/self-op',
-    { method: 'POST', body: { id: ds.id, op: 'delete' } });
+  const d = isLegacy
+    ? await Net.req('posts/' + encodeURIComponent(ds.id) + '/op', { method: 'POST', body: { op: 'del' } })
+    : await Net.req(isMedia ? 'media/self-op' : 'social/self-op',
+      { method: 'POST', body: { id: ds.id, op: 'delete' } });
   if (!d || !d.ok) return toast((d && d.error) || '删除失败');
   if (isMedia) {
     if (window.MH && MH.items) MH.items = MH.items.filter(x => x.id !== ds.id);
@@ -827,6 +847,42 @@ Actions['me-post-del'] = async ds => {
   ME.data = null;
   await meLoad();
   if (window.Discuss && Discuss.refresh) Discuss.refresh();
+};
+/* 我的回复：作者本人编辑 / 删除自己的回复（覆盖社区话题、影音评论与旧版回帖） */
+Actions['me-reply-edit'] = ds => {
+  const r = (ME.data && ME.data.replies || []).find(x => x.id === ds.id);
+  if (!r) return toast('回复数据尚未就绪，请刷新后重试');
+  const h = '<div class="modal-head"><h3>编辑我的回复</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+    + '<div class="dz-form">'
+    +   '<label for="me-r-text">回复内容</label>'
+    +   '<textarea id="me-r-text" rows="6" maxlength="4000">' + esc(r.body || '') + '</textarea>'
+    +   '<p class="dz-tip">编辑只改这条回复，保留所属话题与回复关系。</p>'
+    + '</div>'
+    + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+    +   '<button class="btn primary" data-act="me-reply-save" data-id="' + esc(r.id) + '" data-pid="' + esc(r.pid || ds.pid) + '" data-src="' + esc(r.src || ds.src || 'legacy') + '">保存修改</button></div>';
+  if (typeof openModal === 'function') openModal(h, true);
+};
+Actions['me-reply-save'] = async ds => {
+  const text = String((document.getElementById('me-r-text') || {}).value || '').trim();
+  if (!text) return toast('回复内容不能为空');
+  const d = await Net.req('reply/self-op', { method: 'POST',
+    body: { id: ds.id, pid: ds.pid, src: ds.src, op: 'edit', text } });
+  if (!d || !d.ok) return toast((d && d.error) || '保存失败');
+  if (typeof closeModal === 'function') closeModal();
+  toast('回复已保存');
+  ME.data = null;
+  await meLoad();
+  if (window.Social && typeof Social.load === 'function') Social.load(true).catch(() => {});
+};
+Actions['me-reply-del'] = async ds => {
+  if (!window.confirm('确定删除这条回复吗？删除后可在回收站恢复。')) return;
+  const d = await Net.req('reply/self-op', { method: 'POST',
+    body: { id: ds.id, pid: ds.pid, src: ds.src, op: 'delete' } });
+  if (!d || !d.ok) return toast((d && d.error) || '删除失败');
+  toast('回复已删除');
+  ME.data = null;
+  await meLoad();
+  if (window.Social && typeof Social.load === 'function') Social.load(true).catch(() => {});
 };
 Actions['me-unmark'] = async ds => {
   if (ds.src === 'social') {

@@ -19,8 +19,9 @@
   if(typeof window === 'undefined') return;
 
   const MOD = window.MOD = {
-    tab: 'posts', kind: 'all', zone: 'all', status: 'all', q: '', page: 1, size: 50,
+    tab: 'posts', kind: 'all', zone: 'all', status: 'all', author: '', q: '', page: 1, size: 50,
     ov: null, ovLoading: false, ovAt: 0,
+    authors: null, authorItems: [], authorsLoading: false,
     trash: null, trashLoading: false,
     cleanup: null, cleanupLoading: false, cleanupDone: null,
     busy: false
@@ -70,6 +71,23 @@
       return d && d.ok ? d : null;
     }).catch(() => { MOD.ovLoading = false; return null; });
   }
+  function loadAuthors(force){
+    if(!isServer()) return Promise.resolve(null);
+    if(MOD.authorsLoading) return Promise.resolve(MOD.authors);
+    if(!force && MOD.authors && Date.now() - MOD.ovAt < 15000 && !MOD.author) return Promise.resolve(MOD.authors);
+    MOD.authorsLoading = true;
+    const suffix = MOD.author ? ('?author=' + encodeURIComponent(MOD.author)) : '';
+    return Net.req('mod/authors' + suffix).then(d => {
+      MOD.authorsLoading = false;
+      if(d && d.ok){
+        MOD.authors = d.authors || [];
+        MOD.authorItems = d.items || [];
+        MOD.ovAt = Date.now();
+        render();
+      }
+      return d && d.ok ? d : null;
+    }).catch(() => { MOD.authorsLoading = false; return null; });
+  }
   function loadTrash(force){
     if(!isServer()) return Promise.resolve(null);
     if(MOD.trashLoading) return Promise.resolve(MOD.trash);
@@ -96,6 +114,7 @@
     MOD.trash = null;
     if(window.Social && typeof Social.load === 'function') Social.load();
     loadOverview(true); loadTrash(true);
+    if(MOD.tab === 'authors' || MOD.author) loadAuthors(true);
     if(MOD.tab === 'cleanup') loadCleanup();
     render();
   }
@@ -191,6 +210,7 @@
     return allRows().filter(r => {
       if(MOD.kind !== 'all' && r.kind !== MOD.kind) return false;
       if(MOD.zone !== 'all' && r.zone !== MOD.zone) return false;
+      if(MOD.author && r.author !== MOD.author) return false;
       if(MOD.status === 'locked' && !r.locked) return false;
       if(MOD.status === 'pinned' && !r.pinned) return false;
       if(MOD.status === 'deleted' && !r.deleted) return false;
@@ -215,7 +235,10 @@
         d = await Net.req('mod/act',
           { method: 'POST', body: { type: 'media', id: r.id, op, reason } });
       }else if(r.kind === 'comment'){
-        if(r.src === 'legacy'){
+        if(r.src === 'media'){
+          d = await Net.req('mod/act', { method: 'POST',
+            body: { type: 'media_comment', id: r.id, pid: r.pid, op, reason } });
+        }else if(r.src === 'legacy'){
           const backendOp = op === 'delete' ? 'reply-del' : 'reply-restore';
           d = await Net.req('posts/' + encodeURIComponent(r.pid) + '/op',
             { method: 'POST', body: { op: backendOp, rid: r.id, reason } });
@@ -285,6 +308,8 @@
         </div>
         <div class="mod-ov-acts">
           <button type="button" class="btn sm primary" data-act="mod-go" data-tab="posts">打开管理台</button>
+          <button type="button" class="btn sm" data-act="mod-go" data-tab="authors">发布者数据</button>
+          <button type="button" class="btn sm primary" data-act="mod-add">＋ 添加帖子</button>
           <button type="button" class="btn sm" data-act="mod-go" data-tab="trash">回收站</button>
           <button type="button" class="btn sm ghost" data-act="mod-go" data-tab="cleanup">维护清理</button>
         </div>
@@ -312,9 +337,12 @@
         <div class="card-t">帖子管理台 <small>共 ${allRows().length} 条 · 当前显示 ${list.length} 条</small></div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button type="button" class="btn sm ghost" data-act="mod-refresh">刷新数据</button>
+          <button type="button" class="btn sm primary" data-act="mod-add">＋ 添加帖子</button>
+          <button type="button" class="btn sm" data-act="mod-go" data-tab="authors">发布者数据</button>
           <button type="button" class="btn sm" data-act="mod-go" data-tab="trash">回收站</button>
         </div>
       </div>
+      ${MOD.author ? `<div class="banner" style="margin-bottom:10px">当前仅显示发布者 <b>${e(MOD.author)}</b> 的内容 · <button type="button" class="btn xs ghost" data-act="mod-author-clear">清除筛选</button></div>` : ''}
       <div class="mod-filters">
         <label>类型
           <select data-act="mod-filter" data-k="kind">
@@ -345,7 +373,7 @@
             <td><div class="adm-tt">${e(r.title)}</div>
               <div class="adm-sub">${e(r.kind === 'comment' ? '评论' : (r.kind === 'media' ? '影音' : (r.src === 'social' ? '话题' : '旧版帖')))} · ${e(shortId(r.id))} · ${e(fmtDate(r.at))}${r.pid ? ' · 话题 ' + e(shortId(r.pid)) : ''}</div></td>
             <td><div>${e(zoneName(r.zone))}</div><div class="adm-sub">${e(r.board || '')}</div></td>
-            <td>${e(r.author || '—')}</td>
+            <td>${r.author ? `<button type="button" class="mod-author-chip btn xs ghost" data-act="mod-author-view" data-author="${e(r.author)}" title="查看该发布者全部数据">${e(r.author)}</button>` : '—'}</td>
             <td>${r.locked ? '<span class="mod-flag lock">已锁定</span>' : ''}${r.pinned ? '<span class="mod-flag pin">置顶</span>' : ''}
               ${r.deleted ? '<span class="mod-flag del">已删除</span>' : ''}
               ${/pending|待审/.test(String(r.status)) ? '<span class="mod-flag pend">待审</span>' : ''}
@@ -353,7 +381,7 @@
             <td class="mod-ops">
               ${r.kind === 'post' ? `<button type="button" class="btn xs ghost" data-act="mod-edit" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-title="${e(r.title)}" title="编辑该话题">编辑</button>
               <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="${r.locked ? 'unlock' : 'lock'}" data-title="${e(r.title)}">${r.locked ? '解锁' : '锁定'}</button>
-              <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="pin" data-title="${e(r.title)}">${r.pinned ? '取消置顶' : '置顶'}</button>` : (r.kind === 'media' ? `<button type="button" class="btn xs ghost" data-act="mod-media-edit" data-id="${e(r.id)}" data-title="${e(r.title)}" title="编辑影音标题与简介">编辑</button>` : '')}
+              <button type="button" class="btn xs ghost" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="pin" data-title="${e(r.title)}">${r.pinned ? '取消置顶' : '置顶'}</button>` : (r.kind === 'media' ? `<button type="button" class="btn xs ghost" data-act="mod-media-edit" data-id="${e(r.id)}" data-title="${e(r.title)}" title="编辑影音标题与简介">编辑</button>` : `<button type="button" class="btn xs ghost" data-act="mod-edit" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-title="${e(r.title)}" title="编辑该回复">编辑</button>`)}
               ${r.deleted
                 ? `<button type="button" class="btn xs" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="restore" data-title="${e(r.title)}">恢复</button>`
                 : `<button type="button" class="btn xs danger" data-act="mod-op" data-kind="${r.kind}" data-src="${r.src}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="delete" data-title="${e(r.title)}">删除</button>`}
@@ -462,6 +490,60 @@
     </div>`;
   }
 
+  /* ---------- 发布者数据（按作者汇总与逐条维护） ---------- */
+  const ROLE_LABEL = {
+    admin: '超级管理员', schooladmin: '学校管理员', leader: '学校领导', bureau: '教委领导',
+    teacher: '教师', student: '学生', visitor: '访客', family: '家长', guest: '访客'
+  };
+  function authorsTab(){
+    const list = Array.isArray(MOD.authors) ? MOD.authors : [];
+    const items = Array.isArray(MOD.authorItems) ? MOD.authorItems : [];
+    return `<div class="card mod-card">
+      <div class="card-h">
+        <div class="card-t">发布者数据 <small>按发布者汇总全校帖子、回复与影音，点发布者可逐条维护</small></div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn sm ghost" data-act="mod-authors-refresh">刷新数据</button>
+          <button type="button" class="btn sm primary" data-act="mod-add">＋ 添加帖子</button>
+        </div>
+      </div>
+      ${MOD.authorsLoading && !list.length ? '<div class="empty">正在加载发布者数据…</div>' :
+        `<div class="mod-table-wrap"><table class="adm-tb mod-tb">
+          <thead><tr><th style="width:130px">发布者</th><th style="width:100px">角色</th><th style="width:80px">帖子/话题</th><th style="width:80px">回复</th><th style="width:80px">影音</th><th style="width:80px">待审</th><th style="width:140px">最近活跃</th><th style="width:150px">操作</th></tr></thead>
+          <tbody>${list.map(a => `<tr class="${MOD.author === a.name ? 'is-on' : ''}">
+            <td><b>${e(a.name)}</b></td>
+            <td class="adm-sub">${e(ROLE_LABEL[a.role] || a.role || '—')}</td>
+            <td>${a.posts || 0}</td><td>${a.replies || 0}</td><td>${a.media || 0}</td>
+            <td>${a.pending ? `<span class="mod-flag pend">${a.pending} 待审</span>` : '0'}</td>
+            <td class="adm-sub">${e(fmtDate(a.lastAt))}</td>
+            <td class="mod-ops"><button type="button" class="btn xs ${MOD.author === a.name ? 'primary' : 'ghost'}" data-act="mod-author-view" data-author="${e(a.name)}">查看全部 ${a.total || 0} 条</button></td>
+          </tr>`).join('')}</tbody>
+        </table></div>`}
+      ${MOD.author ? `<div style="margin-top:16px">
+        <div class="card-h" style="padding:0 0 8px">
+          <div class="card-t">${e(MOD.author)} 的全部内容 <small>共 ${items.length} 条 · 含已删除项，可直接编辑 / 删除 / 恢复</small></div>
+          <button type="button" class="btn xs ghost" data-act="mod-author-clear">清除筛选</button>
+        </div>
+        ${items.length ? `<div class="mod-table-wrap"><table class="adm-tb mod-tb">
+          <thead><tr><th style="width:90px">类型</th><th>内容</th><th style="width:120px">讨论区</th><th style="width:90px">状态</th><th style="width:220px">操作</th></tr></thead>
+          <tbody>${items.map(r => `<tr class="${r.deleted ? 'is-del' : ''}">
+            <td class="adm-sub">${e(({ post: '话题', comment: '回复', media: '影音' })[r.kind] || r.kind)}${r.src === 'legacy' ? ' · 旧版' : ''}</td>
+            <td><div class="adm-tt">${e(String(r.title || '').slice(0, 120))}</div>
+              <div class="adm-sub">${e(shortId(r.id))} · ${e(fmtDate(r.at))}${r.pid ? ' · 所属 ' + e(shortId(r.pid)) : ''}</div></td>
+            <td class="adm-sub">${e(zoneName(r.zone))}</td>
+            <td>${r.deleted ? '<span class="mod-flag del">已删除</span>' : ''}${/pending|待审/.test(String(r.status)) ? '<span class="mod-flag pend">待审</span>' : ''}${!r.deleted && !/pending|待审/.test(String(r.status)) ? '<span class="adm-dim">正常</span>' : ''}</td>
+            <td class="mod-ops">
+              <button type="button" class="btn xs ghost" data-act="mod-edit" data-kind="${e(r.kind)}" data-src="${e(r.src)}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-title="${e(r.title)}">编辑</button>
+              ${r.deleted
+                ? `<button type="button" class="btn xs" data-act="mod-op" data-kind="${e(r.kind)}" data-src="${e(r.src)}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="restore" data-title="${e(r.title)}">恢复</button>`
+                : `<button type="button" class="btn xs danger" data-act="mod-op" data-kind="${e(r.kind)}" data-src="${e(r.src)}" data-pid="${e(r.pid)}" data-id="${e(r.id)}" data-op="delete" data-title="${e(r.title)}">删除</button>`}
+            </td>
+          </tr>`).join('')}</tbody>
+        </table></div>` : emptyBox('该发布者暂无内容')}
+      </div>` : ''}
+      <div class="note" style="margin-top:10px">发布者数据来自服务端实时汇总（旧版帖子/回帖、社区话题/回帖、光影影音/评论）；所有编辑与删除均留痕，删除进回收站可恢复。</div>
+    </div>`;
+  }
+
   /* ---------- 主视图 ---------- */
   Views.mod = function(){
     if(!isAdmin()){
@@ -472,29 +554,32 @@
     }
     if(isServer()) loadOverview(false);
     const tab = MOD.tab || 'posts';
-    const tabs = [['posts', '帖子管理台'], ['trash', '回收站'], ['cleanup', '维护清理']];
+    if(isServer() && tab === 'authors' && !MOD.authors) loadAuthors(true);
+    const tabs = [['posts', '帖子管理台'], ['authors', '发布者数据'], ['trash', '回收站'], ['cleanup', '维护清理']];
     return `<div class="page-head">
       <div><h1 class="page-title">帖子与数据管理</h1>
-        <div class="page-sub">锁定 · 置顶 · 删除 · 恢复 · 回收站 · 维护清理 —— 帖子数据一处维护</div></div>
+        <div class="page-sub">按发布者维护 · 添加 / 编辑 / 删除 / 锁定 / 置顶 / 回收站恢复 —— 帖子数据一处维护</div></div>
       <div class="page-actions"><button type="button" class="btn sm ghost" data-act="route" data-route="adminhub">返回校务管理</button></div>
     </div>
     ${overviewCard()}
     <div class="adm-tabs" style="margin-top:14px">
       ${tabs.map(([k, t]) => `<button type="button" class="adm-tab ${k === tab ? 'on' : ''}" data-act="mod-tab" data-tab="${k}">${t}</button>`).join('')}
     </div>
-    ${tab === 'trash' ? trashTab() : (tab === 'cleanup' ? cleanupTab() : manageTab())}`;
+    ${tab === 'trash' ? trashTab() : (tab === 'cleanup' ? cleanupTab() : (tab === 'authors' ? authorsTab() : manageTab()))}`;
   };
 
   /* ---------- 动作 ---------- */
   Actions['mod-go'] = ds => {
     MOD.tab = ds.tab || 'posts';
     if(ds.tab === 'trash') loadTrash(true);
+    if(ds.tab === 'authors') loadAuthors(true);
     if(ds.tab === 'cleanup' && !MOD.cleanup) loadCleanup();
     if(App.route === 'mod') render(); else App.go('mod');
   };
   Actions['mod-tab'] = ds => {
     MOD.tab = ds.tab || 'posts';
     if(MOD.tab === 'trash') loadTrash(true);
+    if(MOD.tab === 'authors') loadAuthors(true);
     if(MOD.tab === 'cleanup' && !MOD.cleanup) loadCleanup();
     render();
   };
@@ -547,6 +632,37 @@
   Actions['mod-edit'] = async ds => {
     if(!isAdmin()){ toast('仅管理员可执行'); return; }
     if(!ds || !ds.id) return;
+    if(ds.kind === 'media'){ if(Actions['mod-media-edit']) Actions['mod-media-edit'](ds); return; }
+    /* 旧版帖子 / 旧版回复 / 影音评论：统一走服务端强校验的管理员编辑接口 */
+    if(ds.src === 'legacy' || (ds.kind === 'comment' && ds.src === 'media')){
+      let body = '', title = '';
+      if(ds.src === 'legacy' && ds.kind === 'post'){
+        const rows = (window.APS && APS.list ? APS.list : []);
+        const ap = rows.find(x => x.id === ds.id);
+        title = ap ? (ap.title || '') : (ds.title || '');
+        body = ap ? (ap.body || '') : '';
+      }else{
+        body = ds.title || '';
+        try{
+          const kv = await Net.req(ds.src === 'media' ? 'kv?ns=multimedia' : 'kv?ns=social');
+          if(kv && kv.ok && kv.data){
+            const arr = kv.data['cmt_' + ds.pid] || [];
+            const c = arr.find(x => x && x.id === ds.id);
+            if(c) body = c.text || c.body || body;
+          }
+        }catch(err){}
+      }
+      const h = '<div class="modal-head"><h3>编辑' + (ds.kind === 'comment' ? '回复' : '帖子') + '</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+        + '<div class="dz-form">'
+        + (ds.kind === 'post' ? '<label for="mod-t-title">标题</label><input id="mod-t-title" maxlength="120" value="' + e(title) + '">' : '')
+        +   '<label for="mod-t-body">' + (ds.kind === 'comment' ? '回复内容' : '正文') + '</label>'
+        +   '<textarea id="mod-t-body" rows="8" maxlength="20000">' + e(body) + '</textarea>'
+        + '</div>'
+        + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+        +   '<button class="btn primary" data-act="mod-text-save" data-kind="' + e(ds.kind) + '" data-src="' + e(ds.src) + '" data-pid="' + e(ds.pid) + '" data-id="' + e(ds.id) + '">保存修改</button></div>';
+      if(typeof openModal === 'function') openModal(h, true);
+      return;
+    }
     let p = window.Social && Social.posts && Social.posts[ds.id];
     if(!p && isServer() && window.Net && typeof Net.req === 'function'){
       try{
@@ -572,6 +688,87 @@
       refreshAll();
     });
   };
+  Actions['mod-text-save'] = async ds => {
+    if(!isAdmin()){ toast('仅管理员可执行'); return; }
+    const title = String((document.getElementById('mod-t-title') || {}).value || '').trim();
+    const body = String((document.getElementById('mod-t-body') || {}).value || '').trim();
+    if(ds.kind === 'comment' && !body){ toast('回复内容不能为空'); return; }
+    if(ds.kind === 'post' && title.length < 4){ toast('标题至少写 4 个字'); return; }
+    const d = (ds.src === 'legacy' && ds.kind === 'post')
+      ? await Net.req('posts/' + encodeURIComponent(ds.id) + '/op',
+          { method: 'POST', body: { op: 'edit', title, body } })
+      : await Net.req('reply/self-op', { method: 'POST',
+          body: { id: ds.id, pid: ds.pid, src: ds.src, op: 'edit', text: body } });
+    if(!d || !d.ok){ toast((d && d.error) || '保存失败'); return; }
+    if(typeof closeModal === 'function') closeModal();
+    toast('修改已保存');
+    refreshAll();
+  };
+  /* 管理员添加 / 代发帖子：可指定发布者、45 区与审核状态 */
+  Actions['mod-add'] = async () => {
+    if(!isAdmin()){ toast('仅管理员可执行'); return; }
+    let names = (MOD.authors || []).map(a => a.name);
+    if(!names.length && isServer()){
+      try{
+        const d = await Net.req('mod/authors');
+        if(d && d.ok){ MOD.authors = d.authors || []; names = MOD.authors.map(a => a.name); }
+      }catch(err){}
+    }
+    if(!names.length && Net.me && Net.me.name) names.unshift(Net.me.name);
+    const zs = (window.Discuss && Discuss.zones) || {};
+    const zoneKeys = Object.keys(zs);
+    const zoneOpts = zoneKeys.length
+      ? zoneKeys.map(k => `<option value="${e(k)}">${e(zs[k].t || k)}</option>`).join('')
+      : '<option value="teaching">教育教学</option><option value="growth">教师成长</option><option value="research">教研活动</option>';
+    const h = '<div class="modal-head"><h3>＋ 添加帖子（管理员代发）</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="dz-form">'
+      +   '<label for="mod-add-author">发布者</label>'
+      +   '<select id="mod-add-author">' + names.map(n => `<option value="${e(n)}" ${Net.me && n === Net.me.name ? 'selected' : ''}>${e(n)}</option>`).join('') + '</select>'
+      +   '<label for="mod-add-zone">讨论区</label>'
+      +   '<select id="mod-add-zone">' + zoneOpts + '</select>'
+      +   '<label for="mod-add-title">标题</label>'
+      +   '<input id="mod-add-title" maxlength="120" placeholder="把要讨论的问题或通知写清楚（至少 4 个字）">'
+      +   '<label for="mod-add-body">正文</label>'
+      +   '<textarea id="mod-add-body" rows="8" maxlength="20000" placeholder="输入帖子正文…"></textarea>'
+      +   '<label for="mod-add-status">审核状态</label>'
+      +   '<select id="mod-add-status"><option value="approved">直接发布（管理员免审）</option><option value="pending">先进入待审核队列</option></select>'
+      +   '<p class="dz-tip">添加后会立即进入社区话题库，在讨论区、全站搜索、发布者数据与回收站治理中全部可见，并写入审计日志。</p>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      +   '<button class="btn primary" data-act="mod-add-save">发布帖子</button></div>';
+    if(typeof openModal === 'function') openModal(h, true);
+  };
+  Actions['mod-add-save'] = async () => {
+    if(!isAdmin()){ toast('仅管理员可执行'); return; }
+    const author = String((document.getElementById('mod-add-author') || {}).value || '').trim();
+    const zone = String((document.getElementById('mod-add-zone') || {}).value || '').trim();
+    const title = String((document.getElementById('mod-add-title') || {}).value || '').trim();
+    const body = String((document.getElementById('mod-add-body') || {}).value || '').trim();
+    const status = String((document.getElementById('mod-add-status') || {}).value || 'approved');
+    if(title.length < 4){ toast('标题至少写 4 个字'); return; }
+    const d = await Net.req('mod/add-post', { method: 'POST',
+      body: { author, zone, title, body, status } });
+    if(!d || !d.ok){ toast((d && d.error) || '添加失败'); return; }
+    if(typeof closeModal === 'function') closeModal();
+    toast('帖子已添加，发布者：' + (author || (Net.me && Net.me.name) || '管理员'));
+    refreshAll();
+  };
+  Actions['mod-author-view'] = ds => {
+    MOD.author = ds.author || '';
+    MOD.tab = 'authors';
+    MOD.page = 1;
+    MOD.authors = null;
+    loadAuthors(true);
+    render();
+  };
+  Actions['mod-author-clear'] = () => {
+    MOD.author = '';
+    MOD.authorItems = [];
+    MOD.authors = null;
+    loadAuthors(true);
+    render();
+  };
+  Actions['mod-authors-refresh'] = () => { MOD.authors = null; loadAuthors(true); };
   Actions['mod-op'] = async ds => {
     const label = { lock: '锁定', unlock: '解锁', pin: '置顶', delete: '删除', restore: '恢复' }[ds.op] || ds.op;
     if(ds.op === 'delete' && !confirmDo(`确定删除「${ds.title || ds.id}」？\n删除后进入回收站，可在回收站一键恢复。`)) return;

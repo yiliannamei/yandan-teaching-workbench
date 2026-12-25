@@ -31,6 +31,9 @@
   POST /api/posts/<id>/op              置顶 / 锁帖 / 解锁 / 软删除 / 恢复 / 删回复
   POST /api/social/self-op             作者本人编辑/删除自己的话题（服务端强校验）
   POST /api/media/self-op              作者本人编辑/删除自己在光影社区发布的影音（服务端强校验）
+  POST /api/reply/self-op              作者本人编辑/删除自己的回复（覆盖社区/影音/旧版，服务端强校验）
+  GET  /api/mod/authors                管理员按发布者汇总数据，?author= 查该作者全部内容
+  POST /api/mod/add-post               管理员代发/添加话题到指定发布者与讨论区
   POST /api/social/op                  管理员统一操作 social 话题/评论（锁定/删除/恢复/置顶）
   GET  /api/mod/trash                  管理员回收站（legacy + social 软删除项）
   GET  /api/mod/overview               管理员数据健康度总览
@@ -2284,9 +2287,11 @@ def h_post_op(pid, body, me):
                 return {"ok": False, "error": "只有管理员、学校管理员和教师能标精华"}, 403
             c.execute("UPDATE posts SET essence=1-essence WHERE id=?", (pid,))
         elif op in ("del", "delete"):
-            err = need(me, SCHOOL_ADMIN_ROLES)
-            if err:
-                return {"ok": False, "error": err}, 403
+            own = c.execute("SELECT uid FROM posts WHERE id=?", (pid,)).fetchone()
+            if not own:
+                return {"ok": False, "error": "帖子不存在"}, 404
+            if role_of(me) not in SCHOOL_ADMIN_ROLES and own["uid"] != me["id"]:
+                return {"ok": False, "error": "只能删除自己发布的帖子"}, 403
             # 软删除：保留原内容，仅在回收站隐藏
             c.execute("UPDATE posts SET deleted=1, deleted_at=? WHERE id=?",
                       (now_iso(), pid))
@@ -3196,15 +3201,49 @@ def h_me_home(q, me):
                     continue
                 if str(x.get("author") or "") != me["name"]:
                     continue
-                if str(x.get("status") or "approved") in ("pending", "rejected", "taken_down"):
-                    continue
                 topic_replies.append({
                     "id": str(x.get("id") or ""), "pid": pid,
                     "ptitle": str(par.get("title") or "（社区话题）"),
                     "body": str(x.get("text") or ""),
-                    "at": str(x.get("at") or ""), "src": "social"
+                    "at": str(x.get("at") or ""), "src": "social",
+                    "author": str(x.get("author") or ""),
+                    "status": str(x.get("status") or "approved"),
+                    "zone": str(par.get("zone") or par.get("board") or "社区")
                 })
         topic_replies.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
+        media_replies = []
+        media_items = {}
+        for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'item_%'").fetchall():
+            try:
+                d = json.loads(v or "null")
+            except Exception:
+                continue
+            if isinstance(d, dict):
+                media_items[k[5:]] = d
+        for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'cmt_%'").fetchall():
+            try:
+                arr = json.loads(v or "null")
+            except Exception:
+                continue
+            if not isinstance(arr, list):
+                continue
+            mid = k[4:]
+            par = media_items.get(mid, {})
+            for x in arr:
+                if not isinstance(x, dict) or x.get("deleted"):
+                    continue
+                if str(x.get("author") or "") != me["name"]:
+                    continue
+                media_replies.append({
+                    "id": str(x.get("id") or ""), "pid": mid,
+                    "ptitle": str(par.get("title") or "（光影影音）"),
+                    "body": str(x.get("text") or ""),
+                    "at": str(x.get("at") or ""), "src": "media",
+                    "author": str(x.get("author") or ""),
+                    "status": str(x.get("status") or "approved"),
+                    "zone": "光影社区"
+                })
+        media_replies.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
         topic_bookmarks = []
         ur = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?",
                        ("u_" + me["name"],)).fetchone()
@@ -3233,13 +3272,12 @@ def h_me_home(q, me):
                 continue
             if str(d.get("author") or "") != me["name"]:
                 continue
-            if str(d.get("status") or "approved") in ("pending", "rejected", "taken_down", "archived"):
-                continue
             my_media.append({
                 "id": str(d.get("id") or k[5:]), "title": str(d.get("title") or ""),
                 "desc": str(d.get("desc") or ""), "kind": str(d.get("kind") or ""),
                 "at": str(d.get("at") or ""), "plays": d.get("plays") or 0,
-                "likes": d.get("likes") or 0, "src": "media"
+                "likes": d.get("likes") or 0, "src": "media",
+                "status": str(d.get("status") or "approved")
             })
         my_media.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
     return {"ok": True, "unread": un, "likes": likes,
@@ -3247,8 +3285,8 @@ def h_me_home(q, me):
             "replies": [{"id": r["id"], "pid": r["post_id"], "ptitle": r["ptitle"],
                          "body": r["body"], "at": r["created_at"]} for r in reps],
             "bookmarks": [post_row(r, r["rc"]) for r in marks],
-            "topic_replies": topic_replies, "topic_bookmarks": topic_bookmarks,
-            "media": my_media}, 200
+            "topic_replies": topic_replies, "media_replies": media_replies,
+            "topic_bookmarks": topic_bookmarks, "media": my_media}, 200
 
 
 def h_like(pid, body, me):
@@ -6187,6 +6225,8 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_mod_trash(q, me)
         if p == "/mod/overview":
             return h_mod_overview(q, me)
+        if p == "/mod/authors":
+            return h_mod_authors(q, me)
         if p == "/stu":
             return stu_list(me, str(_qval(q, "cls", "")), str(_qval(q, "q", ""))), 200
         if p == "/stu/template":
@@ -6467,6 +6507,10 @@ def dispatch(method, path, q, body, me, token, headers=None):
             return h_social_self_op(B, me)
         if p == "/media/self-op":
             return h_media_self_op(B, me)
+        if p == "/reply/self-op":
+            return h_reply_self_op(B, me)
+        if p == "/mod/add-post":
+            return h_mod_add_post(B, me)
         if p == "/social/op":
             return h_social_op(B, me)
         if p == "/admin/cleanup":
@@ -12384,7 +12428,50 @@ def h_mod_act(body, me):
     done = None
     author = ""
     with _DB_LOCK, conn() as c:
-        if typ in ("post", "comment", "media"):
+        if typ == "media_comment":
+            if not pid:
+                return {"ok": False, "error": "缺少所属影音编号"}, 400
+            key = "cmt_" + pid
+            row = c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k=?", (key,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "影音评论不存在"}, 404
+            arr = json.loads(row["v"] or "[]")
+            if not isinstance(arr, list):
+                return {"ok": False, "error": "影音评论格式不正确"}, 400
+            hit = None
+            for x in arr:
+                if isinstance(x, dict) and str(x.get("id") or "") == iid:
+                    hit = x
+                    break
+            if hit is None:
+                return {"ok": False, "error": "影音评论不存在"}, 404
+            author = str(hit.get("author") or "")
+            if op == "edit":
+                nb = str(body.get("text") or "").strip()
+                if not nb:
+                    return {"ok": False, "error": "评论内容不能为空"}, 400
+                hit["text"] = nb[:4000]
+                hit["updatedAt"] = now
+                hit["modBy"] = me["name"]
+            elif op == "delete":
+                hit["deleted"] = True
+                hit["deletedAt"] = now
+                hit["status"] = "taken_down"
+                hit["modBy"] = me["name"]
+            elif op == "restore":
+                hit["deleted"] = False
+                hit.pop("deletedAt", None)
+                hit.pop("deleteReason", None)
+                hit["status"] = "approved"
+                hit["modBy"] = me["name"]
+            else:
+                return {"ok": False, "error": "影音评论只支持 edit / delete / restore"}, 400
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('multimedia',?,?,?,?) "
+                      "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+                      "updated_at=excluded.updated_at, by_name=excluded.by_name",
+                      (key, json.dumps(arr, ensure_ascii=False), now, me["name"]))
+            done = {"id": iid}
+        elif typ in ("post", "comment", "media"):
             if typ == "media":
                 key = "item_" + iid
                 row = c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k=?", (key,)).fetchone()
@@ -12414,6 +12501,13 @@ def h_mod_act(body, me):
                     hit["modReason"] = reason if op == "reject" else ""
                     hit["modBy"] = me["name"]
                     hit["modAt"] = now
+                elif op == "edit":
+                    nb = str(body.get("text") or "").strip()
+                    if not nb:
+                        return {"ok": False, "error": "评论内容不能为空"}, 400
+                    hit["text"] = nb[:4000]
+                    hit["updatedAt"] = now
+                    hit["modBy"] = me["name"]
                 elif op == "delete":
                     hit["deleted"] = True
                     hit["status"] = "taken_down"
@@ -12467,6 +12561,8 @@ def h_mod_act(body, me):
             if op in st_map:
                 c.execute("UPDATE %s SET mod_status=?, mod_reason=? WHERE id=?" % tbl,
                           (st_map[op], reason if op == "reject" else "", iid))
+                if op == "restore":
+                    c.execute("UPDATE %s SET deleted=0, deleted_at='' WHERE id=?" % tbl, (iid,))
             elif op in ("pin", "unpin") and tbl == "posts":
                 c.execute("UPDATE posts SET pinned=? WHERE id=?", (1 if op == "pin" else 0, iid))
             elif op == "essence" and tbl == "posts":
@@ -12513,8 +12609,11 @@ def h_mod_act(body, me):
             pass
         c.commit()
     try:
-        realtime_notice("kv", ns="social", k=("post_" + iid) if typ == "post" else ("cmt_" + (pid or iid)),
-                        by=me["name"])
+        _ns = "multimedia" if typ in ("media", "media_comment") else "social"
+        _k = ("item_" + iid if typ == "media" else
+              ("cmt_" + (pid or iid) if typ in ("comment", "media_comment") else
+               ("post_" + iid if typ == "post" else "")))
+        realtime_notice("kv", ns=_ns, k=_k, by=me["name"])
     except Exception:
         pass
     return {"ok": True, "type": typ, "id": iid, "op": op, "author": author}, 200
@@ -13272,6 +13371,243 @@ def h_media_self_op(body, me):
     except Exception:
         pass
     return {"ok": True, "id": iid, "op": op, "item": val}, 200
+
+
+def h_reply_self_op(body, me):
+    """POST /api/reply/self-op：作者本人（或管理员）编辑 / 软删除自己的回复。
+
+    统一覆盖社区话题评论（social cmt_*）、光影影音评论（multimedia cmt_*）
+    与旧版回帖（replies）。body {id, op:'edit'|'delete', text?, pid?, src?}
+    服务端按 author / uid 强校验；删除为软删除并写审计与实时广播。
+    """
+    if not me:
+        return {"ok": False, "error": "请先登录再编辑或删除回复"}, 403
+    iid = str(body.get("id") or "").strip()
+    op = str(body.get("op") or "").strip()
+    text = str(body.get("text") or body.get("body") or "").strip()
+    pid = str(body.get("pid") or "").strip()
+    src = str(body.get("src") or "").strip()
+    if not iid or len(iid) > 80:
+        return {"ok": False, "error": "缺少或非法回复编号"}, 400
+    if op not in ("edit", "delete"):
+        return {"ok": False, "error": "只支持 edit / delete"}, 400
+    if op == "edit" and not text:
+        return {"ok": False, "error": "回复内容不能为空"}, 400
+    if len(text) > 4000:
+        return {"ok": False, "error": "回复内容过长"}, 400
+    now = now_iso()
+    is_admin = _is_mod(me)
+    ns, key, out = "social", "", {}
+    with _DB_LOCK, conn() as c:
+        if src == "legacy" or (not src and not pid and c.execute(
+                "SELECT 1 FROM replies WHERE id=?", (iid,)).fetchone()):
+            row = c.execute("SELECT * FROM replies WHERE id=?", (iid,)).fetchone()
+            if not row:
+                return {"ok": False, "error": "回复不存在"}, 404
+            if not is_admin and str(row["author"] or "") != str(me["name"]):
+                return {"ok": False, "error": "只能编辑或删除自己发布的回复"}, 403
+            if row["deleted"]:
+                return {"ok": False, "error": "该回复已删除"}, 400
+            if op == "edit":
+                c.execute("UPDATE replies SET body=? WHERE id=?", (text[:4000], iid))
+            else:
+                c.execute("UPDATE replies SET deleted=1, deleted_at=? WHERE id=?", (now, iid))
+            out = {"id": iid, "pid": str(row["post_id"] or ""), "body": text[:4000],
+                   "src": "legacy"}
+            key = str(row["post_id"] or "")
+        else:
+            if src == "media":
+                ns = "multimedia"
+            elif src == "social":
+                ns = "social"
+            else:
+                ns = "multimedia" if pid.startswith("m_") else "social"
+            rows = (c.execute("SELECT k,v FROM kv WHERE ns=? AND k=?", (ns, "cmt_" + pid)).fetchall()
+                    if pid else c.execute("SELECT k,v FROM kv WHERE ns=? AND k LIKE 'cmt_%'", (ns,)).fetchall())
+            found = False
+            for r in rows:
+                try:
+                    arr = json.loads(r["v"] or "[]")
+                except Exception:
+                    continue
+                if not isinstance(arr, list):
+                    continue
+                for x in arr:
+                    if not isinstance(x, dict) or str(x.get("id") or "") != iid:
+                        continue
+                    if not is_admin and str(x.get("author") or "") != str(me["name"]):
+                        return {"ok": False, "error": "只能编辑或删除自己发布的回复"}, 403
+                    if x.get("deleted"):
+                        return {"ok": False, "error": "该回复已删除"}, 400
+                    if op == "edit":
+                        hist = x.get("history")
+                        if not isinstance(hist, list):
+                            hist = []
+                        hist = hist[-9:] + [{"at": x.get("updatedAt") or x.get("at") or now,
+                                             "text": x.get("text") or ""}]
+                        x["history"] = hist
+                        x["text"] = text[:4000]
+                        x["updatedAt"] = now
+                    else:
+                        x["deleted"] = True
+                        x["deletedAt"] = now
+                        x["deleteReason"] = "管理员删除" if is_admin and str(x.get("author") or "") != me["name"] else "作者自行删除"
+                    key = r["k"]
+                    c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
+                              "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+                              "updated_at=excluded.updated_at, by_name=excluded.by_name",
+                              (ns, key, json.dumps(arr, ensure_ascii=False), now, me["name"]))
+                    out = {"id": iid, "pid": key[4:], "text": x.get("text") or "",
+                           "src": "media" if ns == "multimedia" else "social"}
+                    found = True
+                    break
+                if found:
+                    break
+            if not found:
+                return {"ok": False, "error": "回复不存在"}, 404
+        audit(c, me["name"], me["role"], "作者" + ("编辑回复" if op == "edit" else "删除回复"),
+              "%s#%s/%s" % (ns if src != "legacy" else "replies", key or pid, iid),
+              text[:120] if op == "edit" else out.get("pid", ""))
+        c.commit()
+    try:
+        realtime_notice("kv", ns=ns, k=key, by=me["name"], act="reply-self:" + op)
+    except Exception:
+        pass
+    return {"ok": True, "id": iid, "op": op, "item": out}, 200
+
+
+def h_mod_authors(q, me):
+    """GET /api/mod/authors：管理员按发布者汇总数据，并可按 ?author= 查看该作者全部内容。"""
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    want = str(_qval(q, "author", "")).strip()
+    roles = {}
+    with _DB_LOCK, conn() as c:
+        for r in c.execute("SELECT name,role FROM users").fetchall():
+            roles[str(r["name"])] = str(r["role"] or "")
+        scan = _mod_scan(c)
+        agg = {}
+        items = []
+
+        def _touch(name, kind, status, at, deleted):
+            if not name:
+                return
+            a = agg.setdefault(name, {"name": name, "role": roles.get(name, ""),
+                                      "posts": 0, "replies": 0, "media": 0,
+                                      "pending": 0, "deleted": 0, "total": 0, "lastAt": ""})
+            a["total"] += 1
+            if kind in ("post", "legacy_post"):
+                a["posts"] += 1
+            elif kind in ("comment", "legacy_comment"):
+                a["replies"] += 1
+            elif kind == "media":
+                a["media"] += 1
+            if str(status or "approved") == "pending" and not deleted:
+                a["pending"] += 1
+            if deleted:
+                a["deleted"] += 1
+            if str(at or "") > str(a["lastAt"] or ""):
+                a["lastAt"] = str(at or "")
+
+        def _add(d, kind):
+            name = str(d.get("author") or "")
+            _touch(name, kind, d.get("status"), d.get("at"), d.get("deleted"))
+            if want and name == want:
+                items.append({
+                    "id": d.get("id", ""), "pid": d.get("pid", ""),
+                    "kind": "comment" if kind in ("comment", "legacy_comment") else (
+                        "media" if kind == "media" else "post"),
+                    "src": d.get("src", ""),
+                    "title": d.get("title", ""), "body": d.get("body", ""),
+                    "zone": d.get("zone", ""), "author": name,
+                    "status": d.get("status", "approved"), "at": d.get("at", ""),
+                    "deleted": bool(d.get("deleted")),
+                    "locked": bool(d.get("locked")), "pinned": bool(d.get("pinned"))
+                })
+
+        for r in scan["legacy_posts"]:
+            _add(_mod_legacy_post_item(r), "legacy_post")
+        for r in scan["legacy_replies"]:
+            _add(_mod_legacy_reply_item(r), "legacy_comment")
+        for _k, v in scan["social_posts"]:
+            _add(_mod_social_post_item(v), "post")
+        for _k, _pid, _i, x in scan["social_comments"]:
+            _add(_mod_social_cmt_item(x, _pid), "comment")
+        for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'item_%'").fetchall():
+            try:
+                d = json.loads(v or "null")
+            except Exception:
+                continue
+            if not isinstance(d, dict):
+                continue
+            _add({"id": str(d.get("id") or k[5:]), "pid": "", "src": "media",
+                  "title": str(d.get("title") or ""), "body": str(d.get("desc") or ""),
+                  "author": str(d.get("author") or ""), "zone": "光影社区",
+                  "status": str(d.get("status") or "approved"),
+                  "at": str(d.get("at") or ""), "deleted": bool(d.get("deleted"))}, "media")
+        for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'cmt_%'").fetchall():
+            try:
+                arr = json.loads(v or "[]")
+            except Exception:
+                continue
+            if not isinstance(arr, list):
+                continue
+            for x in arr:
+                if not isinstance(x, dict):
+                    continue
+                _add({"id": str(x.get("id") or ""), "pid": str(k[4:]), "src": "media",
+                      "title": str(x.get("text") or "")[:120], "body": str(x.get("text") or ""),
+                      "author": str(x.get("author") or ""), "zone": "光影社区",
+                      "status": str(x.get("status") or "approved"),
+                      "at": str(x.get("at") or ""), "deleted": bool(x.get("deleted"))}, "comment")
+    authors = sorted(agg.values(), key=lambda x: (-x["total"], str(x.get("lastAt") or ""), x["name"]))
+    items.sort(key=lambda x: str(x.get("at") or ""), reverse=True)
+    return {"ok": True, "authors": authors, "author": want, "items": items,
+            "counts": {"authors": len(authors), "items": len(items)}}, 200
+
+
+def h_mod_add_post(body, me):
+    """POST /api/mod/add-post：管理员代发 / 添加话题到指定发布者与讨论区。"""
+    err = need(me, SCHOOL_ADMIN_ROLES)
+    if err:
+        return {"ok": False, "error": err}, 403
+    title = str(body.get("title") or "").strip()
+    text = str(body.get("body") or "").strip()
+    author = str(body.get("author") or me["name"]).strip()[:20]
+    zone = str(body.get("zone") or body.get("board") or "teaching").strip()[:40]
+    status = str(body.get("status") or "approved").strip()
+    if len(title) < 4:
+        return {"ok": False, "error": "标题至少写 4 个字"}, 400
+    if len(text) > 20000:
+        return {"ok": False, "error": "正文过长"}, 400
+    if status not in ("approved", "pending"):
+        return {"ok": False, "error": "状态只支持 approved / pending"}, 400
+    tags = body.get("tags") if isinstance(body.get("tags"), list) else []
+    tags = [str(t)[:24] for t in tags[:8]]
+    now = now_iso()
+    iid = "p_" + secrets.token_hex(6)
+    key = "post_" + iid
+    with _DB_LOCK, conn() as c:
+        if not c.execute("SELECT 1 FROM users WHERE name=?", (author,)).fetchone():
+            return {"ok": False, "error": "发布者账号不存在：" + author}, 400
+        val = {"id": iid, "board": zone, "author": author, "at": now,
+               "title": title[:120], "body": text, "tags": tags,
+               "likes": [], "reacts": {}, "views": 0, "essence": False,
+               "pinned": False, "locked": False, "zone": zone, "status": status,
+               "createdBy": me["name"]}
+        c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('social',?,?,?,?) "
+                  "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+                  "updated_at=excluded.updated_at, by_name=excluded.by_name",
+                  (key, json.dumps(val, ensure_ascii=False), now, me["name"]))
+        audit(c, me["name"], me["role"], "管理员添加帖子", "social#" + key,
+              ("发布者 " + author + " · " if author != me["name"] else "") + title[:120])
+        c.commit()
+    try:
+        realtime_notice("kv", ns="social", k=key, by=me["name"], act="mod:add")
+    except Exception:
+        pass
+    return {"ok": True, "id": iid, "item": _mod_social_post_item(val, iid)}, 200
 
 
 def h_social_op(body, me):

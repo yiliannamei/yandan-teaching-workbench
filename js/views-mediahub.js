@@ -547,6 +547,7 @@
       +     (rsum ? '<span class="mh-rsum" title="表情回应">' + rsum + '</span>' : '')
       +     '<time>' + fmtDate(it.at) + '</time>'
       +   '</div>'
+      +   (canSelfEdit(it) ? '<div class="mh-card-ops"><button type="button" class="btn xs ghost" data-act="mh-self-edit" data-id="' + esc(it.id) + '" title="编辑我发布的影音">编辑</button><button type="button" class="btn xs danger" data-act="mh-self-del" data-id="' + esc(it.id) + '" title="删除我发布的影音（进回收站）">删除</button></div>' : '')
       + '</div>'
       + '</article>';
   }
@@ -728,6 +729,12 @@
     if(c.author === Net.me.name) return true;
     return !!(Net.isAdmin && Net.isAdmin()) || !!(Net.isForumAdmin);
   }
+  function canSelfEdit(it){
+    if(!isServer()) return true;
+    if(!Net.me || !it) return false;
+    if(it.author === Net.me.name) return true;
+    return !!(Net.isAdmin && Net.isAdmin()) || !!(Net.isForumAdmin);
+  }
   function cmtItemHtml(it, c){
     var isOwner = c.author === it.author;      /* 资源发布者 = 「作者」标记 */
     var canDel = canDelComment(c);
@@ -746,7 +753,8 @@
       +       '<button type="button" class="mh-cmt-act mh-cmt-like' + (liked ? ' on' : '') + '" data-act="mh-cmt-like" data-id="' + esc(c.id) + '" aria-pressed="' + (liked ? 'true' : 'false') + '" title="给这条评论点赞">'
       +         (window.icon ? window.icon('heart') : '') + (likeN ? ' ' + likeN : ' 赞') + '</button>'
       +       '<button type="button" class="mh-cmt-act" data-act="mh-cmt-reply" data-id="' + esc(c.id) + '">回复</button>'
-      +       (canDel ? '<button type="button" class="mh-cmt-act danger" data-act="mh-cmt-del" data-id="' + esc(c.id) + '">删除</button>' : '')
+      +       (canDel ? '<button type="button" class="mh-cmt-act" data-act="mh-cmt-edit" data-id="' + esc(c.id) + '" data-pid="' + esc(it.id) + '">编辑</button>' : '')
+      +       (canDel ? '<button type="button" class="mh-cmt-act danger" data-act="mh-cmt-del" data-id="' + esc(c.id) + '" data-pid="' + esc(it.id) + '">删除</button>' : '')
       +     '</span>'
       +   '</div>'
       +   reply
@@ -994,8 +1002,9 @@
       +     badge('star') + '<span>' + (bk ? '已收藏' : '收藏') + '</span></button>'
       +   '<button class="btn sm ghost" data-act="mh-share" data-id="' + esc(it.id) + '">' + badge('cloud') + '复制链接</button>'
       +   '<a class="btn sm ghost" href="' + esc(it.url) + '" target="_blank" rel="noopener">' + badge('video') + '新窗口打开</a>'
+      +   (canSelfEdit(it) ? '<button class="btn sm ghost" data-act="mh-self-edit" data-id="' + esc(it.id) + '" title="编辑标题与简介">编辑</button><button class="btn sm danger" data-act="mh-self-del" data-id="' + esc(it.id) + '" title="软删除条目（管理员可在回收站恢复）">删除</button>' : '')
       +   (isServer() && ((Net.isAdmin && Net.isAdmin()) || Net.isForumAdmin)
-            ? '<button class="btn sm danger" data-act="mh-del" data-id="' + esc(it.id) + '" title="管理员：物理删除条目及文件，不可恢复">' + (window.icon ? window.icon('trash') : '删除') + '删除</button>'
+            ? '<button class="btn sm danger" data-act="mh-del" data-id="' + esc(it.id) + '" title="管理员：物理删除条目及文件，不可恢复">' + (window.icon ? window.icon('trash') : '彻底删除') + '彻底删除</button>'
             : '')
       + '</div>';
   }
@@ -1680,6 +1689,61 @@
         + (r.files ? '（同时清理 ' + r.files + ' 个文件）' : ''));
     });
   };
+  /* 作者本人 / 管理员编辑与软删除影音条目（服务端 /api/media/self-op 强校验） */
+  Actions['mh-self-edit'] = function(ds){
+    var it = find(ds.id); if(!it) return;
+    if(!canSelfEdit(it)){ if(window.toast) toast('只能编辑自己发布的影音'); return; }
+    openModal('<div class="modal-head"><h3>编辑影音</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="dz-form">'
+      +   '<label for="mh-e-title">影音标题</label>'
+      +   '<input id="mh-e-title" maxlength="120" value="' + esc(it.title || '') + '">'
+      +   '<label for="mh-e-desc">简介</label>'
+      +   '<textarea id="mh-e-desc" rows="6" maxlength="20000">' + esc(it.desc || '') + '</textarea>'
+      +   '<p class="dz-tip">编辑只改标题与简介，保留原文件、播放与审核状态。</p>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      +   '<button class="btn primary" data-act="mh-self-save" data-id="' + esc(it.id) + '">保存修改</button></div>', true);
+  };
+  Actions['mh-self-save'] = function(ds){
+    var title = String((document.getElementById('mh-e-title') || {}).value || '').trim();
+    var desc = String((document.getElementById('mh-e-desc') || {}).value || '');
+    if(title.length < 2){ if(window.toast) toast('标题至少写 2 个字'); return; }
+    var done = function(){
+      var it = find(ds.id);
+      if(it){ it.title = title; it.desc = desc; }
+      closeModal();
+      updateList();
+      if(MH.playing === ds.id) refreshInfo(find(ds.id));
+      if(window.ME && typeof ME.data !== 'undefined') ME.data = null;
+      if(window.toast) toast('修改已保存');
+    };
+    if(isServer() && window.Net && Net.mode === 'server'){
+      Net.req('media/self-op', { method: 'POST',
+        body: { id: ds.id, op: 'edit', title: title, desc: desc } }).then(function(d){
+        if(!d || !d.ok){ if(window.toast) toast((d && d.error) || '保存失败'); return; }
+        done();
+      });
+    } else done();
+  };
+  Actions['mh-self-del'] = function(ds){
+    var it = find(ds.id); if(!it) return;
+    if(!canSelfEdit(it)){ if(window.toast) toast('只能删除自己发布的影音'); return; }
+    if(!window.confirm('确定删除影音「' + (it.title || '未命名') + '」吗？\n删除后进入回收站，管理员可一键恢复。')) return;
+    var done = function(){
+      MH.items = MH.items.filter(function(x){ return x.id !== ds.id; });
+      try{ delete MH.comments[ds.id]; delete MH.reactions[ds.id]; }catch(e){}
+      if(MH.playing === ds.id){ cleanupVideo(); MH.playing = null; closeModal(); }
+      updateList();
+      if(window.ME && typeof ME.data !== 'undefined') ME.data = null;
+      if(window.toast) toast('已删除，管理员可在回收站恢复');
+    };
+    if(isServer() && window.Net && Net.mode === 'server'){
+      Net.req('media/self-op', { method: 'POST', body: { id: ds.id, op: 'delete' } }).then(function(d){
+        if(!d || !d.ok){ if(window.toast) toast((d && d.error) || '删除失败'); return; }
+        done();
+      });
+    } else done();
+  };
   /* 点赞：支持取消；只更新信息区与列表，不重开弹窗（避免播放中的视频被重新加载） */
   Actions['mh-like'] = function(ds){
     var it = find(ds.id); if(!it) return;
@@ -1948,18 +2012,66 @@
     saveComments(it.id);
     refreshCmts(it);
   };
+  Actions['mh-cmt-edit'] = function(ds){
+    var it = find(MH.playing || ds.pid); if(!it) return;
+    var arr = MH.comments[it.id] || [], c = null;
+    for(var i = 0; i < arr.length; i++) if(arr[i].id === ds.id) c = arr[i];
+    if(!c || !canDelComment(c)){ if(window.toast) toast('只能编辑自己的评论'); return; }
+    openModal('<div class="modal-head"><h3>编辑评论</h3><button class="x" data-act="close-modal" aria-label="关闭">×</button></div>'
+      + '<div class="dz-form">'
+      +   '<label for="mh-ce-text">评论内容</label>'
+      +   '<textarea id="mh-ce-text" rows="5" maxlength="4000">' + esc(c.text || '') + '</textarea>'
+      + '</div>'
+      + '<div class="modal-foot"><button class="btn" data-act="close-modal">取消</button>'
+      +   '<button class="btn primary" data-act="mh-cmt-save" data-id="' + esc(c.id) + '" data-pid="' + esc(it.id) + '">保存修改</button></div>', true);
+  };
+  Actions['mh-cmt-save'] = function(ds){
+    var text = String((document.getElementById('mh-ce-text') || {}).value || '').trim();
+    if(!text){ if(window.toast) toast('评论内容不能为空'); return; }
+    var done = function(){
+      var arr = MH.comments[ds.pid] || [];
+      for(var i = 0; i < arr.length; i++) if(arr[i].id === ds.id){
+        arr[i].text = text; arr[i].updatedAt = new Date().toISOString();
+      }
+      closeModal();
+      saveComments(ds.pid);
+      refreshCmts(find(ds.pid));
+      if(window.ME && typeof ME.data !== 'undefined') ME.data = null;
+      if(window.toast) toast('评论已保存');
+    };
+    if(isServer() && window.Net && Net.mode === 'server'){
+      Net.req('reply/self-op', { method: 'POST',
+        body: { id: ds.id, pid: ds.pid, src: 'media', op: 'edit', text: text } }).then(function(d){
+        if(!d || !d.ok){ if(window.toast) toast((d && d.error) || '保存失败'); return; }
+        done();
+      });
+    } else done();
+  };
   Actions['mh-cmt-del'] = function(ds){
-    var it = find(MH.playing); if(!it) return;
+    var it = find(MH.playing || ds.pid); if(!it) return;
     var arr = MH.comments[it.id] || [], idx = -1;
     for(var i = 0; i < arr.length; i++) if(arr[i].id === ds.id){ idx = i; break; }
     if(idx < 0) return;
     if(!canDelComment(arr[idx])){ if(window.toast) toast('只能删除自己的评论'); return; }
-    if(!window.confirm('确定删除这条评论吗？删除后不可恢复')) return;
-    arr.splice(idx, 1);
-    saveComments(it.id);
-    refreshCmts(it);
-    syncCardCount(it.id);
-    if(window.toast) toast('已删除评论');
+    if(!window.confirm('确定删除这条评论吗？')) return;
+    var done = function(){
+      var server = isServer() && window.Net && Net.mode === 'server';
+      if(server && arr[idx]) arr[idx].deleted = true;
+      else arr.splice(idx, 1);
+      saveComments(it.id);
+      if(server) arr.splice(idx, 1);
+      refreshCmts(it);
+      syncCardCount(it.id);
+      if(window.ME && typeof ME.data !== 'undefined') ME.data = null;
+      if(window.toast) toast('已删除评论');
+    };
+    if(isServer() && window.Net && Net.mode === 'server'){
+      Net.req('reply/self-op', { method: 'POST',
+        body: { id: ds.id, pid: it.id, src: 'media', op: 'delete' } }).then(function(d){
+        if(!d || !d.ok){ if(window.toast) toast((d && d.error) || '删除失败'); return; }
+        done();
+      });
+    } else done();
   };
 
   /* 排序下拉：select 不走 data-act 全局委托，单独监听 */
