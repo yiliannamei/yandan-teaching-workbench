@@ -134,7 +134,7 @@ function cmAttend(){
         <td class="nw">${esc(x.date)}</td><td>${esc(x.cls)}</td><td><b>${esc(x.name)}</b></td>
         <td><span class="tag ${x.status === '迟到' || x.status === '早退' ? 'w' : ''}">${esc(x.status)}</span></td>
         <td>${esc(x.by || '')}</td><td class="adm-sub">${esc(x.at || '')}</td>
-        ${Net.isForumAdmin ? `<td><button class="btn xs ghost" data-act="cm-del" data-key="attend" data-id="${esc(x.id)}">删</button></td>` : ''}
+        ${Net.isForumAdmin ? `<td><button class="btn xs ghost" data-act="cm-campus-del" data-key="attend" data-id="${esc(x.id)}">删</button></td>` : ''}
       </tr>`).join('') : `<tr><td colspan="7" class="adm-dim">暂无考勤记录</td></tr>`}
     </tbody></table></div>
   </div>`;
@@ -154,7 +154,7 @@ function cmCheckin(){
           <div class="cm-row-m">${esc(x.at)} · 发起人 ${esc(x.by || '')} · 已签到 <b>${(x.signed || []).length}</b> 人</div>
           <div class="cm-who">${(x.signed || []).slice(0, 10).map(n => `<span>${esc(n)}</span>`).join('')}</div></div>
         <div class="cm-row-a"><button class="btn xs ${signed ? 'ghost' : 'primary'}"
-          data-act="cm-checkin" data-id="${esc(x.id)}" ${signed ? 'disabled' : ''}>${signed ? '已签到' : '签到'}</button></div>
+          data-act="cm-campus-checkin" data-id="${esc(x.id)}" ${signed ? 'disabled' : ''}>${signed ? '已签到' : '签到'}</button></div>
       </div>`;
     }).join('') : '<div class="empty" style="padding:26px">还没有签到活动</div>'}</div>
   </div>
@@ -197,7 +197,7 @@ function cmPerf(){
         <span class="tag ${Number(x.delta) > 0 ? '' : 'w'}">${esc(x.dim)} ${Number(x.delta) > 0 ? '+' : ''}${esc(x.delta)}</span></div>
         <div class="cm-row-m">${esc(x.note || '')}</div>
         <div class="adm-sub">${esc(x.by || '')} · ${esc(x.at || '')}</div></div>
-      ${Net.isForumAdmin ? `<div class="cm-row-a"><button class="btn xs ghost" data-act="cm-del" data-key="perf" data-id="${esc(x.id)}">删</button></div>` : ''}
+      ${Net.isForumAdmin ? `<div class="cm-row-a"><button class="btn xs ghost" data-act="cm-campus-del" data-key="perf" data-id="${esc(x.id)}">删</button></div>` : ''}
     </div>`).join('') : '<div class="empty" style="padding:26px">还没有表现记录</div>'}</div>
   </div>`;
 }
@@ -213,7 +213,7 @@ function cmEval(){
         <span class="tag">${esc(x.kind)}</span><span class="cm-stars">${'★'.repeat(Number(x.score) || 0)}</span></div>
         <div class="cm-row-m">${esc(x.dim)} · ${esc(x.note || '')}</div>
         <div class="adm-sub">${esc(x.by || '')} · ${esc(x.at || '')}</div></div>
-      ${Net.isForumAdmin ? `<div class="cm-row-a"><button class="btn xs ghost" data-act="cm-del" data-key="eval" data-id="${esc(x.id)}">删</button></div>` : ''}
+      ${Net.isForumAdmin ? `<div class="cm-row-a"><button class="btn xs ghost" data-act="cm-campus-del" data-key="eval" data-id="${esc(x.id)}">删</button></div>` : ''}
     </div>`).join('') : '<div class="empty" style="padding:26px">还没有评价记录</div>'}</div>
   </div>`;
 }
@@ -234,10 +234,10 @@ function cmTemplateCard(){
 
 /* ---------------- 动作 ---------------- */
 Actions['cm-tab'] = ds => { CM.tab = ds.t || 'schedule'; App.render(); };
-Actions['cm-checkin'] = ds => cmAct({ act: 'checkin', id: ds.id }, '签到成功');
+Actions['cm-campus-checkin'] = ds => cmAct({ act: 'checkin', id: ds.id }, '签到成功');
 Actions['cm-vote'] = ds => cmAct({ act: 'vote', id: ds.id, opt: Number(ds.opt) }, '投票成功');
 Actions['cm-vote-close'] = ds => cmAct({ act: 'vote-close', id: ds.id }, '投票已结束');
-Actions['cm-del'] = ds => cmAct({ act: 'del', key: ds.key, id: ds.id }, '已删除');
+Actions['cm-campus-del'] = ds => cmAct({ act: 'del', key: ds.key, id: ds.id }, '已删除');
 
 Actions['cm-attend'] = () => formModal({
   title: '登记考勤（迟到 / 早退 / 请假）',

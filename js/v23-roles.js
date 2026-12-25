@@ -93,13 +93,13 @@
         + '</div>';
 
       var chips = '<div class="mod-bar">'
-        + '<button type="button" class="mod-chip' + (MOD.filter === 'all' ? ' on' : '') + '" data-act="mod-filter" data-t="all">全部 <i>' + MOD.total + '</i></button>'
+        + '<button type="button" class="mod-chip' + (MOD.filter === 'all' ? ' on' : '') + '" data-act="mod23-filter" data-t="all">全部 <i>' + MOD.total + '</i></button>'
         + ['post', 'comment', 'media', 'legacy_post', 'legacy_reply', 'share'].map(function (t) {
             var n = MOD.counts[t] || 0;
-            return '<button type="button" class="mod-chip' + (MOD.filter === t ? ' on' : '') + '" data-act="mod-filter" data-t="' + t + '">' + TYPE_CN[t] + ' <i>' + n + '</i></button>';
+            return '<button type="button" class="mod-chip' + (MOD.filter === t ? ' on' : '') + '" data-act="mod23-filter" data-t="' + t + '">' + TYPE_CN[t] + ' <i>' + n + '</i></button>';
           }).join('')
         + '<span class="mod-bar-sp"></span>'
-        + '<button type="button" class="btn sm ghost" data-act="mod-refresh">' + ICO('refresh') + '刷新</button>'
+        + '<button type="button" class="btn sm ghost" data-act="mod23-refresh">' + ICO('refresh') + '刷新</button>'
         + '</div>';
 
       var rows = MOD.rows();
@@ -179,8 +179,8 @@
     closeModal();
     modAct(ds.type, ds.id, ds.pid, 'reject', r);
   };
-  Actions['mod-refresh'] = function () { MOD.loaded = false; MOD.ensure(true); };
-  Actions['mod-filter'] = function (ds) { MOD.filter = ds.t || 'all'; App.render(); };
+  Actions['mod23-refresh'] = function () { MOD.loaded = false; MOD.ensure(true); };
+  Actions['mod23-filter'] = function (ds) { MOD.filter = ds.t || 'all'; App.render(); };
   Actions['mod-policy-save'] = function () {
     if (!isSuper()) { toast('只有超级管理员可以修改审核策略'); return; }
     var body = {};

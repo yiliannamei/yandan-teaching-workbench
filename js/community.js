@@ -2601,6 +2601,19 @@
         + '<div class="card"><div class="empty"><b>还没有登录</b>登录后即可拥有自己的社区成长档案<Br><br><button class="btn primary" data-act="net-login">登录 / 注册</button></div></div>';
     }
     var isMe = who === me;
+    /* v32.5：复用 #/me 的统一汇总（旧版帖、社区/影音回复与评论、待审核标记）；
+       ME.data 未就绪时触发 meLoad()，完成后自动重绘本页。 */
+    var meData = (typeof ME !== 'undefined' && ME && ME.user === me) ? ME.data : null;
+    if(isMe && isServerMode && window.Net && Net.me){
+      if(!meData || !ME.at){
+        if(!ME.loading && (!ME._pfTried || Date.now() - ME._pfTried > 20000)){
+          ME._pfTried = Date.now();
+          if(typeof window.meLoad === 'function') window.meLoad();
+        }
+      }else{
+        meData = ME.data;
+      }
+    }
     if(isMe) Social.syncBadges(me);
     var prof = Social.userProfile(who);
     var blockedThis = (Social.userProfile(me).block || []).indexOf(who) > -1;
@@ -2609,8 +2622,16 @@
     var next = lv.next;
     var prog = next ? Math.min(100, Math.round((s.points - lv.cur.min) / Math.max(1, next.min - lv.cur.min) * 100)) : 100;
     var badges = Social.mergeBadges(who);
-    var myPosts = Object.keys(Social.posts).map(function(id){ return Social.posts[id]; }).filter(function(p){ return p && !p.deleted && p.author === who; }).sort(function(a, b){ return String(b.at).localeCompare(String(a.at)); }).slice(0, 6);
+    var myPosts = Object.keys(Social.posts).map(function(id){ return Social.posts[id]; }).filter(function(p){ return p && !p.deleted && p.author === who; }).sort(function(a, b){ return String(b.at).localeCompare(String(a.at)); });
     var marks = (prof.marks || []).map(function(id){ return Social.posts[id]; }).filter(function(p){ return p && !p.deleted; });
+    var pendingTag = function(o){
+      return /pending|待审/i.test(String((o && (o.status || o.modStatus)) || ''))
+        ? '<span style="display:inline-block;padding:1px 6px;border-radius:999px;background:#FFF2CC;color:#9A6700;font-size:11px;margin-right:6px">待审核</span> ' : '';
+    };
+    /* 旧版归档帖（posts 表）：来自 #/me 的 ME.data.posts，补齐成长页此前漏掉的一类内容 */
+    var legacyPosts = (isMe && meData && Array.isArray(meData.posts))
+      ? meData.posts.filter(function(p){ return p && (p.src || 'legacy') === 'legacy'; }) : [];
+    var myReplies = (isMe && meData && Array.isArray(meData.replies)) ? meData.replies : [];
     var board = leaderboard().slice(0, 8);
     var memberInfo = (Social.members || []).filter(function(m){ return m.name === who; })[0];
     var roleTxt = memberInfo ? ({ admin: '管理员', teacher: '教师', guest: '访客' }[memberInfo.role] || memberInfo.role) : (isServer() ? '社区成员' : '本机用户');
@@ -2627,20 +2648,45 @@
             ? '<span class="pf-post-ops"><button type="button" class="btn xs ghost" data-act="me-post-edit" data-id="' + esc(p.id) + '" data-src="social">编辑</button>'
               + '<button type="button" class="btn xs danger" data-act="me-post-del" data-id="' + esc(p.id) + '" data-src="social" data-title="' + esc(p.title) + '">删除</button></span>'
             : '';
-          return '<div class="pf-post pf-post-row"><button type="button" class="pf-post-link" data-act="sm-post" data-id="' + esc(p.id) + '"><b>' + esc(p.title) + '</b><span>' + boardChip(p.board) + ' · ' + ago(p.at) + ' · ' + ((p.likes || []).length) + ' 赞</span></button>' + ops + '</div>';
+          return '<div class="pf-post pf-post-row"><button type="button" class="pf-post-link" data-act="sm-post" data-id="' + esc(p.id) + '"><b>' + pendingTag(p) + esc(p.title) + '</b><span>' + boardChip(p.board) + ' · ' + ago(p.at) + ' · ' + ((p.likes || []).length) + ' 赞</span></button>' + ops + '</div>';
         }).join('')
       : '<div class="cm-c-empty"><b>还没有发布话题</b><span>去 nhj 分享你的第一个经验吧</span></div>';
+    var legacyHtml = legacyPosts.length
+      ? legacyPosts.map(function(p){
+          var ops = isMe && isServerMode
+            ? '<span class="pf-post-ops"><button type="button" class="btn xs ghost" data-act="me-post-edit" data-id="' + esc(p.id) + '" data-src="legacy">编辑</button>'
+              + '<button type="button" class="btn xs danger" data-act="me-post-del" data-id="' + esc(p.id) + '" data-src="legacy" data-title="' + esc(p.title) + '">删除</button></span>'
+            : '';
+          return '<div class="pf-post pf-extra-row"><button type="button" class="pf-post-link" data-act="me-post" data-id="' + esc(p.id) + '" data-src="legacy"><b>' + pendingTag(p) + esc(p.title) + '</b><span>' + esc(p.board || '教研帖') + ' · ' + ago(p.createdAt || p.at) + ' · ' + (p.replies || 0) + ' 回复</span></button>' + ops + '</div>';
+        }).join('')
+      : '<div class="cm-c-empty"><b>还没有旧版教研帖</b><span>历史发布的教研帖也会汇总在这里</span></div>';
+    var repliesHtml = myReplies.length
+      ? myReplies.map(function(r){
+          var src = r.src || 'legacy';
+          var ops = isMe && isServerMode
+            ? '<span class="pf-post-ops"><button type="button" class="btn xs ghost" data-act="me-reply-edit" data-id="' + esc(r.id) + '" data-pid="' + esc(r.pid) + '" data-src="' + esc(src) + '">编辑</button>'
+              + '<button type="button" class="btn xs danger" data-act="me-reply-del" data-id="' + esc(r.id) + '" data-pid="' + esc(r.pid) + '" data-src="' + esc(src) + '">删除</button></span>'
+            : '';
+          return '<div class="pf-post pf-extra-row"><button type="button" class="pf-post-link" data-act="me-post" data-id="' + esc(r.pid) + '" data-src="' + esc(src) + '"><b>' + pendingTag(r) + esc(r.ptitle || '（原帖已删）') + '</b><span>' + esc(String(r.body || '').slice(0, 60)) + ' · ' + ago(r.at) + '</span></button>' + ops + '</div>';
+        }).join('')
+      : '<div class="cm-c-empty"><b>还没有回复 / 评论</b><span>参与话题讨论或影音评论后会汇总在这里</span></div>';
     var mediaHtml = myMedia.length
       ? myMedia.map(function(it){
           var ops = canManage && isServerMode
             ? '<span class="pf-post-ops"><button type="button" class="btn xs ghost" data-act="me-post-edit" data-id="' + esc(it.id) + '" data-src="media">编辑</button>'
               + '<button type="button" class="btn xs danger" data-act="me-post-del" data-id="' + esc(it.id) + '" data-src="media" data-title="' + esc(it.title) + '">删除</button></span>'
             : '';
-          return '<div class="pf-post pf-post-row"><button type="button" class="pf-post-link" data-act="me-post" data-id="' + esc(it.id) + '" data-src="media"><b>' + esc(it.title) + '</b><span>光影社区 · ' + esc(kindCn[it.kind] || '影音') + ' · ' + (it.plays || 0) + ' 播放 · ' + ago(it.at) + '</span></button>' + ops + '</div>';
+          return '<div class="pf-post pf-post-row" data-id="' + esc(it.id) + '"><button type="button" class="pf-post-link" data-act="me-post" data-id="' + esc(it.id) + '" data-src="media"><b>' + pendingTag(it) + esc(it.title) + '</b><span>光影社区 · ' + esc(kindCn[it.kind] || '影音') + ' · ' + (it.plays || 0) + ' 播放 · ' + ago(it.at) + '</span></button>' + ops + '</div>';
         }).join('')
       : '<div class="cm-c-empty"><b>还没有发布影音</b><span>在「光影社区」上传音乐或视频后，会自动显示在这里</span></div>';
-    var marksHtml = marks.length
-      ? marks.map(function(p){ return '<button type="button" class="pf-post" data-act="sm-post" data-id="' + esc(p.id) + '"><b>' + esc(p.title) + '</b><span>收藏于 ' + esc(p.author || '') + ' · ' + boardChip(p.board) + '</span></button>'; }).join('')
+    var myMarks = (isMe && meData && Array.isArray(meData.bookmarks) && meData.bookmarks.length) ? meData.bookmarks : marks;
+    var marksHtml = myMarks.length
+      ? myMarks.map(function(p){
+          var src = p.src || 'social';
+          var unmark = (isMe && isServerMode && src !== 'social')
+            ? '<span class="pf-post-ops"><button type="button" class="btn xs ghost" data-act="me-unmark" data-id="' + esc(p.id) + '" data-src="' + esc(src) + '">取消收藏</button></span>' : '';
+          return '<div class="pf-post pf-extra-row"><button type="button" class="pf-post-link" data-act="me-post" data-id="' + esc(p.id) + '" data-src="' + esc(src) + '"><b>' + esc(p.title) + '</b><span>' + (src === 'media' ? '光影影音' : '收藏于 ' + esc(p.author || '')) + ' · ' + esc(p.board || '') + '</span></button>' + unmark + '</div>';
+        }).join('')
       : '<div class="cm-c-empty"><b>还没有收藏</b><span>在话题详情里点「收藏」，好内容就不会丢</span></div>';
     return '<div class="page-head">'
       + '<div><h1 class="page-title">' + (isMe ? '我的成长' : esc(who) + ' 的主页') + '</h1>'
@@ -2673,6 +2719,8 @@
       +   '<div class="pf-main">'
       +     '<section class="card"><div class="card-h"><div class="card-t">' + (window.icon ? icon('award') : '') + '成长徽章 <small>共 ' + BADGES.length + ' 枚，发帖、讨论、获赞都会点亮</small></div></div><div class="cm-badges">' + badgesGrid(who) + '</div></section>'
       +     '<section class="card"><div class="card-h"><div class="card-t">' + (window.icon ? icon('msg') : '') + (isMe ? '我的话题' : 'TA 的话题') + (isMe ? ' <small>含编辑 / 删除</small>' : '') + '</div></div><div class="pf-posts">' + postsHtml + '</div></section>'
+      +     (isMe ? '<section class="card"><div class="card-h"><div class="card-t">' + (window.icon ? icon('msg') : '') + '我的教研帖 <small>旧版归档帖，可编辑 / 删除</small></div></div><div class="pf-posts">' + legacyHtml + '</div></section>' : '')
+      +     (isMe ? '<section class="card"><div class="card-h"><div class="card-t">' + (window.icon ? icon('msg') : '') + '我的回复 / 评论 <small>含话题回帖与影音评论</small></div></div><div class="pf-posts">' + repliesHtml + '</div></section>' : '')
       +     '<section class="card"><div class="card-h"><div class="card-t">' + (window.icon ? icon('play') : '') + (isMe ? '我的影音（音乐 / 视频）' : 'TA 的影音') + ' <small>光影社区真实数据' + (canManage && isServerMode ? ' · 可编辑 / 删除' : '') + '</small></div></div><div class="pf-posts">' + mediaHtml + '</div></section>'
       +     (isMe ? '<section class="card"><div class="card-h"><div class="card-t">' + (window.icon ? icon('star') : '') + '我的收藏</div></div><div class="pf-posts">' + marksHtml + '</div></section>' : '')
       +     (isMe && (prof.block || []).length ? '<section class="card"><div class="card-h"><div class="card-t">' + (window.icon ? icon('shield') : '') + '我屏蔽的用户</div></div><div class="pf-posts">'

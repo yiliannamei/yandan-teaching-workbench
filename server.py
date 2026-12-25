@@ -1958,6 +1958,8 @@ def h_post_new(body, me):
         attach_link(_raw_att, "post", pid, me["name"],
                     "approved" if not pend else "pending")
     realtime_notice("forum", act="post", pid=pid, title=title, by=me["name"])
+    # v32.0 修订 313：前端实际监听 kv 通道，旧版写口补发同通道通知以便及时刷新
+    realtime_notice("kv", ns="social", k="", by=me["name"], act="post")
     out = {"ok": True, "post": post_row(r, 0), "pending": bool(pend)}
     if pend:
         out["msg"] = "已提交，等待学校管理员审核通过后公开"
@@ -2070,6 +2072,7 @@ def h_post_reply(pid, body, me):
         attach_link(_raw_att, "comment", rid, who,
                     "approved" if not rpend else "pending")
     realtime_notice("forum", act="reply", pid=pid, by=who)
+    realtime_notice("kv", ns="social", k="", by=who, act="reply")
     out = {"ok": True, "reply": {"id": rid, "body": text, "author": who,
                                  "guest": guest, "createdAt": now_iso(),
                                  "attach": att_str, "status": "pending" if rpend else "approved"},
@@ -2189,6 +2192,7 @@ def h_post_edit(pid, body, me):
         audit(c, me["name"], me["role"], "编辑帖子", "posts#" + pid, "rev %d" % newrev)
         c.commit()
         rr = c.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
+    realtime_notice("kv", ns="social", k="", by=me["name"], act="post-edit")
     return {"ok": True, "post": post_row(rr, 0), "rev": newrev, "diff": diff,
             "diff_add": adds, "diff_del": dels}, 200
 
@@ -2296,7 +2300,7 @@ def h_post_op(pid, body, me):
             c.execute("UPDATE posts SET deleted=1, deleted_at=? WHERE id=?",
                       (now_iso(), pid))
         elif op == "restore":
-            err = need(me, ("admin",))
+            err = need(me, SCHOOL_ADMIN_ROLES)
             if err:
                 return {"ok": False, "error": err}, 403
             c.execute("UPDATE posts SET deleted=0, deleted_at='' WHERE id=?", (pid,))
@@ -2304,7 +2308,7 @@ def h_post_op(pid, body, me):
             own = c.execute("SELECT uid FROM posts WHERE id=?", (pid,)).fetchone()
             if not own:
                 return {"ok": False, "error": "帖子不存在"}, 404
-            if role_of(me) not in ("admin", "schooladmin") and own["uid"] != me["id"]:
+            if role_of(me) not in SCHOOL_ADMIN_ROLES and own["uid"] != me["id"]:
                 return {"ok": False, "error": "只能编辑自己的帖子"}, 403
             title = str(body.get("title") or "").strip()[:120]
             text = str(body.get("body") or "").strip()
@@ -2317,12 +2321,12 @@ def h_post_op(pid, body, me):
             owner = c.execute("SELECT uid FROM replies WHERE id=?", (rid,)).fetchone()
             if not owner:
                 return {"ok": False, "error": "回复不存在"}, 404
-            if role_of(me) not in ("admin", "schooladmin") and owner["uid"] != me["id"]:
+            if role_of(me) not in SCHOOL_ADMIN_ROLES and owner["uid"] != me["id"]:
                 return {"ok": False, "error": "只能删自己的回复"}, 403
             c.execute("UPDATE replies SET deleted=1, deleted_at=? WHERE id=?",
                       (now_iso(), rid))
         elif op == "reply-restore":
-            err = need(me, ("admin",))
+            err = need(me, SCHOOL_ADMIN_ROLES)
             if err:
                 return {"ok": False, "error": err}, 403
             rid = str(body.get("rid") or "")
@@ -2336,6 +2340,7 @@ def h_post_op(pid, body, me):
             rr = c.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
             if rr:
                 out["item"] = post_row(rr)
+    realtime_notice("kv", ns="social", k="", by=me["name"], act="post-op:" + op)
     return out
 
 
@@ -2645,6 +2650,14 @@ def _search_social_media_groups(c, terms, py_q, hit, score, hl, scope, me,
             continue
         if isinstance(d, dict):
             pmap[str(d.get("id") or "")] = d
+    mmap = {}
+    for (v,) in c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k LIKE 'item_%'").fetchall():
+        try:
+            d = json.loads(v or "null")
+        except Exception:
+            continue
+        if isinstance(d, dict):
+            mmap[str(d.get("id") or "")] = d
 
     if scope in ("all", "topic", "post"):
         items = []
@@ -2728,6 +2741,39 @@ def _search_social_media_groups(c, terms, py_q, hit, score, hl, scope, me,
             }))
         items.sort(key=lambda x: (x[1]["at"] if sort == "new" else x[0]), reverse=True)
         groups.append({"key": "media", "label": "光影影音", "n": len(items),
+                       "items": [i[1] for i in items[:limit]]})
+
+    if scope in ("all", "media_reply", "reply"):
+        items = []
+        for (k, v) in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'cmt_%'").fetchall():
+            try:
+                arr = json.loads(v or "null")
+            except Exception:
+                continue
+            if not isinstance(arr, list):
+                continue
+            pid = k[4:]
+            for x in arr:
+                if not isinstance(x, dict) or x.get("deleted"):
+                    continue
+                st = str(x.get("status") or "approved")
+                if st in ("pending", "rejected", "taken_down", "archived") \
+                        and not _is_admin and str(x.get("author") or "") != _who:
+                    continue
+                txt = str(x.get("text") or "")
+                a = str(x.get("author") or "")
+                at = str(x.get("at") or "")
+                if not _ok_meta(a, at) or not hit(txt, a):
+                    continue
+                mtitle = str(mmap.get(pid, {}).get("title") or "影音")
+                items.append((score("", txt), {
+                    "type": "media_reply", "id": str(x.get("id") or ""), "pid": pid,
+                    "title": "评论：" + mtitle[:60],
+                    "sub": "%s · %s · 光影影音" % (a, at[:10]),
+                    "snippet": hl(txt), "at": at, "src": "multimedia"
+                }))
+        items.sort(key=lambda x: (x[1]["at"] if sort == "new" else x[0]), reverse=True)
+        groups.append({"key": "media_reply", "label": "影音评论", "n": len(items),
                        "items": [i[1] for i in items[:limit]]})
     return groups
 
@@ -3489,11 +3535,12 @@ def h_reply_edit(rid, body, me):
                       (rid,)).fetchone()
         if not r:
             return {"ok": False, "error": "回复不存在"}, 404
-        if me["role"] != "admin" and r["uid"] != me["id"]:
+        if not _is_mod(me) and r["uid"] != me["id"]:
             return {"ok": False, "error": "只能改自己的回复"}, 403
         c.execute("UPDATE replies SET body=? WHERE id=?", (text[:4000], rid))
         audit(c, me["name"], me["role"], "改回复", "replies#" + rid)
         c.commit()
+    realtime_notice("kv", ns="social", k="", by=me["name"], act="reply-edit")
     return {"ok": True, "body": text[:4000]}, 200
 
 
@@ -3546,6 +3593,155 @@ def h_doc_rollback(did, body, me):
     return {"ok": True, "rev": newrev}, 200
 
 
+# v32.0 修订 312：账号改名时同步迁移 KV 与归档表中的身份归属
+# 仅替换身份类字段中恰好等于旧名的字符串，绝不改正文 / 标题 / 标签等文本内容。
+_IDENTITY_FIELDS = frozenset((
+    "author", "by_name", "createdBy", "modBy", "by", "fromName", "toName",
+    "replyTo", "atName", "handledBy", "created_by", "owner", "uploader",
+    "actor", "who", "operator", "sender", "receiver", "updated_by",
+))
+
+
+def _rename_identity_in_json(obj, old, new, k=""):
+    """结构化遍历 JSON 值，仅把身份字段里恰好等于 old 的字符串改为 new。"""
+    changed = [False]
+
+    def walk(o, field, root_key):
+        if isinstance(o, dict):
+            for fk, fv in o.items():
+                ident = (fk in _IDENTITY_FIELDS
+                         or (root_key == "u_" + old and fk == "name")
+                         or (root_key.startswith("dm|") and fk in ("from", "to")))
+                if ident and isinstance(fv, str) and fv == old:
+                    o[fk] = new
+                    changed[0] = True
+                else:
+                    walk(fv, fk, root_key)
+        elif isinstance(o, list):
+            for i, item in enumerate(o):
+                if isinstance(item, str) and item == old and (
+                        root_key.startswith("dm|") and field == "between"):
+                    o[i] = new
+                    changed[0] = True
+                else:
+                    walk(item, "", root_key)
+
+    walk(obj, "", k)
+    return changed[0]
+
+
+def _merge_identity_kv(old_val, new_val):
+    """同名 KV 键冲突时合并（个人资料 / 私信会话的集合字段并集，标量取新值）。"""
+    if isinstance(old_val, dict) and isinstance(new_val, dict):
+        out = dict(old_val)
+        for fk, fv in new_val.items():
+            if fk in ("marks", "badges", "block", "watch", "ntfSeen") \
+                    and isinstance(out.get(fk), list) and isinstance(fv, list):
+                merged = list(out[fk])
+                for x in fv:
+                    if x not in merged:
+                        merged.append(x)
+                out[fk] = merged
+            elif fk == "checkin" and isinstance(out.get(fk), dict) and isinstance(fv, dict):
+                a, b = out[fk], fv
+                out[fk] = {
+                    "last": str(b.get("last") or "") or str(a.get("last") or ""),
+                    "days": max(int(a.get("days") or 0), int(b.get("days") or 0)),
+                    "streak": max(int(a.get("streak") or 0), int(b.get("streak") or 0)),
+                }
+            elif fv not in (None, "", [], {}):
+                out[fk] = fv
+        return out
+    if isinstance(old_val, list) and isinstance(new_val, list):
+        out = list(old_val)
+        seen = {str(x.get("id") or "") for x in out if isinstance(x, dict)}
+        for x in new_val:
+            if isinstance(x, dict) and str(x.get("id") or "") not in seen:
+                out.append(x)
+        return out
+    return new_val if new_val is not None else old_val
+
+
+def _migrate_identity_name(c, old, new):
+    """账号改名同事务迁移：KV 全 ns 身份字段 + u_/dm|/dmread| 键名 + 归档表身份列。"""
+    if not old or not new or old == new:
+        return {"kv_rows": 0, "kv_keys": 0, "tables": 0}
+    now = now_iso()
+    kv_rows = kv_keys = 0
+    for r in c.execute("SELECT ns,k,v,by_name FROM kv").fetchall():
+        ns, k, raw = r["ns"], r["k"], r["v"]
+        try:
+            val = json.loads(raw or "null")
+        except Exception:
+            val = None
+        renamed = _rename_identity_in_json(val, old, new, k) if val is not None else False
+        by_name = new if (r["by_name"] or "") == old else r["by_name"]
+        new_k = k
+        if k == "u_" + old:
+            new_k = "u_" + new
+        elif k == "dmread|" + old:
+            new_k = "dmread|" + new
+        elif k.startswith("dm|"):
+            parts = k.split("|")
+            if len(parts) == 3 and old in parts[1:]:
+                parts[1:] = [new if x == old else x for x in parts[1:]]
+                new_k = "|".join(parts)
+                if isinstance(val, dict) and isinstance(val.get("between"), list):
+                    val["between"] = sorted(str(x) for x in val["between"])
+                    renamed = True
+        if not (renamed or new_k != k or by_name != r["by_name"]):
+            continue
+        v_out = json.dumps(val, ensure_ascii=False)
+        existing = c.execute("SELECT v FROM kv WHERE ns=? AND k=?", (ns, new_k)).fetchone() \
+            if new_k != k else None
+        if existing:
+            try:
+                ex_val = json.loads(existing["v"] or "null")
+            except Exception:
+                ex_val = None
+            v_out = json.dumps(_merge_identity_kv(ex_val, val), ensure_ascii=False)
+            c.execute("DELETE FROM kv WHERE ns=? AND k=?", (ns, k))
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?)",
+                      (ns, new_k, v_out, now, by_name))
+        elif new_k != k:
+            c.execute("DELETE FROM kv WHERE ns=? AND k=?", (ns, k))
+            c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?)",
+                      (ns, new_k, v_out, now, by_name))
+        else:
+            c.execute("UPDATE kv SET v=?, by_name=? WHERE ns=? AND k=?",
+                      (v_out, by_name, ns, k))
+        kv_rows += 1
+        if new_k != k:
+            kv_keys += 1
+    # 归档表身份列（posts_fts / replies_fts 由 posts/replies 的 UPDATE 触发器同步）
+    tables = 0
+    for tbl, cols in (
+        ("share_items", ("author",)),
+        ("report", ("by_name",)),
+        ("post_rev", ("by_name",)),
+        ("doc_rev", ("by_name",)),
+        ("revlog", ("by_name",)),
+        ("docs", ("owner", "updated_by")),
+        ("posts", ("author",)),
+        ("replies", ("author",)),
+    ):
+        try:
+            have = [x["name"] for x in c.execute("PRAGMA table_info(%s)" % tbl).fetchall()]
+        except Exception:
+            continue
+        use = [f for f in cols if f in have]
+        if not use:
+            continue
+        where = " OR ".join("%s=?" % f for f in use)
+        try:
+            cur = c.execute("UPDATE %s SET %s WHERE (%s)" % (
+                tbl, ",".join("%s=?" % f for f in use), where), [new] * len(use) + [old])
+            tables += cur.rowcount or 0
+        except Exception:
+            pass
+    return {"kv_rows": kv_rows, "kv_keys": kv_keys, "tables": tables}
+
+
 def h_profile(body, me):
     if not me:
         return {"ok": False, "error": "请先登录"}, 403
@@ -3563,6 +3759,7 @@ def h_profile(body, me):
             if len(new_pwd) < 6:
                 return {"ok": False, "error": "新密码至少 6 位"}, 400
             c.execute("UPDATE users SET pwd=? WHERE id=?", (hash_pwd(new_pwd), me["id"]))
+        mig = {"kv_rows": 0, "kv_keys": 0, "tables": 0}
         if name and name != row["name"]:
             if not (2 <= len(name) <= 20):
                 return {"ok": False, "error": "姓名需 2—20 个字"}, 400
@@ -3570,6 +3767,10 @@ def h_profile(body, me):
                          (name, me["id"])).fetchone():
                 return {"ok": False, "error": "这个名字已被占用"}, 409
             c.execute("UPDATE users SET name=? WHERE id=?", (name, me["id"]))
+            mig = _migrate_identity_name(c, row["name"], name)
+            audit(c, row["name"], row["role"], "改名迁移", "users#%s" % me["id"],
+                  "%s→%s：KV %d 行（键名 %d 个）、表记录 %d 行" % (
+                      row["name"], name, mig["kv_rows"], mig["kv_keys"], mig["tables"]))
         if subject:
             c.execute("UPDATE users SET subject=? WHERE id=?", (subject, me["id"]))
         audit(c, row["name"], row["role"], "改资料", "users#%s" % me["id"],
@@ -8245,6 +8446,47 @@ def h_users_admin(q, me):
     return {"ok": True, "users": out, "summary": tot}, 200
 
 
+def _soft_purge_kv_by_author(c, name, now, reason="账号内容清空"):
+    """v32.0 修订 313：按作者软删 KV 三源中的 post_/cmt_/item_ 内容，返回受影响 ns 与条数。
+
+    只写 deleted 标记，保留数据供回收站恢复；不触碰正文、附件或账号本身。
+    """
+    name = str(name or "")
+    if not name:
+        return {"social": 0, "multimedia": 0}, set()
+    counts = {"social": 0, "multimedia": 0}
+    affected = set()
+    for ns in ("social", "multimedia"):
+        for (k, v) in c.execute("SELECT k,v FROM kv WHERE ns=? AND "
+                                "(k LIKE 'post_%' OR k LIKE 'cmt_%' OR k LIKE 'item_%')",
+                                (ns,)).fetchall():
+            try:
+                val = json.loads(v or "null")
+            except Exception:
+                continue
+            changed = False
+            if isinstance(val, dict):
+                if str(val.get("author") or "") == name and not val.get("deleted"):
+                    val["deleted"] = True
+                    val["deletedAt"] = now
+                    val["deleteReason"] = reason
+                    changed = True
+            elif isinstance(val, list):
+                for x in val:
+                    if isinstance(x, dict) and str(x.get("author") or "") == name \
+                            and not x.get("deleted"):
+                        x["deleted"] = True
+                        x["deletedAt"] = now
+                        x["deleteReason"] = reason
+                        changed = True
+            if changed:
+                c.execute("UPDATE kv SET v=?, updated_at=? WHERE ns=? AND k=?",
+                          (json.dumps(val, ensure_ascii=False), now, ns, k))
+                counts[ns] += 1
+                affected.add(ns)
+    return counts, affected
+
+
 def h_user_op(body, me):
     err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
@@ -8304,21 +8546,31 @@ def h_user_op(body, me):
             c.execute("DELETE FROM sessions WHERE uid=?", (tid,))   # 旧登录全部失效
             audit(c, me["name"], me["role"], "重置密码", "users#%d" % tid, t["name"])
         elif op == "purge":
-            # 只清内容，保留账号
+            # 只清内容，保留账号；同时覆盖旧版表与现行 KV 三源
             c.execute("UPDATE posts SET deleted=1 WHERE uid=?", (tid,))
             c.execute("UPDATE replies SET deleted=1 WHERE uid=?", (tid,))
-            audit(c, me["name"], me["role"], "清空其内容", "users#%d" % tid, t["name"])
+            kc, kns = _soft_purge_kv_by_author(c, t["name"], now_iso())
+            audit(c, me["name"], me["role"], "清空其内容", "users#%d" % tid,
+                  "%s（KV 社会 %d 条 / 影音 %d 条）" % (t["name"], kc["social"], kc["multimedia"]))
         elif op == "del":
             st = user_stats(c, tid)
             c.execute("DELETE FROM users WHERE id=?", (tid,))
             c.execute("DELETE FROM sessions WHERE uid=?", (tid,))
             c.execute("UPDATE posts SET deleted=1 WHERE uid=?", (tid,))
             c.execute("UPDATE replies SET deleted=1 WHERE uid=?", (tid,))
+            kc, kns = _soft_purge_kv_by_author(c, t["name"], now_iso(), "账号删除")
             audit(c, me["name"], me["role"], "删除账号", "users#%d" % tid,
-                  "%s（含 %d 帖 %d 回）" % (t["name"], st["posts"], st["replies"]))
+                  "%s（含 %d 帖 %d 回；KV 社会 %d 条 / 影音 %d 条）" % (
+                      t["name"], st["posts"], st["replies"], kc["social"], kc["multimedia"]))
         else:
             return {"ok": False, "error": "未知操作"}, 400
         c.commit()
+    if op in ("purge", "del"):
+        for ns in sorted(kns):
+            try:
+                realtime_notice("kv", ns=ns, k="", by=me["name"], act="user-purge")
+            except Exception:
+                pass
     return {"ok": True}
 
 
@@ -12227,7 +12479,7 @@ def _mod_filter_media(out, me):
         v = out[k]
         if k.startswith("item_") and isinstance(v, dict):
             st = str(v.get("status") or "approved")
-            if st in ("pending", "rejected", "taken_down") and not mod and str(v.get("author") or "") != my:
+            if st in ("pending", "rejected", "taken_down", "archived") and not mod and str(v.get("author") or "") != my:
                 out.pop(k, None)
     return out
 
@@ -12382,11 +12634,11 @@ def h_mod_queue(q, me):
                 items.append({"type": "legacy_post", "id": r["id"], "title": r["title"] or "",
                               "author": r["author"] or "", "at": r["created_at"] or "",
                               "zone": r["board"] or "", "text": ""})
-            for r in c.execute("SELECT r.id,r.post_id,r.author,r.created_at,r.body,p.title FROM replies r "
+            for r in c.execute("SELECT r.id,r.post_id,r.author,r.created_at,r.body,p.title AS p_title FROM replies r "
                                "LEFT JOIN posts p ON p.id=r.post_id WHERE r.deleted=0 "
                                "AND COALESCE(r.mod_status,'approved')='pending'").fetchall():
                 items.append({"type": "legacy_reply", "id": r["id"], "pid": r["post_id"],
-                              "title": (r["title"] or "")[:60], "author": r["author"] or "",
+                              "title": (r["p_title"] or "")[:60], "author": r["author"] or "",
                               "at": r["created_at"] or "", "zone": "",
                               "text": str(r["body"] or "")[:300]})
         except Exception:
@@ -12501,6 +12753,11 @@ def h_mod_act(body, me):
                     hit["modReason"] = reason if op == "reject" else ""
                     hit["modBy"] = me["name"]
                     hit["modAt"] = now
+                    if op in ("restore", "approve") and hit.get("deleted"):
+                        # v32.0 修订 312：恢复 / 通过时同步清除软删标记，否则前端仍隐藏
+                        hit["deleted"] = False
+                        for _f in ("deletedAt", "deleteReason", "deleteBy"):
+                            hit.pop(_f, None)
                 elif op == "edit":
                     nb = str(body.get("text") or "").strip()
                     if not nb:
@@ -12609,11 +12866,22 @@ def h_mod_act(body, me):
             pass
         c.commit()
     try:
-        _ns = "multimedia" if typ in ("media", "media_comment") else "social"
-        _k = ("item_" + iid if typ == "media" else
-              ("cmt_" + (pid or iid) if typ in ("comment", "media_comment") else
-               ("post_" + iid if typ == "post" else "")))
-        realtime_notice("kv", ns=_ns, k=_k, by=me["name"])
+        if typ == "media":
+            realtime_notice("kv", ns="multimedia", k="item_" + iid,
+                            by=me["name"], act="mod:" + op)
+        elif typ == "media_comment":
+            realtime_notice("kv", ns="multimedia", k="cmt_" + (pid or iid),
+                            by=me["name"], act="mod:" + op)
+        elif typ == "post":
+            realtime_notice("kv", ns="social", k="post_" + iid,
+                            by=me["name"], act="mod:" + op)
+        elif typ == "comment":
+            realtime_notice("kv", ns="social", k="cmt_" + (pid or iid),
+                            by=me["name"], act="mod:" + op)
+        elif typ in ("legacy_post", "legacy_reply", "share"):
+            # 旧版表与共享条目不在 KV 中：按受影响通道发有效 kv 通知驱动前端刷新
+            realtime_notice("kv", ns="social", k="", by=me["name"], act="mod:" + op)
+            realtime_notice("forum", act="mod", by=me["name"])
     except Exception:
         pass
     return {"ok": True, "type": typ, "id": iid, "op": op, "author": author}, 200
@@ -12888,19 +13156,21 @@ def h_admin_purge(body, me):
                 urls.append(val["attach"]["url"])
         elif isinstance(val, list):
             for x in val:
-                if cmt_id and isinstance(x, dict) and x.get("id") == cmt_id:
-                    if isinstance(x.get("attaches"), list):
-                        for a in x["attaches"]:
-                            if isinstance(a, dict) and a.get("url"):
-                                urls.append(a["url"])
+                if cmt_id:
+                    # 只清理目标评论的附件；其余评论继续保留，避免误删物理文件
+                    if isinstance(x, dict) and str(x.get("id") or "") == cmt_id:
+                        if isinstance(x.get("attaches"), list):
+                            for a in x["attaches"]:
+                                if isinstance(a, dict) and a.get("url"):
+                                    urls.append(a["url"])
                     continue
                 if isinstance(x, dict) and x.get("attaches"):
                     for a in x["attaches"]:
                         if isinstance(a, dict) and a.get("url"):
                             urls.append(a["url"])
-        # 硬删除主记录（评论数组支持只移除指定一条）
-        if cmt_id and isinstance(val, list) and ns == "social" and k.startswith("cmt_"):
-            remain = [x for x in val if not (isinstance(x, dict) and x.get("id") == cmt_id)]
+        # 硬删除主记录（社区/影音评论数组支持只移除指定一条）
+        if cmt_id and isinstance(val, list) and k.startswith("cmt_") and ns in ("social", "multimedia"):
+            remain = [x for x in val if not (isinstance(x, dict) and str(x.get("id") or "") == cmt_id)]
             if remain:
                 c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES(?,?,?,?,?) "
                           "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, updated_at=excluded.updated_at, by_name=excluded.by_name",
@@ -12914,6 +13184,9 @@ def h_admin_purge(body, me):
             pid = k[5:]
             for pref in ("cmt_", "best_", "poll_", "report_", "appeal_"):
                 c.execute("DELETE FROM kv WHERE ns='social' AND k=?", (pref + pid,))
+        # 影音条目：连带删除其评论数组，避免留下孤儿评论
+        if ns == "multimedia" and k.startswith("item_"):
+            c.execute("DELETE FROM kv WHERE ns='multimedia' AND k=?", ("cmt_" + k[5:],))
         audit(c, me["name"], me["role"], "硬删除", "%s#%s" % (ns, k),
               (reason + " | " if reason else "") + "快照:" + snapshot[:200])
         c.commit()
@@ -12981,6 +13254,24 @@ SOCIAL_ZONES = {
 SOCIAL_ZONE_BOARD_DEFAULT = {
     "edu": "teaching", "media": "multimedia", "tech": "toolbox",
     "study": "teaching", "wb": "aiwork",
+}
+
+# 45 区 → 合法 social board 映射，与 js/discuss.js 的 ZONES.board 完全一致；
+# 供管理员代发等服务端写入使用，避免出现 board 非 _SOCIAL_BOARDS 导致后续 /api/kv 400。
+_ZONE_BOARD = {
+    "overview": "edu", "teaching": "edu", "toolbox": "tech",
+    "resourcehub": "tech", "colorlab": "tech", "familyhub": "edu",
+    "growth": "edu", "officehub": "tech", "adminhub": "tech", "inbox": "edu",
+    "impact": "edu", "evidence": "edu", "roles": "edu", "teacherspace": "edu",
+    "leaderdesk": "edu", "familyzone": "edu", "visitorguide": "edu",
+    "studentzone": "edu", "tasks": "edu", "moral": "edu", "attachments": "tech",
+    "ai": "edu", "aidash": "edu", "agreement": "edu", "notices": "edu",
+    "lessonai": "edu", "poetry": "edu", "aiwork": "tech", "collabdocs": "tech",
+    "datacenter": "tech", "subjecttools": "tech", "classrank": "edu",
+    "stuexpo": "edu", "canteen": "edu", "survey": "edu", "copyright": "edu",
+    "modqueue": "edu", "trust": "edu", "apidocs": "tech", "govconfig": "tech",
+    "search": "edu", "me": "edu", "todos": "edu", "multimedia": "tech",
+    "edustudio": "edu",
 }
 
 # 强特征规则：标题前缀 > 板块内关键词 > 通用关键词 > board 默认；
@@ -13277,11 +13568,17 @@ def h_social_self_op(body, me):
             return {"ok": False, "error": "该话题已锁定，如需编辑或删除请联系管理员"}, 403
         if op == "edit":
             title = str(body.get("title") or "").strip()[:120]
-            text = str(body.get("body") or "")
+            # 仅改标题时保留原正文；显式传空正文才拒绝，防止误清空。
+            text = str(body.get("body") or "").strip() if "body" in body else str(val.get("body") or "").strip()
             if len(title) < 4:
                 return {"ok": False, "error": "标题至少写 4 个字"}, 400
+            if not text:
+                return {"ok": False, "error": "正文不能为空"}, 400
             if len(text) > 20000:
                 return {"ok": False, "error": "正文过长"}, 400
+            hit = _bad_word(title, text)
+            if hit:
+                return {"ok": False, "error": "内容包含不友善用语「%s」，请修改后再发布" % hit}, 400
             hist = val.get("history")
             if not isinstance(hist, list):
                 hist = []
@@ -13343,9 +13640,15 @@ def h_media_self_op(body, me):
             return {"ok": False, "error": "该影音已删除，可在回收站恢复后编辑"}, 400
         if op == "edit":
             title = str(body.get("title") or "").strip()[:120]
-            desc = str(body.get("desc") or "")[:20000]
+            # 仅改标题时保留原简介；显式传空简介才拒绝，防止误清空。
+            desc = str(body.get("desc") or "").strip()[:20000] if "desc" in body else str(val.get("desc") or "").strip()[:20000]
             if len(title) < 2:
                 return {"ok": False, "error": "标题至少写 2 个字"}, 400
+            if not desc:
+                return {"ok": False, "error": "影音简介不能为空"}, 400
+            hit = _bad_word(title, desc)
+            if hit:
+                return {"ok": False, "error": "内容包含不友善用语「%s」，请修改后再发布" % hit}, 400
             hist = val.get("history")
             if not isinstance(hist, list):
                 hist = []
@@ -13404,7 +13707,8 @@ def h_reply_self_op(body, me):
             row = c.execute("SELECT * FROM replies WHERE id=?", (iid,)).fetchone()
             if not row:
                 return {"ok": False, "error": "回复不存在"}, 404
-            if not is_admin and str(row["author"] or "") != str(me["name"]):
+            if not is_admin and not (row["uid"] == me["id"] or
+                                     str(row["author"] or "") == str(me["name"])):
                 return {"ok": False, "error": "只能编辑或删除自己发布的回复"}, 403
             if row["deleted"]:
                 return {"ok": False, "error": "该回复已删除"}, 400
@@ -13585,13 +13889,19 @@ def h_mod_add_post(body, me):
         return {"ok": False, "error": "状态只支持 approved / pending"}, 400
     tags = body.get("tags") if isinstance(body.get("tags"), list) else []
     tags = [str(t)[:24] for t in tags[:8]]
+    # v32.0 修订 312：zone 是 45 区标识，board 必须是 _SOCIAL_BOARDS 中的合法板块，
+    # 否则作者后续经 /api/kv 编辑 / 浏览数写回会被 _social_check 400「板块不存在」拒绝。
+    board = _ZONE_BOARD.get(zone)
+    if board not in _SOCIAL_BOARDS:
+        _req_board = str(body.get("board") or "").strip()
+        board = _req_board if _req_board in _SOCIAL_BOARDS else "edu"
     now = now_iso()
     iid = "p_" + secrets.token_hex(6)
     key = "post_" + iid
     with _DB_LOCK, conn() as c:
         if not c.execute("SELECT 1 FROM users WHERE name=?", (author,)).fetchone():
             return {"ok": False, "error": "发布者账号不存在：" + author}, 400
-        val = {"id": iid, "board": zone, "author": author, "at": now,
+        val = {"id": iid, "board": board, "author": author, "at": now,
                "title": title[:120], "body": text, "tags": tags,
                "likes": [], "reacts": {}, "views": 0, "essence": False,
                "pinned": False, "locked": False, "zone": zone, "status": status,
@@ -13616,7 +13926,7 @@ def h_social_op(body, me):
     body {kind:'post'|'comment', id, op:'lock'|'unlock'|'delete'|'restore'|'pin', reason?}
     返回 {ok, kind, id, op, item, audit}；锁定后禁止新增评论，删除为软删除。
     """
-    err = need(me, ("admin",))
+    err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
         return {"ok": False, "error": err}, 403
     kind = str(body.get("kind") or "post").strip()
@@ -13722,8 +14032,8 @@ def h_social_op(body, me):
 
 
 def h_mod_trash(q, me):
-    """GET /api/mod/trash：全部软删除项（legacy 帖子/回复 + social 话题/评论）。"""
-    err = need(me, ("admin",))
+    """GET /api/mod/trash：全部软删除项（legacy 帖子/回复 + social 话题/评论 + 影音条目/评论）。"""
+    err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
         return {"ok": False, "error": err}, 403
     with _DB_LOCK, conn() as c:
@@ -13740,31 +14050,71 @@ def h_mod_trash(q, me):
                               "at": v.get("at") or "", "deletedAt": v.get("deletedAt") or "",
                               "deleteReason": v.get("deleteReason") or "",
                               "kind": v.get("kind") or "", "zone": "光影社区"})
+        # v32.0 修订 312：影音评论软删后同样进入回收站，带 pid 供 mod/act(media_comment) 恢复
+        media_comments = []
+        for r in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'cmt_%'").fetchall():
+            try:
+                arr = json.loads(r["v"] or "[]")
+            except Exception:
+                continue
+            if not isinstance(arr, list):
+                continue
+            mid = r["k"][4:]
+            for x in arr:
+                if isinstance(x, dict) and x.get("deleted"):
+                    media_comments.append({
+                        "kind": "comment", "src": "media", "type": "media_comment",
+                        "id": str(x.get("id") or ""), "pid": mid,
+                        "title": str(x.get("text") or "")[:120],
+                        "text": str(x.get("text") or "")[:300],
+                        "author": str(x.get("author") or ""),
+                        "at": str(x.get("at") or ""), "deleted": True,
+                        "deletedAt": str(x.get("deletedAt") or ""),
+                        "deleteReason": str(x.get("deleteReason") or ""),
+                        "status": str(x.get("status") or "approved"), "zone": "光影社区"})
     posts = [_mod_legacy_post_item(r) for r in scan["legacy_posts"] if r.get("deleted")]
     social = [_mod_social_post_item(v, k[5:]) for k, v in scan["social_posts"] if v.get("deleted")]
     comments = [_mod_legacy_reply_item(r) for r in scan["legacy_replies"] if r.get("deleted")]
     comments += [_mod_social_cmt_item(x, pid) for _k, pid, _i, x in scan["social_comments"]
                  if x.get("deleted")]
+    comments += media_comments
     def _sort_key(d):
         return str(d.get("deletedAt") or d.get("at") or "")
     posts.sort(key=_sort_key, reverse=True)
     social.sort(key=_sort_key, reverse=True)
     comments.sort(key=_sort_key, reverse=True)
     media.sort(key=_sort_key, reverse=True)
+    media_comments.sort(key=_sort_key, reverse=True)
     counts = {"posts": len(posts), "social": len(social), "comments": len(comments),
-              "media": len(media),
+              "media": len(media), "media_comments": len(media_comments),
               "total": len(posts) + len(social) + len(comments) + len(media)}
     return {"ok": True, "posts": posts, "social": social, "comments": comments,
-            "media": media, "counts": counts}, 200
+            "media": media, "media_comments": media_comments, "counts": counts}, 200
 
 
 def h_mod_overview(q, me):
     """GET /api/mod/overview：一屏展示数据健康度（各区帖数/锁定/删除/孤儿附件）。"""
-    err = need(me, ("admin",))
+    err = need(me, SCHOOL_ADMIN_ROLES)
     if err:
         return {"ok": False, "error": err}, 403
     with _DB_LOCK, conn() as c:
         scan = _mod_scan(c)
+        media_items = []
+        for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'item_%'").fetchall():
+            try:
+                d = json.loads(v or "null")
+            except Exception:
+                continue
+            if isinstance(d, dict):
+                media_items.append(d)
+        media_comments = []
+        for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'cmt_%'").fetchall():
+            try:
+                arr = json.loads(v or "[]")
+            except Exception:
+                continue
+            if isinstance(arr, list):
+                media_comments.extend(x for x in arr if isinstance(x, dict))
     orphans = [a for a in scan["attachments"] if _mod_attach_orphan(a, scan)]
     zones = {}
     def _z(name):
@@ -13799,12 +14149,16 @@ def h_mod_overview(q, me):
     deleted += sum(1 for r in scan["legacy_replies"] if r.get("deleted"))
     deleted += sum(1 for _k, v in scan["social_posts"] if v.get("deleted"))
     deleted += sum(1 for _k, _p, _i, x in scan["social_comments"] if x.get("deleted"))
+    deleted += sum(1 for d in media_items if d.get("deleted"))
+    deleted += sum(1 for x in media_comments if x.get("deleted"))
     totals = {
         "posts": sum(1 for r in scan["legacy_posts"] if not r.get("deleted")),
         "replies": sum(1 for r in scan["legacy_replies"] if not r.get("deleted")),
         "social_topics": sum(1 for _k, v in scan["social_posts"] if not v.get("deleted")),
         "social_comments": sum(1 for _k, _p, _i, x in scan["social_comments"]
                                if not x.get("deleted")),
+        "media": sum(1 for d in media_items if not d.get("deleted")),
+        "media_comments": sum(1 for x in media_comments if not x.get("deleted")),
         "locked": locked,
         "deleted": deleted,
         "pending_audit": scan["pending"],
@@ -13824,6 +14178,7 @@ def _mod_cleanup_plan(c, days=MOD_TRASH_DAYS):
     expired_posts = []
     expired_social = []
     expired_comments = []
+    expired_media = []
     for r in scan["legacy_posts"]:
         if r.get("deleted") and (_mod_age_days(r.get("deleted_at"), nowt) or 0) >= days:
             expired_posts.append(_mod_legacy_post_item(r))
@@ -13836,8 +14191,42 @@ def _mod_cleanup_plan(c, days=MOD_TRASH_DAYS):
     for _k, pid, _i, x in scan["social_comments"]:
         if x.get("deleted") and (_mod_age_days(x.get("deletedAt"), nowt) or 0) >= days:
             expired_comments.append(_mod_social_cmt_item(x, pid))
+    # v32.0 修订 312：影音条目与影音评论的过期软删项一并纳入清理清单
+    for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'item_%'").fetchall():
+        try:
+            d = json.loads(v or "null")
+        except Exception:
+            continue
+        if isinstance(d, dict) and d.get("deleted") \
+                and (_mod_age_days(d.get("deletedAt"), nowt) or 0) >= days:
+            expired_media.append({"kind": "media", "src": "media",
+                                  "id": str(d.get("id") or k[5:]),
+                                  "title": str(d.get("title") or ""),
+                                  "author": str(d.get("author") or ""),
+                                  "at": str(d.get("at") or ""),
+                                  "deleted": True,
+                                  "deletedAt": str(d.get("deletedAt") or "")})
+    for k, v in c.execute("SELECT k,v FROM kv WHERE ns='multimedia' AND k LIKE 'cmt_%'").fetchall():
+        try:
+            arr = json.loads(v or "[]")
+        except Exception:
+            continue
+        if not isinstance(arr, list):
+            continue
+        mid = k[4:]
+        for x in arr:
+            if isinstance(x, dict) and x.get("deleted") \
+                    and (_mod_age_days(x.get("deletedAt"), nowt) or 0) >= days:
+                expired_comments.append({
+                    "kind": "comment", "src": "media", "id": str(x.get("id") or ""),
+                    "pid": mid, "title": str(x.get("text") or "")[:120],
+                    "text": str(x.get("text") or "")[:300],
+                    "author": str(x.get("author") or ""),
+                    "at": str(x.get("at") or ""), "deleted": True,
+                    "deletedAt": str(x.get("deletedAt") or ""), "zone": "光影社区"})
     return {"orphan_attachments": orphans, "expired_posts": expired_posts,
-            "expired_social": expired_social, "expired_comments": expired_comments}
+            "expired_social": expired_social, "expired_comments": expired_comments,
+            "expired_media": expired_media}
 
 
 def h_admin_cleanup(body, me):
@@ -13861,6 +14250,7 @@ def h_admin_cleanup(body, me):
             "expired_posts": len(plan["expired_posts"]),
             "expired_social": len(plan["expired_social"]),
             "expired_comments": len(plan["expired_comments"]),
+            "expired_media": len(plan["expired_media"]),
         }
         counts["total"] = sum(counts.values())
         if dry_run:
@@ -13868,7 +14258,7 @@ def h_admin_cleanup(body, me):
                     "plan": plan, "counts": counts,
                     "orphan_attachments": plan["orphan_attachments"],
                     "expired_trash": plan["expired_posts"] + plan["expired_social"]
-                                     + plan["expired_comments"]}, 200
+                                     + plan["expired_comments"] + plan["expired_media"]}, 200
         # 仅清理附件台账登记，绝对不删除 share_files 下的物理文件（尤其音频）
         aids = [x["id"] for x in plan["orphan_attachments"] if x["id"]]
         if aids:
@@ -13889,12 +14279,19 @@ def h_admin_cleanup(body, me):
             c.execute("DELETE FROM kv WHERE ns='social' AND k=?", (kk,))
             for pref in ("cmt_", "best_", "pl_", "report_", "appeal_"):
                 c.execute("DELETE FROM kv WHERE ns='social' AND k=?", (pref + x["id"],))
+        for x in plan["expired_media"]:
+            mid = str(x["id"])
+            c.execute("DELETE FROM kv WHERE ns='multimedia' AND k=?", ("item_" + mid,))
+            c.execute("DELETE FROM kv WHERE ns='multimedia' AND k=?", ("cmt_" + mid,))
         exp_cmt_by_pid = {}
+        exp_media_cmt_by_pid = {}
         for x in plan["expired_comments"]:
             if x.get("src") == "legacy":
                 c.execute("DELETE FROM replies WHERE id=?", (x["id"],))
+            elif x.get("src") == "media":
+                exp_media_cmt_by_pid.setdefault(str(x.get("pid") or ""), set()).add(str(x["id"]))
             else:
-                exp_cmt_by_pid.setdefault(x["pid"], set()).add(x["id"])
+                exp_cmt_by_pid.setdefault(str(x.get("pid") or ""), set()).add(str(x["id"]))
         for ppid, cidset in exp_cmt_by_pid.items():
             kk = "cmt_" + ppid
             row = c.execute("SELECT v FROM kv WHERE ns='social' AND k=?", (kk,)).fetchone()
@@ -13912,15 +14309,43 @@ def h_admin_cleanup(body, me):
                 _mod_save_kv(c, kk, remain, me["name"])
             else:
                 c.execute("DELETE FROM kv WHERE ns='social' AND k=?", (kk,))
+        for mid, cidset in exp_media_cmt_by_pid.items():
+            if not mid:
+                continue
+            kk = "cmt_" + mid
+            row = c.execute("SELECT v FROM kv WHERE ns='multimedia' AND k=?", (kk,)).fetchone()
+            if not row:
+                continue
+            try:
+                arr = json.loads(row["v"] or "[]")
+            except Exception:
+                continue
+            if not isinstance(arr, list):
+                continue
+            remain = [y for y in arr if not (isinstance(y, dict)
+                      and str(y.get("id") or "") in cidset)]
+            if remain:
+                c.execute("INSERT INTO kv(ns,k,v,updated_at,by_name) VALUES('multimedia',?,?,?,?) "
+                          "ON CONFLICT(ns,k) DO UPDATE SET v=excluded.v, "
+                          "updated_at=excluded.updated_at, by_name=excluded.by_name",
+                          (kk, json.dumps(remain, ensure_ascii=False), now_iso(), me["name"]))
+            else:
+                c.execute("DELETE FROM kv WHERE ns='multimedia' AND k=?", (kk,))
         audit(c, me["name"], me["role"], "数据清理",
               "cleanup#%dd" % days,
               "孤儿附件登记 %d，过期回收站 %d（不删除物理文件）" % (
                   counts["orphan_attachments"],
-                  counts["expired_posts"] + counts["expired_social"] + counts["expired_comments"]))
+                  counts["expired_posts"] + counts["expired_social"]
+                  + counts["expired_comments"] + counts["expired_media"]))
         c.commit()
         ar = c.execute("SELECT id,at,who,role,action,target,detail FROM audit "
                        "ORDER BY id DESC LIMIT 1").fetchone()
         audit_info = dict(ar) if ar else {}
+    for _ns in ("social", "multimedia"):
+        try:
+            realtime_notice("kv", ns=_ns, k="", by=me["name"], act="cleanup")
+        except Exception:
+            pass
     return {"ok": True, "dry_run": False, "days": days, "counts": counts,
             "cleaned": counts, "plan": plan, "audit": audit_info,
             "note": "仅清理孤儿附件登记与过期回收站数据，share_files 物理文件未改动"}, 200

@@ -147,30 +147,43 @@
   function isCommunity() { return route() === 'community' || route() === 'wbcommunity'; }
   function isAiWork() { return route() === 'aiwork'; }
 
-  /* ---------- 收藏（localStorage 前缀 yd_fav_，按用户名隔离） ---------- */
-  function favKey() { return 'yd_fav_' + (me() || ''); }
+  /* ---------- 收藏：统一走 kv(ns='social') 的 u_<姓名>.marks，与 cm-mark / #/me 同源 ---------- */
+  var _favLoadedFor = '';
   function favs() {
     if (!loggedIn()) return [];
-    try {
-      var v = JSON.parse(localStorage.getItem(favKey()) || '[]');
-      return Array.isArray(v) ? v.map(String) : [];
-    } catch (e) { return []; }
+    var u = window.Social && Social.users && Social.users[me()];
+    var arr = u && Array.isArray(u.marks) ? u.marks : [];
+    return arr.map(String);
   }
-  function saveFavs(arr) {
-    try { localStorage.setItem(favKey(), JSON.stringify(arr)); } catch (e) {}
-    applyFavFilter(true);
+  function loadFavs() {
+    if (!loggedIn() || !window.Net || Net.mode !== 'server') return Promise.resolve(favs());
+    var who = me();
+    if (_favLoadedFor === who) return Promise.resolve(favs());
+    return api('kv?ns=social').then(function (d) {
+      if (d && d.ok && d.data) {
+        var rec = d.data['u_' + who];
+        if (rec && Array.isArray(rec.marks)) {
+          if (!window.Social) window.Social = {};
+          Social.users = Social.users || {};
+          Social.users[who] = rec;
+        }
+      }
+      _favLoadedFor = who;
+      paintFavButtons();
+      applyFavFilter(true);
+      return favs();
+    }).catch(function () { return favs(); });
   }
   function isFav(id) { return favs().indexOf(String(id)) >= 0; }
   function toggleFav(id) {
     if (!loggedIn()) { toast('请先登录后再收藏话题'); return; }
     id = String(id || '');
     if (!id) return;
-    var arr = favs();
-    var i = arr.indexOf(id);
-    if (i >= 0) { arr.splice(i, 1); toast('已取消收藏'); }
-    else { arr.unshift(id); toast('已加入我的收藏'); }
-    saveFavs(arr);
-    paintFavButtons();
+    if (window.Actions && typeof Actions['cm-mark'] === 'function') {
+      Actions['cm-mark']({ id: id });
+      return;
+    }
+    toast('收藏通道尚未就绪');
   }
   function favBtnHtml(id) {
     var on = isFav(id);
@@ -262,7 +275,7 @@
         var bar = document.createElement('div');
         bar.id = 'v32-favbar';
         bar.className = 'v32-favbar';
-        bar.innerHTML = '<span>★ 我的收藏 · 共 <b>' + favs().length + '</b> 个话题（按用户名隔离保存在本机）</span>'
+        bar.innerHTML = '<span>★ 我的收藏 · 共 <b>' + favs().length + '</b> 个话题（与「我的主页」共享服务端收藏）</span>'
           + '<button type="button" class="btn sm" data-act="v32-fav-filter">查看全部话题</button>';
         host.parentNode.insertBefore(bar, host);
       }
@@ -665,6 +678,7 @@
     A['v32-fav'] = function (ds) { toggleFav(ds.id); };
     A['v32-fav-filter'] = function () {
       if (!loggedIn()) { toast('请先登录后再使用收藏'); return; }
+      loadFavs();
       S.favOnly = !S.favOnly;
       applyFavFilter();
       paintFavButtons();
@@ -776,6 +790,7 @@
       mountFavButtons();
       mountCommunityAssistButton();
       if (S.favOnly) applyFavFilter(true);
+      loadFavs();
       S.mountedRoute = route();
     } catch (e) {
       /* 任何挂载异常都不能导致整页报错 */

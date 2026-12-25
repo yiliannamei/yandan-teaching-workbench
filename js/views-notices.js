@@ -92,7 +92,7 @@
 
   function itemHtml(n){
     var initial = String(n.by || '?').slice(0, 1);
-    return '<button type="button" class="nt-item' + (n.unread ? ' unread' : '') + '" data-act="nt-open" data-id="' + esc2(n.id) + '" data-pid="' + esc2(n.postId) + '">'
+    return '<button type="button" class="nt-item' + (n.unread ? ' unread' : '') + '" data-act="notices-open" data-id="' + esc2(n.id) + '" data-pid="' + esc2(n.postId) + '">'
       + '<span class="nt-avatar tone-' + (KIND_TONE[n.kind] || 'indigo') + '" aria-hidden="true">' + esc2(initial) + '</span>'
       + '<span class="nt-main">'
       +   '<span class="nt-h"><b>' + esc2(n.by || '系统') + '</b><i class="nt-kind tone-' + (KIND_TONE[n.kind] || 'indigo') + '">' + esc2(KIND_LABEL[n.kind] || '互动') + '</i><time>' + ago(n.at) + '</time>' + (n.unread ? '<em class="nt-dot" aria-label="未读"></em>' : '') + '</span>'
@@ -143,11 +143,11 @@
       var btns = '';
       var start = Math.max(1, NS.page - 2), end = Math.min(pages, start + 4);
       if(end - start < 4) start = Math.max(1, end - 4);
-      btns += '<button type="button" class="nt-pg" data-act="nt-page" data-p="' + (NS.page - 1) + '"' + (NS.page <= 1 ? ' disabled' : '') + '>上一页</button>';
+      btns += '<button type="button" class="nt-pg" data-act="notices-page" data-p="' + (NS.page - 1) + '"' + (NS.page <= 1 ? ' disabled' : '') + '>上一页</button>';
       for(var i = start; i <= end; i++){
-        btns += '<button type="button" class="nt-pg' + (i === NS.page ? ' on' : '') + '" data-act="nt-page" data-p="' + i + '"' + (i === NS.page ? ' aria-current="page"' : '') + '>' + i + '</button>';
+        btns += '<button type="button" class="nt-pg' + (i === NS.page ? ' on' : '') + '" data-act="notices-page" data-p="' + i + '"' + (i === NS.page ? ' aria-current="page"' : '') + '>' + i + '</button>';
       }
-      btns += '<button type="button" class="nt-pg" data-act="nt-page" data-p="' + (NS.page + 1) + '"' + (NS.page >= pages ? ' disabled' : '') + '>下一页</button>';
+      btns += '<button type="button" class="nt-pg" data-act="notices-page" data-p="' + (NS.page + 1) + '"' + (NS.page >= pages ? ' disabled' : '') + '>下一页</button>';
       pager = '<div class="nt-pager" role="navigation" aria-label="通知分页"><span class="nt-pg-info">共 ' + list.length + ' 条 · 第 ' + NS.page + ' / ' + pages + ' 页 · 每页 ' + size + ' 条</span><div class="nt-pg-btns">' + btns + '</div></div>';
     }
     return '<div class="idn-page nt-page">'
@@ -169,7 +169,7 @@
   };
 
   Actions['nt-tab'] = function(ds){ NS.tab = ds.t || 'all'; NS.page = 1; App.render(); };
-  Actions['nt-page'] = function(ds){
+  Actions['notices-page'] = function(ds){
     var p = parseInt(ds.p, 10) || 1;
     NS.page = Math.max(1, p);
     App.render();
@@ -182,7 +182,7 @@
     prof.ntfSeen = [];
     Social.putUser(prof).then(function(){ toast('已全部标为已读'); App.render(); }, function(e){ toast((e && e.message) || '操作失败'); });
   };
-  Actions['nt-open'] = function(ds){
+  Actions['notices-open'] = function(ds){
     var prof = window.Social && Social.ensureMe ? Social.ensureMe() : null;
     if(prof && ds.id){
       var seen = (prof.ntfSeen || []).slice();

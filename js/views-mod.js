@@ -110,8 +110,16 @@
       return MOD.cleanup;
     }).catch(() => { MOD.cleanupLoading = false; return null; });
   }
+  /* 旧版归档帖来自 views-admin.js 的 APS（apsLoad 从 /api/posts 拉全量正文）；
+     列表渲染时只在未加载过的情况下按需触发一次，避免「渲染→加载→再渲染」死循环。 */
+  function ensureLegacyPosts(force){
+    if(typeof apsLoad !== 'function' || typeof APS === 'undefined') return;
+    if(APS.loading) return;
+    if(force || !APS.loaded) apsLoad(!!force);
+  }
   function refreshAll(){
     MOD.trash = null;
+    ensureLegacyPosts(true);
     if(window.Social && typeof Social.load === 'function') Social.load();
     loadOverview(true); loadTrash(true);
     if(MOD.tab === 'authors' || MOD.author) loadAuthors(true);
@@ -134,6 +142,7 @@
   /* ---------- 帖子管理台行数据（Social 实时话题 + 旧版帖子 + 评论） ---------- */
   function allRows(){
     const out = [];
+    ensureLegacyPosts(false);
     const S = window.Social;
     if(S && S.posts){
       Object.keys(S.posts).forEach(k => {
@@ -150,7 +159,7 @@
         });
       });
     }
-    if(window.APS && APS.list && APS.list.length){
+    if(typeof APS !== 'undefined' && APS.list && APS.list.length){
       APS.list.forEach(p => {
         out.push({
           id: p.id, kind: 'post', src: 'legacy', pid: '',
@@ -283,6 +292,7 @@
         if(c){ c.deleted = op === 'delete'; }
       }
     }
+    if(r.src === 'legacy' && typeof apsLoad === 'function') apsLoad(true);
     loadOverview(true); loadTrash(true); render();
     return true;
   }
@@ -406,8 +416,15 @@
     [['posts', 'post', 'legacy'], ['social', 'post', 'social'], ['comments', 'comment', ''], ['media', 'media', 'media']].forEach(([key, kind, fallbackSrc]) => {
       (Array.isArray(d[key]) ? d[key] : []).forEach(it => {
         if(!it || typeof it !== 'object') return;
+        /* 后端 /api/mod/trash 的 media 项把影音类别放在 it.kind（music/short/...），
+           而 it.type 才是治理类型 'media'。此处固定产出 kind:'media'/src:'media'，
+           否则「一键恢复」会误走 social/op 而找不到 multimedia#item_*；
+           原类别保留在 subKind 供列表展示。 */
         out.push({
-          id: it.id || '', kind: it.kind || kind, src: it.src || fallbackSrc,
+          id: it.id || '',
+          kind: key === 'media' ? 'media' : (it.kind || kind),
+          src: key === 'media' ? 'media' : (it.src || fallbackSrc),
+          subKind: key === 'media' ? (it.kind || it.type || '') : '',
           pid: it.pid || '', title: it.title || it.text || '（无标题条目）',
           zone: it.zone || '', author: it.author || '',
           at: it.deletedAt || it.at || ''
@@ -429,7 +446,7 @@
         list.length ? `<div class="mod-table-wrap"><table class="adm-tb mod-tb">
           <thead><tr><th style="width:96px">类型</th><th>内容</th><th style="width:100px">作者</th><th style="width:140px">删除时间</th><th style="width:110px">操作</th></tr></thead>
           <tbody>${list.map(it => `<tr>
-            <td>${e(({ post: (it.src === 'social' ? '话题' : '旧版帖'), comment: '评论', media: '影音' })[it.kind] || it.kind)}</td>
+            <td>${e(({ post: (it.src === 'social' ? '话题' : '旧版帖'), comment: '评论', media: '影音' })[it.kind] || it.kind)}${it.subKind ? ' · ' + e(it.subKind) : ''}</td>
             <td><div class="adm-tt">${e(String(it.title).slice(0, 120))}</div>
               <div class="adm-sub">${e(zoneName(it.zone))} · ${e(shortId(it.id))}${it.pid ? ' · 话题 ' + e(shortId(it.pid)) : ''}</div></td>
             <td>${e(it.author || '—')}</td>
@@ -637,10 +654,21 @@
     if(ds.src === 'legacy' || (ds.kind === 'comment' && ds.src === 'media')){
       let body = '', title = '';
       if(ds.src === 'legacy' && ds.kind === 'post'){
-        const rows = (window.APS && APS.list ? APS.list : []);
-        const ap = rows.find(x => x.id === ds.id);
-        title = ap ? (ap.title || '') : (ds.title || '');
-        body = ap ? (ap.body || '') : '';
+        title = ds.title || '';
+        /* 列表/发布者汇总里的 body 被截断到 300 字，编辑前必须按 id 拉完整正文，
+           否则保存会把旧版帖正文清空。 */
+        try{
+          const post = await Net.req('posts/' + encodeURIComponent(ds.id));
+          if(post && post.ok && post.post){
+            title = post.post.title || title;
+            body = post.post.body || '';
+          }else{
+            const rows = (typeof APS !== 'undefined' && APS.list ? APS.list : []);
+            const ap = rows.find(x => x.id === ds.id);
+            title = ap ? (ap.title || title) : title;
+            body = ap ? (ap.body || '') : '';
+          }
+        }catch(err){}
       }else{
         body = ds.title || '';
         try{
@@ -702,6 +730,7 @@
     if(!d || !d.ok){ toast((d && d.error) || '保存失败'); return; }
     if(typeof closeModal === 'function') closeModal();
     toast('修改已保存');
+    if(ds.src === 'legacy' && typeof apsLoad === 'function') apsLoad(true);
     refreshAll();
   };
   /* 管理员添加 / 代发帖子：可指定发布者、45 区与审核状态 */

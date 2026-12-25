@@ -64,7 +64,7 @@
     bar.className = 'tb15';
     bar.innerHTML =
       '<div class="tb15-crumb"><b id="v15-crumb-t">今日校园</b><span id="v15-crumb-s">北京市昌平区燕丹学校</span></div>'
-      + '<button type="button" class="tb15-search" data-act="search-open" aria-label="全站搜索">'
+      + '<button type="button" class="tb15-search" data-act="search-page" aria-label="全站搜索">'
       +   '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="11" cy="11" r="6.3"/><path d="M16 16l4 4"/></svg>'
       +   '<span>搜索话题、资源、工具、影音…</span><kbd>Ctrl K</kbd>'
       + '</button>'
@@ -306,8 +306,13 @@
     var tag = (e.target && e.target.tagName || '').toLowerCase();
     var typing = tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable);
     if((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K')){
+      /* app.js 的 Ctrl+K 监听先执行并 preventDefault；此处不重复弹窗 */
+      if(e.defaultPrevented) return;
       e.preventDefault();
-      if(window.Actions && Actions['search-open']) Actions['search-open']();
+      /* 服务器模式进 #/search 全校检索，不弹仅扫本机 Store.db 的本地搜索窗 */
+      if(window.Net && Net.mode === 'server'){
+        if(window.Actions && Actions['search-page']) Actions['search-page']();
+      }else if(window.Actions && Actions['search-open']) Actions['search-open']();
       return;
     }
     if(e.key === 'Escape'){ closeLightbox(); return; }

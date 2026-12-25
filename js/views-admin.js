@@ -916,6 +916,7 @@ function adminPostsServer(){
       <div style="display:flex;gap:6px;align-items:center">
         <a class="btn sm ghost" href="#/community">打开 nhj</a>
         <button class="btn sm ghost" data-act="aps-refresh">刷新</button>
+        <button class="btn sm ghost" data-act="mod-go" data-tab="trash">回收站恢复</button>
       </div>
     </div>
     <div class="row-s" style="margin-bottom:10px">
@@ -934,14 +935,15 @@ function adminPostsServer(){
           </div>
           <div class="row-act" style="flex-wrap:wrap;gap:4px">
             <button class="btn xs ghost" data-act="aps-open" data-id="${esc(p.id)}">打开</button>
+            ${p.deleted ? '<button class="btn xs ghost" data-act="mod-op" data-kind="post" data-src="legacy" data-op="restore" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '">恢复</button>' : '<button class="btn xs ghost" data-act="mod-edit" data-kind="post" data-src="legacy" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '">编辑</button>'}
             <button class="btn xs ghost" data-act="aps-op" data-op="pin" data-id="${esc(p.id)}">${p.pinned ? '取消置顶' : '置顶'}</button>
             <button class="btn xs ghost" data-act="aps-op" data-op="essence" data-id="${esc(p.id)}">${p.essence ? '取消精华' : '精华'}</button>
             <button class="btn xs ghost" data-act="aps-op" data-op="lock" data-id="${esc(p.id)}">${p.locked ? '解锁' : '锁帖'}</button>
-            <button class="btn xs danger" data-act="aps-del" data-id="${esc(p.id)}" data-title="${esc(p.title)}">删除</button>
+            ${p.deleted ? '' : '<button class="btn xs danger" data-act="aps-del" data-id="' + esc(p.id) + '" data-title="' + esc(p.title) + '">删除</button>'}
           </div>
         </div>`).join('')}</div>` : emptyBox('服务器上还没有帖子')}
     <div class="row-s" style="margin-top:10px">
-      删除是软删除（deleted=1），帖子从论坛消失；要恢复可在「数据库表 → posts」里把 deleted 改回 0。
+      删除是软删除（deleted=1），帖子从论坛消失；点上方「回收站恢复」可一键恢复，或在「帖子与数据管理 › 回收站」中还原。
     </div>
   </div>`;
 }
@@ -959,7 +961,7 @@ Actions['aps-op'] = async ds => {
   toast('已更新');
 };
 Actions['aps-del'] = ds => {
-  if(!confirmDo(`删除帖子「${ds.title}」？\n删除后论坛里不再显示，可在数据库后台恢复。`)) return;
+  if(!confirmDo(`删除帖子「${ds.title}」？\n删除后论坛里不再显示，可在回收站一键恢复。`)) return;
   Net.req('posts/' + ds.id + '/op', { method: 'POST', body: { op: 'del' } }).then(async d => {
     if(!d.ok) return toast(d.error || '删除失败');
     await apsLoad(true);
@@ -967,3 +969,5 @@ Actions['aps-del'] = ds => {
     toast('已删除');
   });
 };
+/* v32.5：APS 用 const 声明，不会自动挂到 window；管理台 views-mod.js 需要按 window.APS 读取旧版帖列表 */
+window.APS = APS;
