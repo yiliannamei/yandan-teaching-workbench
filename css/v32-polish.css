@@ -1135,3 +1135,9 @@ html[data-v32-theme="pastel"]:not([data-theme="dark"]) .dz-bar[data-tone] .dz-ba
 .cm-card-ops .cm-op-btn{font-size:11.5px;padding:2px 7px;border-radius:999px}
 .mod-author-chip{cursor:pointer}
 .mod-author-chip:hover{background:var(--primary-soft,var(--surface))}
+/* v32.0 修订 311：「我的成长」内话题与影音行内编辑/删除（零高光淡粉） */
+.pf-post-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pf-post-link{flex:1 1 220px;text-align:left;background:transparent;border:0;padding:0;cursor:pointer;color:inherit}
+.pf-post-link:hover b{color:var(--primary,var(--ink))}
+.pf-post-ops{display:flex;gap:6px;flex:0 0 auto}
+.pf-post-ops .btn.xs{padding:3px 9px;font-size:11.5px;border-radius:999px}

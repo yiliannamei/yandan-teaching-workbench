@@ -634,6 +634,7 @@ Views.me = () => {
         <div class="page-sub">${esc(u.name)} · ${esc(Net.roleLabel())}${u.subject ? ' · ' + esc(u.subject) : ''}</div>
       </div>
       <div class="page-act">
+        <button class="btn ghost" data-act="route" data-route="profile" title="查看成长值与徽章">我的成长</button>
         <button class="btn ghost" data-act="me-edit">改资料</button>
         <button class="btn ghost" data-act="me-pwd">改密码</button>
       </div>
@@ -796,8 +797,10 @@ Actions['me-post'] = async ds => {
   setTimeout(() => { if (typeof SF !== 'undefined') SF.open(ds.id); }, 60);
 };
 /* 我的主页：作者本人编辑 / 删除自己的话题与影音（服务端强校验） */
-Actions['me-post-edit'] = ds => {
-  const p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
+Actions['me-post-edit'] = async ds => {
+  let p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id);
+  /* 修订 311：从「我的成长」等页直接点编辑时，先异步补齐统一内容列表 */
+  if (!p && Net.me) { await meLoad(); p = (ME.data && ME.data.posts || []).find(x => x.id === ds.id); }
   if (!p) return toast('帖子数据尚未就绪，请刷新后重试');
   const isMedia = ds.src === 'media' || p.src === 'media';
   const isLegacy = ds.src === 'legacy' || p.src === 'legacy';

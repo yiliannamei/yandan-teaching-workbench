@@ -85,7 +85,10 @@
     applyTheme(currentTheme());
     $('#v15-theme').addEventListener('click', toggleTheme);
     $('#v15-user').addEventListener('click', function(){
-      if(window.Net && Net.me) App.go('profile');
+      /* v32.0 修订 311：右上角账号按钮直达「我的主页」（统一汇总旧版帖、
+         45 区话题、光影影音与全部回复，且每行可编辑/删除），不再只跳到
+         仅统计社区话题与徽章的「我的成长」而漏掉教师发布的音乐。 */
+      if(window.Net && Net.me) App.go('me');
       else if(window.Actions && Actions['net-login']) Actions['net-login']();
     });
     syncTopbar();
