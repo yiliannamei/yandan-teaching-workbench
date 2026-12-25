@@ -662,11 +662,26 @@ Views.me = () => {
 async function meLoad() {
   ME.loading = true;
   App.render();
-  const [d, kv, mkv] = await Promise.all([
+  /* v32.0 修订 310：免费公网隧道偶发单连接挂起，4.5 秒超时自动重试一次；
+     站内提醒不再阻塞帖子/回复首屏渲染，避免「我的主页」永远停在加载中或 0 条。 */
+  const fetchAll = () => Promise.all([
     Net.req('me/home'),
     Net.mode === 'server' ? Net.req('kv?ns=social') : Promise.resolve(null),
     Net.mode === 'server' ? Net.req('kv?ns=multimedia') : Promise.resolve(null)
   ]);
+  const withTimeout = p => Promise.race([
+    p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 4500))
+  ]);
+  let d, kv, mkv;
+  try {
+    try { [d, kv, mkv] = await withTimeout(fetchAll()); }
+    catch (_) { [d, kv, mkv] = await withTimeout(fetchAll()); }
+  } catch (e) {
+    ME.loading = false;
+    App.render();
+    toast('我的主页加载超时，请点「刷新重试」');
+    return;
+  }
   ME.loading = false;
   if (!d.ok) { toast(d.error || '加载失败'); App.render(); return; }
   /* v32.2：合并 45 区 / 社区话题（kv ns=social），让「我的主页」真正列出教师本人全部帖子，
@@ -744,9 +759,10 @@ async function meLoad() {
   ME.data = d;
   ME.at = Date.now();
   ME.user = Net.me && Net.me.name;
-  await notiLoad(true);
-  if (ME.tab === 'noti') ME.data.unread = NOTI.unread;
   App.render();
+  notiLoad(true).catch(() => {}).then(() => {
+    if (ME.tab === 'noti') { ME.data.unread = NOTI.unread; App.render(); }
+  });
 }
 
 Actions['me-tab'] = ds => {
